@@ -13,6 +13,7 @@ pub mod scene;
 pub mod siege;
 pub mod space;
 pub mod voronoi;
+pub mod watch;
 
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
@@ -63,3 +64,4 @@ pub use space::{
     project, project_fly, project_target, Camera, FlyCamera, OrbitCamera, Projected, LOOK_Y,
     PLAIN_Y,
 };
+pub use watch::{strand_to_ndjson_events, InterruptEvent, LiveWatcher, WatchConfig};

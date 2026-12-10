@@ -175,3 +175,64 @@ fn scry_digest_emits_compact_payload_free_topology_for_traces_and_repos() {
         "expected co-change ghost arch between alpha and beta"
     );
 }
+
+#[test]
+fn live_watch_circuit_breaker_trips_mid_run_on_siege_raft_and_erdos() {
+    use scry_core::{
+        generate_erdos_szekeres_search, generate_raft_livelock, strand_to_ndjson_events,
+        LiveWatcher, WatchConfig,
+    };
+
+    // 1. Siege of Hall: streaming replay trips all 3 essential β₁ loops + 3 open holds mid-run!
+    let siege = generate_siege_active(&SiegeConfig::default());
+    let mut w_siege = LiveWatcher::new("siege", WatchConfig::default());
+    let mut siege_alerts = Vec::new();
+    for line in strand_to_ndjson_events(&siege) {
+        siege_alerts.extend(w_siege.ingest_line(&line).expect("ingest siege event"));
+    }
+    let loop_alerts: Vec<_> = siege_alerts
+        .iter()
+        .filter(|a| a.kind == "beta1_cycle")
+        .collect();
+    let hold_alerts: Vec<_> = siege_alerts
+        .iter()
+        .filter(|a| a.kind == "open_hold")
+        .collect();
+    assert_eq!(loop_alerts.len(), 3, "expected 3 β₁ loop interrupts on siege");
+    assert_eq!(hold_alerts.len(), 3, "expected 3 open_hold interrupts on siege");
+    // The mender retry helix must trip MID-RUN (well before the 62-step end of trace!).
+    assert!(
+        loop_alerts.iter().any(|a| a.step_index < 40),
+        "expected mender helix to trip mid-run before step 40, got {:?}",
+        loop_alerts.iter().map(|a| a.step_index).collect::<Vec<_>>()
+    );
+
+    // 2. Raft Split-Vote Livelock: trips both timeout helix and 3-way split-vote cycle!
+    let raft = generate_raft_livelock();
+    let mut w_raft = LiveWatcher::new("raft", WatchConfig::default());
+    let mut raft_loops = 0usize;
+    for line in strand_to_ndjson_events(&raft) {
+        for a in w_raft.ingest_line(&line).expect("ingest raft event") {
+            if a.kind == "beta1_cycle" {
+                raft_loops += 1;
+            }
+        }
+    }
+    assert_eq!(raft_loops, 2, "expected 2 β₁ loop interrupts on raft");
+
+    // 3. Erdős–Szekeres Lean 4 search: trips on cyclic simp/rw restatement + sorry airlock!
+    let erdos = generate_erdos_szekeres_search();
+    let mut w_erdos = LiveWatcher::new("erdos", WatchConfig::default());
+    let mut erdos_alerts = Vec::new();
+    for line in strand_to_ndjson_events(&erdos) {
+        erdos_alerts.extend(w_erdos.ingest_line(&line).expect("ingest erdos event"));
+    }
+    assert!(
+        erdos_alerts.iter().any(|a| a.kind == "beta1_cycle"),
+        "expected β₁ cycle interrupt on Erdős–Szekeres simp/rw loop"
+    );
+    assert!(
+        erdos_alerts.iter().any(|a| a.kind == "open_hold"),
+        "expected open_hold interrupt on Erdős–Szekeres sorry airlock"
+    );
+}

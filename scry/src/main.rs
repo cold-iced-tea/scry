@@ -12,8 +12,9 @@ use scry_core::{
     generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
     generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
     layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
-    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, PersistenceLoop,
-    PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay, Target,
+    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, LiveWatcher, NodeKind,
+    PersistenceLoop, PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay, Target,
+    WatchConfig,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -35,7 +36,7 @@ enum DigestTarget {
     File(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum CliMode {
     LeanDemo,
     LeanErdos,
@@ -55,6 +56,10 @@ enum CliMode {
         min_weight: u32,
     },
     DigestTrace(DigestTarget),
+    Watch {
+        threshold: f32,
+        sock: Option<String>,
+    },
 }
 
 fn parse_repo_args(rest: &[String]) -> Result<(String, usize, Option<String>), String> {
@@ -179,6 +184,29 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 }
                 _ => Err(USAGE.to_string()),
             }
+        }
+        "watch" => {
+            let mut threshold = 0.75_f32;
+            let mut sock: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--threshold" {
+                    let Some(val) = rest.get(i + 1).and_then(|s| s.parse::<f32>().ok()) else {
+                        return Err(USAGE.to_string());
+                    };
+                    threshold = val.clamp(0.05, 1.0);
+                    i += 2;
+                } else if rest[i] == "--sock" {
+                    let Some(val) = rest.get(i + 1) else {
+                        return Err(USAGE.to_string());
+                    };
+                    sock = Some(val.clone());
+                    i += 2;
+                } else {
+                    return Err(USAGE.to_string());
+                }
+            }
+            Ok(CliMode::Watch { threshold, sock })
         }
         _ => Err(USAGE.to_string()),
     }
@@ -1521,7 +1549,8 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
         CliMode::Repo { .. }
         | CliMode::DigestRepo { .. }
         | CliMode::CheckDiff { .. }
-        | CliMode::DigestTrace(_) => {
+        | CliMode::DigestTrace(_)
+        | CliMode::Watch { .. } => {
             unreachable!()
         }
     }
@@ -1599,6 +1628,64 @@ fn window_options(title: &str, app_id: &str, cx: &App) -> WindowOptions {
     }
 }
 
+fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let cfg = WatchConfig {
+        beta1_threshold: threshold,
+        interrupt_on_hold: true,
+    };
+    let mut watcher = LiveWatcher::new("live-stream", cfg);
+    let mut stdout = std::io::stdout().lock();
+
+    let mut process_reader = |reader: &mut dyn BufRead| -> Result<(), String> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("read error: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            match watcher.ingest_line(&line) {
+                Ok(alerts) => {
+                    for alert in alerts {
+                        let _ = writeln!(stdout, "{}", alert.payload);
+                        let _ = stdout.flush();
+                    }
+                }
+                Err(e) => {
+                    eprintln!("scry watch: skipping malformed event: {e}");
+                }
+            }
+        }
+        Ok(())
+    };
+
+    if let Some(sock_path) = sock {
+        let _ = std::fs::remove_file(sock_path);
+        let listener = std::os::unix::net::UnixListener::bind(sock_path)
+            .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?;
+        for stream in listener.incoming() {
+            match stream {
+                Ok(s) => {
+                    let mut reader = BufReader::new(s);
+                    process_reader(&mut reader)?;
+                }
+                Err(e) => return Err(format!("socket accept error: {e}")),
+            }
+        }
+    } else {
+        let stdin = std::io::stdin();
+        let mut reader = stdin.lock();
+        process_reader(&mut reader)?;
+        let _ = writeln!(stdout, "{}", watcher.final_digest_json());
+        let _ = stdout.flush();
+    }
+    Ok(())
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match parse_cli(&raw_args) {
@@ -1608,6 +1695,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // Headless live streaming β₁ circuit breaker (`scry watch`) runs with ZERO display/GPU.
+    if let CliMode::Watch { threshold, sock } = &mode {
+        if let Err(e) = run_headless_watch(*threshold, sock.as_deref()) {
+            eprintln!("scry: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Headless agent/daemon digest mode runs with ZERO display / Wayland / GPU.
     if matches!(
         mode,
