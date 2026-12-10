@@ -850,68 +850,103 @@ impl ScryView {
             .child(
                 div()
                     .w_full()
-                    .h(px(116.0))
+                    .h(px(124.0))
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(Ink::Rule.hex()))
                     .overflow_hidden()
-                    .child(canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
-                            let w = f32::from(bounds.size.width);
-                            let h = f32::from(bounds.size.height);
-                            if w <= 16.0 || h <= 16.0 {
-                                return;
-                            }
-                            let pad = 12.0_f32;
-                            let iw = w - pad * 2.0;
-                            let ih = h - pad * 2.0;
-                            // Diagonal `birth == death` line (noise floor).
-                            let mut diag = PathBuilder::stroke(px(1.0));
-                            diag.move_to(bounds.origin + point(px(pad), px(h - pad)));
-                            diag.line_to(bounds.origin + point(px(w - pad), px(pad)));
-                            if let Ok(path) = diag.build() {
-                                window.paint_path(
-                                    path,
-                                    Rgba {
-                                        a: 0.55,
-                                        ..rgb(Ink::Rule.hex())
-                                    },
-                                );
-                            }
-                            // Plot `(birth, death)` persistence points above the diagonal!
-                            for (idx, lp) in loops_rc.iter().enumerate() {
-                                let px_x = pad + lp.birth.clamp(0.0, 1.0) * iw;
-                                let px_y = h - pad - lp.death.clamp(0.0, 1.0) * ih;
-                                let is_sel = sel_loop == Some(idx);
-                                let r = if is_sel {
-                                    6.5
-                                } else if lp.persistence > 0.35 {
-                                    5.0
-                                } else {
-                                    3.2
-                                };
-                                let col = if is_sel {
-                                    0xf4f7ec
-                                } else if lp.essential || lp.persistence > 0.45 {
-                                    0xea8079 // High-persistence loop towers in coral!
-                                } else {
-                                    0xca85eb
-                                };
-                                window.paint_quad(
-                                    fill(
-                                        Bounds::new(
-                                            bounds.origin + point(px(px_x - r), px(px_y - r)),
-                                            size(px(r * 2.0), px(r * 2.0)),
-                                        ),
-                                        rgb(col),
-                                    )
-                                    .corner_radii(px(r)),
-                                );
-                            }
-                        },
-                    )),
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                if w <= 16.0 || h <= 16.0 {
+                                    return;
+                                }
+                                let pad = 14.0_f32;
+                                let iw = w - pad * 2.0;
+                                let ih = h - pad * 2.0;
+                                // Subtle persistence grid + `b = d` diagonal noise floor.
+                                for &frac in &[0.25_f32, 0.5, 0.75] {
+                                    let gx = pad + frac * iw;
+                                    let gy = h - pad - frac * ih;
+                                    let mut gv = PathBuilder::stroke(px(0.8));
+                                    gv.move_to(bounds.origin + point(px(gx), px(pad)));
+                                    gv.line_to(bounds.origin + point(px(gx), px(h - pad)));
+                                    if let Ok(p) = gv.build() {
+                                        window.paint_path(p, Rgba { a: 0.20, ..rgb(Ink::Rule.hex()) });
+                                    }
+                                    let mut gh = PathBuilder::stroke(px(0.8));
+                                    gh.move_to(bounds.origin + point(px(pad), px(gy)));
+                                    gh.line_to(bounds.origin + point(px(w - pad), px(gy)));
+                                    if let Ok(p) = gh.build() {
+                                        window.paint_path(p, Rgba { a: 0.20, ..rgb(Ink::Rule.hex()) });
+                                    }
+                                }
+                                let mut diag = PathBuilder::stroke(px(1.2));
+                                diag.move_to(bounds.origin + point(px(pad), px(h - pad)));
+                                diag.line_to(bounds.origin + point(px(w - pad), px(pad)));
+                                if let Ok(path) = diag.build() {
+                                    window.paint_path(
+                                        path,
+                                        Rgba {
+                                            a: 0.85,
+                                            ..rgb(Ink::Faint.hex())
+                                        },
+                                    );
+                                }
+                                // Plot `(birth, death)` persistence points above the diagonal!
+                                for (idx, lp) in loops_rc.iter().enumerate() {
+                                    let b = if lp.birth.is_finite() { lp.birth.clamp(0.0, 1.0) } else { 0.0 };
+                                    let d = if lp.death.is_finite() { lp.death.clamp(0.0, 1.0) } else { 1.0 };
+                                    let px_x = (pad + b * iw).clamp(pad, w - pad);
+                                    let px_y = (h - pad - d * ih).clamp(pad, h - pad);
+                                    let is_sel = sel_loop == Some(idx);
+                                    let r = if is_sel {
+                                        7.0
+                                    } else if lp.persistence > 0.35 {
+                                        5.5
+                                    } else {
+                                        3.5
+                                    };
+                                    let col = if is_sel {
+                                        0xf4f7ec
+                                    } else if lp.essential || lp.persistence > 0.45 {
+                                        0xea8079 // High-persistence loop towers in coral!
+                                    } else {
+                                        0xca85eb
+                                    };
+                                    // Soft glow ring around towering essential loops.
+                                    if lp.persistence > 0.45 || is_sel {
+                                        let hr = r + 4.5;
+                                        window.paint_quad(
+                                            fill(
+                                                Bounds::new(
+                                                    bounds.origin + point(px(px_x - hr), px(px_y - hr)),
+                                                    size(px(hr * 2.0), px(hr * 2.0)),
+                                                ),
+                                                Rgba { a: 0.24, ..rgb(col) },
+                                            )
+                                            .corner_radii(px(hr)),
+                                        );
+                                    }
+                                    window.paint_quad(
+                                        fill(
+                                            Bounds::new(
+                                                bounds.origin + point(px(px_x - r), px(px_y - r)),
+                                                size(px(r * 2.0), px(r * 2.0)),
+                                            ),
+                                            rgb(col),
+                                        )
+                                        .corner_radii(px(r)),
+                                    );
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
             );
 
         for lp in self.beta1_loops.iter().take(4) {

@@ -1605,7 +1605,14 @@ fn layout_shifted(
                 ink: Ink::Apricot,
             },
             Drawing::Text {
-                at: [proj.x, proj.y + 20.0],
+                at: [
+                    proj.x,
+                    if is_quarantine {
+                        proj.y + 24.0
+                    } else {
+                        proj.y - 16.0
+                    },
+                ],
                 text: if is_poisoned_outpost {
                     format!("☠ POISONED [{}] {}", outpost.library, outpost.name)
                 } else {
@@ -1699,26 +1706,16 @@ fn layout_shifted(
         }
         let mut drawings = Vec::new();
 
-        // Compact inline token on the 3D vertex so midground geometry stays completely clear.
+        // When Boundary Rails are active, every 3D vertex stays a crisp 1-char Julesz glyph
+        // token (`+`, `×`, `◇`, `●`, `∨`, `○`) — zero duplicate inline pills and zero occlusion
+        // of the amber `◇ Hold` gate at the center of the 3-cycle rotor!
         let (cap_w, cap_h, cap_text, font_sz) = if use_rails {
-            let short_id = node
-                .title
-                .split('·')
-                .next()
-                .unwrap_or(&node.title)
-                .trim();
-            let show_short = node.open_hole
-                || node.dead_end
-                || is_frontier
-                || cycle_ring.contains(&node.id)
-                || matches!(node.kind, NodeKind::Root | NodeKind::Qed);
-            if show_short && short_id.len() <= 16 {
-                let txt = format!("{} {}", node_glyph(node), short_id);
-                let w = (txt.len() as f32 * 6.4 + 14.0).clamp(40.0, 128.0);
-                (w, 22.0, txt, 10.5)
+            let side = if node.open_hole || is_frontier {
+                28.0
             } else {
-                (24.0, 24.0, node_glyph(node).to_string(), 13.0)
-            }
+                23.0
+            };
+            (side, side, node_glyph(node).to_string(), if node.open_hole { 15.0 } else { 13.0 })
         } else {
             let tag = format!("{} {}", node_glyph(node), node.title);
             let short = if tag.len() > 28 {
@@ -1804,8 +1801,9 @@ fn layout_shifted(
     }
 
     if use_rails {
-        let rail_w = 276.0_f32.min(frame.w * 0.26);
-        let margin = 12.0_f32;
+        let rail_w = 268.0_f32.min(frame.w * 0.25);
+        let margin = 16.0_f32;
+        let max_chars = ((rail_w - 18.0) / 6.2).floor().max(18.0) as usize;
         let left_edge_x = margin + rail_w;
         let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
         let max_slots = (((frame.h - 90.0) / 26.0).floor() as usize).clamp(4, 14);
@@ -1831,6 +1829,14 @@ fn layout_shifted(
                 } else {
                     frame.w - margin - rail_w * 0.5
                 };
+                let fit_text = if lbl.text.chars().count() > max_chars {
+                    format!(
+                        "{}…",
+                        lbl.text.chars().take(max_chars - 1).collect::<String>()
+                    )
+                } else {
+                    lbl.text.clone()
+                };
                 items.push(SceneItem {
                     target: Some(Target::Node(lbl.id as usize)),
                     depth: -1000.0,
@@ -1851,7 +1857,7 @@ fn layout_shifted(
                             plate_hex: lbl.plate_hex,
                             border_hex: lbl.accent_hex,
                             fg_hex: lbl.fg_hex,
-                            glyph: lbl.text.clone(),
+                            glyph: fit_text,
                             font_size: 10.0,
                         },
                     ],

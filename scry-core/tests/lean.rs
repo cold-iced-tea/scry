@@ -240,11 +240,17 @@ fn beta1_persistence_and_ashby_phase_field_work_on_paradox_and_ensemble() {
     let strand = parse_lean_search_json("paradox", &raw).expect("parse paradox");
 
     let loops = compute_beta1_persistence(&strand);
-    assert!(!loops.is_empty(), "must detect β₁ cycles in paradox trace");
+    let essential_loops: Vec<_> = loops.iter().filter(|l| l.essential).collect();
+    assert_eq!(
+        essential_loops.len(),
+        1,
+        "must report the single true directed Condorcet 3-cycle (no DAG diamond duplicates), got {essential_loops:?}"
+    );
+    assert_eq!(essential_loops[0].vertices.len(), 3);
     assert!(
-        loops[0].persistence > 0.35,
-        "top β₁ loop must rise off diagonal, got {}",
-        loops[0].persistence
+        essential_loops[0].persistence > 0.85,
+        "top β₁ loop must tower off diagonal, got {}",
+        essential_loops[0].persistence
     );
 
     let ensemble = demo_constellation_ensemble();

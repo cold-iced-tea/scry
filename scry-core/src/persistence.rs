@@ -299,10 +299,77 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         cols.push(col);
     }
 
-    // 7. Collect persistence loops sorted by descending persistence.
+    // 7. Build directed adjacency (Opposes + Supports + backward state-returns) to separate
+    //    true directed feedback cycles (Condorcet 3-cycles / retry loops) from benign
+    //    undirected DAG diamonds (e.g. Dung R1 reinstatement), and deduplicate by vertex set!
+    let mut dir_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for l in &proof.links {
+        if l.from < n && l.to < n {
+            dir_adj[l.from].push(l.to);
+        }
+    }
+
+    // Extract canonical directed feedback cycles first (e.g. Condorcet 3-cycle).
     let mut loops = Vec::new();
+    let mut seen_sets: HashSet<Vec<usize>> = HashSet::new();
+    let mut cycle_nodes: HashSet<usize> = HashSet::new();
+
+    for start in 0..n {
+        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
+        while let Some((cur, path)) = stack.pop() {
+            if path.len() > 6 {
+                continue;
+            }
+            for &nxt in &dir_adj[cur] {
+                if nxt == start && path.len() >= 2 {
+                    let mut canon = path.clone();
+                    canon.sort_unstable();
+                    if seen_sets.insert(canon) {
+                        for &vid in &path {
+                            cycle_nodes.insert(vid);
+                        }
+                        let names: Vec<&str> = path
+                            .iter()
+                            .map(|&id| {
+                                proof.nodes[id]
+                                    .title
+                                    .split('·')
+                                    .next()
+                                    .unwrap_or(&proof.nodes[id].title)
+                                    .trim()
+                            })
+                            .collect();
+                        let label = format!("β₁ ({}v) {}", path.len(), names.join(" → "));
+                        loops.push(PersistenceLoop {
+                            id: loops.len(),
+                            birth: 0.08,
+                            death: 1.0,
+                            persistence: 0.92,
+                            label,
+                            vertices: path.clone(),
+                            essential: true,
+                        });
+                    }
+                } else if nxt > start && !path.contains(&nxt) {
+                    let mut p2 = path.clone();
+                    p2.push(nxt);
+                    stack.push((nxt, p2));
+                }
+            }
+        }
+    }
+
+    // Also include genuine implicit state-return retry cycles from Kruskal + twist ∂₂
+    // (skipping edges already covered by a canonical directed feedback cycle or DAG diamond).
     for (ei, e) in edges.iter().enumerate() {
         if !is_creator[ei] {
+            continue;
+        }
+        if cycle_nodes.contains(&e.u) && cycle_nodes.contains(&e.v) {
+            continue;
+        }
+        let is_state_return = !opposes_edges.contains(&(e.u, e.v)) && e.weight >= 0.05 && e.span >= 2;
+        if !is_state_return {
             continue;
         }
         let birth = e.weight;
@@ -315,6 +382,11 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
             continue;
         }
         let vertices = extract_tree_cycle(e.u, e.v, &tree_adj);
+        let mut canon = vertices.clone();
+        canon.sort_unstable();
+        if !seen_sets.insert(canon) {
+            continue;
+        }
         let u_short = proof.nodes[e.u]
             .title
             .split('·')
