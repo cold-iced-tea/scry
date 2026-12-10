@@ -6,7 +6,8 @@ use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
-    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_repo_pretty,
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
+    digest_repo_pretty,
     digest_trace_pretty, generate_raft_ensemble, generate_raft_jitter_baseline,
     generate_raft_livelock, generate_siege_active, generate_siege_baseline,
     generate_siege_ensemble, hit_scene, index_git_repo, layout_proof_compare,
@@ -23,7 +24,7 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | FILE] | raft | siege | repo [PATH] [--commits N] | digest <repo [PATH] [--commits N] | raft | siege | trace FILE | FILE>>";
+const USAGE: &str = "usage: scry <lean [--demo | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | trace FILE | FILE>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
@@ -44,6 +45,12 @@ enum CliMode {
         path: String,
         commits: usize,
         focus: Option<String>,
+    },
+    CheckDiff {
+        path: String,
+        base: String,
+        commits: usize,
+        min_weight: u32,
     },
     DigestTrace(DigestTarget),
 }
@@ -104,6 +111,45 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                         path,
                         commits,
                         focus,
+                    })
+                }
+                "check-diff" => {
+                    let mut path = ".".to_string();
+                    let mut base = "origin/master".to_string();
+                    let mut commits = 300usize;
+                    let mut min_weight = 8u32;
+                    let mut i = 0;
+                    while i < tail.len() {
+                        if tail[i] == "--base" {
+                            let Some(val) = tail.get(i + 1) else {
+                                return Err(USAGE.to_string());
+                            };
+                            base = val.clone();
+                            i += 2;
+                        } else if tail[i] == "--commits" {
+                            let Some(val) = tail.get(i + 1).and_then(|s| s.parse::<usize>().ok()) else {
+                                return Err(USAGE.to_string());
+                            };
+                            commits = val.max(1);
+                            i += 2;
+                        } else if tail[i] == "--min-weight" {
+                            let Some(val) = tail.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                                return Err(USAGE.to_string());
+                            };
+                            min_weight = val.max(1);
+                            i += 2;
+                        } else if tail[i].starts_with('-') {
+                            return Err(USAGE.to_string());
+                        } else {
+                            path = tail[i].clone();
+                            i += 1;
+                        }
+                    }
+                    Ok(CliMode::CheckDiff {
+                        path,
+                        base,
+                        commits,
+                        min_weight,
                     })
                 }
                 "raft" if tail.is_empty() => Ok(CliMode::DigestTrace(DigestTarget::Raft)),
@@ -1440,13 +1486,16 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
         }
         CliMode::Raft => Ok(generate_raft_livelock()),
         CliMode::Siege => Ok(generate_siege_active(&SiegeConfig::default())),
-        CliMode::Repo { .. } | CliMode::DigestRepo { .. } | CliMode::DigestTrace(_) => {
+        CliMode::Repo { .. }
+        | CliMode::DigestRepo { .. }
+        | CliMode::CheckDiff { .. }
+        | CliMode::DigestTrace(_) => {
             unreachable!()
         }
     }
 }
 
-fn run_headless_digest(mode: &CliMode) -> Result<String, String> {
+fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
     match mode {
         CliMode::DigestRepo {
             path,
@@ -1454,7 +1503,16 @@ fn run_headless_digest(mode: &CliMode) -> Result<String, String> {
             focus,
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
-            Ok(digest_repo_pretty(&atlas, focus.as_deref()))
+            Ok((digest_repo_pretty(&atlas, focus.as_deref()), true))
+        }
+        CliMode::CheckDiff {
+            path,
+            base,
+            commits,
+            min_weight,
+        } => {
+            let atlas = index_git_repo(Path::new(path), *commits)?;
+            digest_check_diff_pretty(&atlas, base, *min_weight)
         }
         CliMode::DigestTrace(target) => {
             let (proof, ensemble, baseline) = match target {
@@ -1482,7 +1540,7 @@ fn run_headless_digest(mode: &CliMode) -> Result<String, String> {
                 ens.push(proof.clone());
                 compute_phase_field(&ens)
             });
-            Ok(digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()))
+            Ok((digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()), true))
         }
         _ => unreachable!(),
     }
@@ -1514,10 +1572,16 @@ fn main() {
         }
     };
     // Headless agent/daemon digest mode runs with ZERO display / Wayland / GPU.
-    if matches!(mode, CliMode::DigestRepo { .. } | CliMode::DigestTrace(_)) {
+    if matches!(
+        mode,
+        CliMode::DigestRepo { .. } | CliMode::CheckDiff { .. } | CliMode::DigestTrace(_)
+    ) {
         match run_headless_digest(&mode) {
-            Ok(json) => {
+            Ok((json, ok)) => {
                 println!("{json}");
+                if !ok {
+                    std::process::exit(1);
+                }
                 return;
             }
             Err(e) => {
@@ -1630,6 +1694,23 @@ mod tests {
                 path: "/tmp/r".into(),
                 commits: 50,
                 focus: Some("crates/core".into())
+            })
+        );
+        assert_eq!(
+            parse_cli(&[
+                "dom".into(),
+                "check-diff".into(),
+                "/tmp/r".into(),
+                "--base".into(),
+                "origin/master".into(),
+                "--min-weight".into(),
+                "6".into()
+            ]),
+            Ok(CliMode::CheckDiff {
+                path: "/tmp/r".into(),
+                base: "origin/master".into(),
+                commits: 300,
+                min_weight: 6
             })
         );
         assert_eq!(

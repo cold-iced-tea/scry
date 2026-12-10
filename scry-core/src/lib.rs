@@ -17,7 +17,8 @@ pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundarySt
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
 pub use digest::{
-    digest_repo_focused_json, digest_repo_json, digest_repo_pretty, digest_trace_json,
+    digest_check_diff_json, digest_check_diff_pretty, digest_repo_focused_json, digest_repo_json,
+    digest_repo_pretty, digest_trace_json,
     digest_trace_pretty, digest_trace_with_baseline_json,
 };
 pub use persistence::{compute_beta1_persistence, PersistenceLoop};

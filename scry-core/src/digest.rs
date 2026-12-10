@@ -220,6 +220,195 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
     out
 }
 
+/// Evaluate hard architectural gates (crate cycles, non-dev `test-support` leaks)
+/// and soft co-change omens (`u not in delta`, ranked by `sum_{t in delta} co_commits(t, u)`
+/// for arches with `weight >= min_weight`) for `git diff --name-only <base>...HEAD`.
+/// Returns `(json, ok)` where `ok == false` signals a hard-gate failure (exit 1).
+pub fn digest_check_diff_json(
+    atlas: &RepoAtlas,
+    base_ref: &str,
+    min_weight: u32,
+) -> Result<(Value, bool), String> {
+    let repo_root = Path::new(&atlas.path);
+
+    // 1. Touched files delta from `git diff --name-only <base>...HEAD` (falling back to working tree).
+    let diff_spec = format!("{base_ref}...HEAD");
+    let diff_out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["diff", "--name-only", &diff_spec])
+        .output()
+        .map_err(|e| format!("failed to run git diff: {e}"))?;
+    let touched: HashSet<String> = if diff_out.status.success() {
+        String::from_utf8_lossy(&diff_out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    } else {
+        return Err(format!(
+            "git diff --name-only {diff_spec} failed: {}",
+            String::from_utf8_lossy(&diff_out.stderr).trim()
+        ));
+    };
+
+    // 2. Hard gate A: zero directed crate-level cycles in `atlas.static_deps`.
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (u, v) in &atlas.static_deps {
+        adj.entry(u.as_str()).or_default().push(v.as_str());
+    }
+    for list in adj.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut color: HashMap<&str, u8> = HashMap::new();
+    let mut cycles: Vec<String> = Vec::new();
+    fn dfs_cycle<'a>(
+        u: &'a str,
+        adj: &HashMap<&'a str, Vec<&'a str>>,
+        color: &mut HashMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+        cycles: &mut Vec<String>,
+    ) {
+        color.insert(u, 1);
+        stack.push(u);
+        if let Some(neighbors) = adj.get(u) {
+            for &v in neighbors {
+                match color.get(v).copied().unwrap_or(0) {
+                    1 => {
+                        if let Some(pos) = stack.iter().position(|&x| x == v) {
+                            let mut path: Vec<&str> = stack[pos..].to_vec();
+                            path.push(v);
+                            cycles.push(path.join(" -> "));
+                        }
+                    }
+                    0 => dfs_cycle(v, adj, color, stack, cycles),
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        color.insert(u, 2);
+    }
+    let mut nodes: Vec<&str> = adj.keys().copied().collect();
+    nodes.sort_unstable();
+    let mut stack = Vec::new();
+    for n in nodes {
+        if color.get(n).copied().unwrap_or(0) == 0 {
+            dfs_cycle(n, &adj, &mut color, &mut stack, &mut cycles);
+        }
+    }
+
+    // 3. Hard gate B: zero `test-support` in non-dev `[dependencies]` of any Cargo.toml.
+    let mut test_support_leaks: Vec<String> = Vec::new();
+    let mut cargo_files: Vec<std::path::PathBuf> = Vec::new();
+    let root_cargo = repo_root.join("Cargo.toml");
+    if root_cargo.is_file() {
+        cargo_files.push(root_cargo);
+    }
+    if let Ok(entries) = std::fs::read_dir(repo_root.join("crates")) {
+        for entry in entries.flatten() {
+            let c = entry.path().join("Cargo.toml");
+            if c.is_file() {
+                cargo_files.push(c);
+            }
+        }
+    }
+    for cargo in cargo_files {
+        let dir_name = cargo
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if dir_name.contains("test-support") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&cargo) {
+            let mut section = "";
+            for (idx, line) in text.lines().enumerate() {
+                let s = line.trim();
+                if s.starts_with('[') && s.ends_with(']') {
+                    section = s;
+                } else if section == "[dependencies]" && s.contains("test-support") {
+                    let rel = cargo
+                        .strip_prefix(repo_root)
+                        .unwrap_or(&cargo)
+                        .display()
+                        .to_string();
+                    test_support_leaks.push(format!("{rel}:{}", idx + 1));
+                }
+            }
+        }
+    }
+
+    // 4. Soft Co-Change Advisory (omens): untouched files u ∉ Δ with co_commits >= min_weight.
+    let mut scores: HashMap<&str, u32> = HashMap::new();
+    let mut drivers: HashMap<&str, Vec<(&str, u32)>> = HashMap::new();
+    for (a, b, w) in &atlas.file_co_changes {
+        if *w < min_weight {
+            continue;
+        }
+        let a_in = touched.contains(a);
+        let b_in = touched.contains(b);
+        if a_in && !b_in {
+            *scores.entry(b.as_str()).or_insert(0) += *w;
+            drivers.entry(b.as_str()).or_default().push((a.as_str(), *w));
+        } else if b_in && !a_in {
+            *scores.entry(a.as_str()).or_insert(0) += *w;
+            drivers.entry(a.as_str()).or_default().push((b.as_str(), *w));
+        }
+    }
+    let mut ranked: Vec<(&str, u32)> = scores.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    ranked.truncate(8);
+    let omens: Vec<Value> = ranked
+        .into_iter()
+        .map(|(file, score)| {
+            let mut drv = drivers.remove(file).unwrap_or_default();
+            drv.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            drv.truncate(4);
+            let drv_json: Vec<Value> = drv
+                .into_iter()
+                .map(|(t, w)| json!({ "touched": t, "co_commits": w }))
+                .collect();
+            json!({
+                "file": file,
+                "score": score,
+                "drivers": drv_json,
+            })
+        })
+        .collect();
+
+    let ok = cycles.is_empty() && test_support_leaks.is_empty();
+    let out = json!({
+        "format": "scry-check-diff/1",
+        "repo": atlas.name,
+        "base": base_ref,
+        "commits_indexed": atlas.frames.len(),
+        "touched_files": touched.len(),
+        "min_weight": min_weight,
+        "ok": ok,
+        "hard_gates": {
+            "crate_cycles": cycles,
+            "non_dev_test_support_leaks": test_support_leaks,
+        },
+        "omens": omens,
+    });
+    Ok((out, ok))
+}
+
+/// Render `scry dom check-diff` as pretty JSON plus `(json_str, ok)`.
+pub fn digest_check_diff_pretty(
+    atlas: &RepoAtlas,
+    base_ref: &str,
+    min_weight: u32,
+) -> Result<(String, bool), String> {
+    let (v, ok) = digest_check_diff_json(atlas, base_ref, min_weight)?;
+    let s = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
+    Ok((s, ok))
+}
+
 /// Compile a compact, payload-free `scry-digest/1` JSON summary of an execution/proof trace,
 /// including Macro Epoch Bays, essential $\beta_1$ cycles, open `Hold` obligations,
 /// automatic Counterfactual SPOF audit across all outposts, and Ashby basin counts.
