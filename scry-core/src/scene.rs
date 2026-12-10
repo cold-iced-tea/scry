@@ -211,6 +211,131 @@ pub struct Scene {
     pub items: Vec<SceneItem>,
 }
 
+/// Spore-style soft-jelly / clay spine deformation state.
+/// Grabbing any vertebra tugs it in camera-plane 3D space while neighbors follow
+/// with a smooth Gaussian falloff and underdamped elastic jelly spring physics.
+#[derive(Debug, Clone, Default)]
+pub struct SpineClay {
+    pub target_offsets: HashMap<usize, [f32; 3]>,
+    pub current_offsets: HashMap<usize, [f32; 3]>,
+    velocities: HashMap<usize, [f32; 3]>,
+}
+
+impl SpineClay {
+    pub fn offset(&self, id: usize) -> [f32; 3] {
+        self.current_offsets.get(&id).copied().unwrap_or([0.0, 0.0, 0.0])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.target_offsets.is_empty() && self.current_offsets.is_empty()
+    }
+
+    /// Tug a single node (`grabbed_id`) by `world_delta`, bending neighboring spine
+    /// vertebrae and attached side-strands with a Gaussian clay falloff.
+    pub fn sculpt_tug(&mut self, proof: &ProofStrand, grabbed_id: usize, world_delta: [f32; 3]) {
+        let Some(grabbed) = proof.nodes.get(grabbed_id) else {
+            return;
+        };
+        let main_ids: Vec<usize> = proof
+            .nodes
+            .iter()
+            .filter(|n| n.side_of.is_none())
+            .map(|n| n.id)
+            .collect();
+
+        let add_delta = |map: &mut HashMap<usize, [f32; 3]>, id: usize, w: f32| {
+            let e = map.entry(id).or_insert([0.0, 0.0, 0.0]);
+            e[0] += world_delta[0] * w;
+            e[1] += world_delta[1] * w;
+            e[2] += world_delta[2] * w;
+        };
+
+        if let Some(parent_id) = grabbed.side_of {
+            // Pulling a limb/side-strand moves it 100% and gently curves its parent vertebra!
+            add_delta(&mut self.target_offsets, grabbed_id, 1.0);
+            if let Some(p_pos) = main_ids.iter().position(|&id| id == parent_id) {
+                for (i, &mid) in main_ids.iter().enumerate() {
+                    let dist = (i as f32 - p_pos as f32).abs();
+                    if dist <= 2.0 {
+                        let w = 0.34 * (-((dist / 1.4).powi(2))).exp();
+                        add_delta(&mut self.target_offsets, mid, w);
+                    }
+                }
+            }
+        } else if let Some(g_pos) = main_ids.iter().position(|&id| id == grabbed_id) {
+            // Pulling a spine vertebra bends ±5 neighbors like warm clay (sigma = 2.2 hops)
+            // and carries attached side-strands along at 72% weight.
+            let sigma = 2.2_f32;
+            let mut moved_parents: HashMap<usize, f32> = HashMap::new();
+            for (i, &mid) in main_ids.iter().enumerate() {
+                let dist = (i as f32 - g_pos as f32).abs();
+                if dist <= 5.0 {
+                    let w = (-((dist / sigma).powi(2))).exp();
+                    add_delta(&mut self.target_offsets, mid, w);
+                    moved_parents.insert(mid, w);
+                }
+            }
+            for node in &proof.nodes {
+                if let Some(pid) = node.side_of {
+                    if let Some(&pw) = moved_parents.get(&pid) {
+                        add_delta(&mut self.target_offsets, node.id, pw * 0.72);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advance underdamped elastic jelly springs (`dt` in seconds).
+    /// Returns `true` while any node is still wobbling/settling.
+    pub fn step_jelly(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.001, 0.04);
+        let stiffness = 145.0_f32;
+        let damping = 14.2_f32; // ζ ≈ 0.59: soft tactile jelly bounce!
+
+        let mut all_ids: Vec<usize> = self.target_offsets.keys().copied().collect();
+        for &id in self.current_offsets.keys() {
+            if !all_ids.contains(&id) {
+                all_ids.push(id);
+            }
+        }
+        let mut active = false;
+        let mut to_prune = Vec::new();
+        for id in all_ids {
+            let tgt = self.target_offsets.get(&id).copied().unwrap_or([0.0; 3]);
+            let cur = self.current_offsets.entry(id).or_insert([0.0; 3]);
+            let vel = self.velocities.entry(id).or_insert([0.0; 3]);
+            let mut energy = 0.0_f32;
+            for axis in 0..3 {
+                let disp = tgt[axis] - cur[axis];
+                let acc = disp * stiffness - vel[axis] * damping;
+                vel[axis] += acc * dt;
+                cur[axis] += vel[axis] * dt;
+                energy += disp.abs() + vel[axis].abs();
+            }
+            if energy > 0.25 {
+                active = true;
+            } else {
+                *cur = tgt;
+                *vel = [0.0; 3];
+                if tgt == [0.0; 3] {
+                    to_prune.push(id);
+                }
+            }
+        }
+        for id in to_prune {
+            self.current_offsets.remove(&id);
+            self.velocities.remove(&id);
+            self.target_offsets.remove(&id);
+        }
+        active
+    }
+
+    /// Snap target clay back to zero so the spine springs smoothly back to its rest pose.
+    pub fn reset(&mut self) {
+        self.target_offsets.clear();
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Frame {
     pub w: f32,
@@ -354,7 +479,16 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true)
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None)
+}
+
+pub fn layout_proof_with_clay(
+    proof: &ProofStrand,
+    camera: &Camera,
+    frame: &Frame,
+    clay: Option<&SpineClay>,
+) -> Scene {
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, clay)
 }
 
 pub fn layout_proof_compare(
@@ -372,6 +506,7 @@ pub fn layout_proof_compare(
         1.0,
         true,
         true,
+        None,
     );
     let base_scene = layout_shifted(
         baseline,
@@ -386,6 +521,7 @@ pub fn layout_proof_compare(
         0.55,
         false,
         false,
+        None,
     );
 
     if let Some((p_id, b_id, ref reason)) = diff.first_divergence {
@@ -437,6 +573,7 @@ pub fn layout_proof_compare(
     scene
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_shifted(
     proof: &ProofStrand,
     camera: &Camera,
@@ -445,6 +582,7 @@ fn layout_shifted(
     alpha_scale: f32,
     draw_shore: bool,
     interactive: bool,
+    clay: Option<&SpineClay>,
 ) -> Scene {
     let mut items = Vec::new();
     let cutoff = frame
@@ -677,6 +815,16 @@ fn layout_shifted(
             let ly = r * 0.86 * ang.sin();
             let lz = r * 0.52 * ang.sin() + 60.0;
             positions.insert(cid, [hub[0] + lx, hub[1] + ly + 40.0, hub[2] + lz]);
+        }
+    }
+
+    // 1d. Apply Spore-style soft-jelly clay sculpt offsets!
+    if let Some(clay) = clay {
+        for (&id, pos) in positions.iter_mut() {
+            let off = clay.offset(id);
+            pos[0] += off[0];
+            pos[1] += off[1];
+            pos[2] += off[2];
         }
     }
 

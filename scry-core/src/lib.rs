@@ -26,9 +26,9 @@ pub use repo::{
     RepoFrame,
 };
 pub use scene::{
-    diff_proofs, hit_scene, layout_proof, layout_proof_compare, Drawing, FoldMode, Font, Frame,
-    Ink, Link, LinkStyle, Node, NodeKind, Outpost, ProofDiff, ProofStrand, Scene, SceneItem,
-    Target, Tether,
+    diff_proofs, hit_scene, layout_proof, layout_proof_compare, layout_proof_with_clay, Drawing,
+    FoldMode, Font, Frame, Ink, Link, LinkStyle, Node, NodeKind, Outpost, ProofDiff, ProofStrand,
+    Scene, SceneItem, SpineClay, Target, Tether,
 };
 pub use space::{
     project, project_fly, project_target, Camera, FlyCamera, OrbitCamera, Projected, LOOK_Y,

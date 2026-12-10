@@ -6,8 +6,8 @@ use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
-    layout_proof, layout_proof_compare, parse_lean_search_json, parse_lean_source, Camera,
-    FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene, Target,
+    layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
+    Camera, FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene, SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -120,6 +120,8 @@ fn ink_rgba(ink: Ink, alpha: f32) -> Rgba {
 struct Drag {
     last: Point<Pixels>,
     distance: f32,
+    /// If the drag started directly on a 3D node, tug the spine like Spore clay!
+    sculpt_node: Option<usize>,
 }
 
 struct ScryView {
@@ -135,6 +137,7 @@ struct ScryView {
     last_step_at: Instant,
     reduced_motion: bool,
     camera: Camera,
+    clay: SpineClay,
     scene: Rc<Scene>,
     drag: Option<Drag>,
     started_at: Instant,
@@ -165,6 +168,7 @@ impl ScryView {
             last_step_at: Instant::now(),
             reduced_motion,
             camera: Camera::default(),
+            clay: SpineClay::default(),
             scene: Rc::new(Scene::default()),
             drag: None,
             started_at: Instant::now(),
@@ -180,10 +184,13 @@ impl ScryView {
     fn start_animator(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(33))
+                .timer(Duration::from_millis(16))
                 .await;
             let ok = this.update(cx, |v, cx| {
                 let mut changed = v.scan_progress().is_some();
+                if v.clay.step_jelly(0.016) {
+                    changed = true;
+                }
                 if v.playing_4d && v.last_step_at.elapsed() >= Duration::from_millis(650) {
                     v.last_step_at = Instant::now();
                     let max_idx = v.proof.nodes.len().saturating_sub(1);
@@ -293,9 +300,29 @@ impl ScryView {
     }
 
     fn begin_drag(&mut self, pos: Point<Pixels>) {
+        let x: f32 = pos.x.into();
+        let y: f32 = pos.y.into();
+        // Only start Spore clay sculpting when grabbing a 3D vertex directly (not the margin rail).
+        let sculpt_node = if self.compare.is_none() {
+            match hit_scene(&self.scene, x, y - 52.0) {
+                Some(Target::Node(id)) => {
+                    // Check if the hit was a 3D vertex (depth > -500) rather than a boundary rail.
+                    let is_rail = self.scene.items.iter().any(|it| {
+                        it.target == Some(Target::Node(id))
+                            && it.depth <= -500.0
+                            && (it.centre[0] - x).hypot(it.centre[1] - (y - 52.0)) <= it.hit_radius
+                    });
+                    if is_rail { None } else { Some(id) }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.drag = Some(Drag {
             last: pos,
             distance: 0.0,
+            sculpt_node,
         });
     }
 
@@ -307,7 +334,23 @@ impl ScryView {
         let dy: f32 = (ev.position.y - drag.last.y).into();
         drag.last = ev.position;
         drag.distance += dx.hypot(dy);
-        if ev.modifiers.shift {
+        if let Some(node_id) = drag.sculpt_node {
+            // Convert screen drag `(dx, dy)` into exact camera-aligned 3D world delta!
+            let cy = self.camera.yaw.cos();
+            let sy = self.camera.yaw.sin();
+            let cp = self.camera.pitch.cos();
+            let sp = self.camera.pitch.sin();
+            let right = [cy, 0.0, sy];
+            let up = [sy * sp, cp, -cy * sp];
+            let scale = (self.camera.dist / 760.0).clamp(0.8, 5.5);
+            let world_delta = [
+                (right[0] * dx - up[0] * dy) * scale,
+                (right[1] * dx - up[1] * dy) * scale,
+                (right[2] * dx - up[2] * dy) * scale,
+            ];
+            self.clay.sculpt_tug(&self.proof, node_id, world_delta);
+            self.selected = Some(Target::Node(node_id));
+        } else if ev.modifiers.shift {
             self.camera.turn(0.0, dy * 0.008);
         } else {
             self.camera.turn(dx * 0.008, dy * 0.005);
@@ -834,7 +877,7 @@ impl Render for ScryView {
         self.scene = Rc::new(if let Some((ref base, ref diff)) = self.compare {
             layout_proof_compare(&self.proof, base, diff, &self.camera, &frame)
         } else {
-            layout_proof(&self.proof, &self.camera, &frame)
+            layout_proof_with_clay(&self.proof, &self.camera, &frame, Some(&self.clay))
         });
         let scene = self.scene.clone();
         let selected = self.selected;
@@ -946,6 +989,7 @@ impl Render for ScryView {
                     }
                     "r" => {
                         this.camera.reset();
+                        this.clay.reset();
                         cx.notify();
                     }
                     _ => {}
