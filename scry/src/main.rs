@@ -436,21 +436,83 @@ impl ScryView {
                     .text_color(rgb(Ink::Ink2.hex()))
                     .child(format!("4D step {cur}/{total}")),
             )
-            .child(
+            .child({
+                // 14 px Event-Tick Strip: dead ends (coral), leaps (orchid), splits (cyan),
+                // open Hold holes (amber + white top pip), plus playhead cursor.
+                let ticks: Rc<Vec<(u32, bool, bool)>> = Rc::new(
+                    self.proof
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            let hex = if n.dead_end {
+                                0xea8079_u32
+                            } else if n.open_hole {
+                                0xcf9540_u32
+                            } else {
+                                match n.kind {
+                                    NodeKind::Leap => 0xca85eb_u32,
+                                    NodeKind::Split => 0x1ab5c4_u32,
+                                    NodeKind::Root | NodeKind::Qed => 0x4cb872_u32,
+                                    _ => 0x4c5446_u32,
+                                }
+                            };
+                            (hex, n.dead_end || n.open_hole, n.open_hole)
+                        })
+                        .collect(),
+                );
                 div()
                     .flex_1()
-                    .h(px(6.0))
+                    .h(px(14.0))
                     .rounded_sm()
-                    .bg(rgb(Ink::Paper.hex()))
                     .border_1()
                     .border_color(rgb(Ink::Rule.hex()))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(frac))
-                            .bg(rgb(Ink::Violet.hex())),
-                    ),
-            )
+                    .overflow_hidden()
+                    .child(canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
+                            let w = f32::from(bounds.size.width);
+                            let h = f32::from(bounds.size.height);
+                            // Subtle progress backdrop up to current 4D cursor.
+                            window.paint_quad(fill(
+                                Bounds::new(bounds.origin, size(px(w * frac), px(h))),
+                                Rgba {
+                                    a: 0.14,
+                                    ..rgb(Ink::Violet.hex())
+                                },
+                            ));
+                            let n = ticks.len().max(1);
+                            let slot_w = (w / n as f32).max(2.0);
+                            for (i, &(hex, tall, is_hole)) in ticks.iter().enumerate() {
+                                let x = bounds.origin.x + px((i as f32 + 0.5) * (w / n as f32));
+                                let tw = if tall { (slot_w * 0.42).clamp(3.0, 6.0) } else { 2.0 };
+                                let th = if tall { h - 2.0 } else { h * 0.55 };
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(x - px(tw * 0.5), bounds.origin.y + px(h - th)),
+                                        size(px(tw), px(th)),
+                                    ),
+                                    rgb(hex),
+                                ));
+                                if is_hole {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x - px(tw * 0.5), bounds.origin.y),
+                                            size(px(tw), px(2.5)),
+                                        ),
+                                        rgb(0xf4f7ec),
+                                    ));
+                                }
+                            }
+                            // Playhead cursor
+                            let cx_pos = bounds.origin.x + px((w * frac).clamp(1.0, w - 2.0));
+                            window.paint_quad(fill(
+                                Bounds::new(point(cx_pos, bounds.origin.y), size(px(2.0), px(h))),
+                                rgb(Ink::ApricotBright.hex()),
+                            ));
+                        },
+                    ))
+            })
             .child(
                 div()
                     .id("btn-compare")

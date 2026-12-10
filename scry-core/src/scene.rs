@@ -1,3 +1,4 @@
+use crate::boundary::{layout_rail_temporally_stable, RailLabel};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
 use crate::graph_math::fixed_length_particle;
 use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
@@ -604,6 +605,81 @@ fn layout_shifted(
         }
     }
 
+    // 1c. Detect directed `Opposes` cycles (e.g. Condorcet 3-cycles) and open them into
+    //     a tilted equilateral orbital ring physically orbiting the amber `Hole` airlock!
+    let mut opp_adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    for l in &proof.links {
+        if l.style == LinkStyle::Opposes
+            && positions.contains_key(&l.from)
+            && positions.contains_key(&l.to)
+        {
+            opp_adj.entry(l.from).or_default().push(l.to);
+        }
+    }
+    let mut cycle_ring: Vec<usize> = Vec::new();
+    for &start in opp_adj.keys() {
+        if cycle_ring.contains(&start) {
+            continue;
+        }
+        // Simple DFS for shortest directed cycle starting & ending at `start`.
+        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
+        let mut found: Option<Vec<usize>> = None;
+        while let Some((cur, path)) = stack.pop() {
+            if path.len() > 6 {
+                continue;
+            }
+            if let Some(nexts) = opp_adj.get(&cur) {
+                for &nxt in nexts {
+                    if nxt == start && path.len() >= 2 {
+                        found = Some(path.clone());
+                        break;
+                    } else if !path.contains(&nxt) {
+                        let mut p2 = path.clone();
+                        p2.push(nxt);
+                        stack.push((nxt, p2));
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Some(cyc) = found {
+            if cyc.len() > cycle_ring.len() {
+                cycle_ring = cyc;
+            }
+        }
+    }
+    if cycle_ring.len() >= 2 {
+        // Orbit around the nearest open Hole (or centroid of the cycle nodes).
+        let hub = visible_nodes
+            .iter()
+            .rev()
+            .find(|n| n.open_hole)
+            .and_then(|h| positions.get(&h.id).copied())
+            .unwrap_or_else(|| {
+                let mut c = [0.0_f32; 3];
+                for &id in &cycle_ring {
+                    let p = positions[&id];
+                    c[0] += p[0];
+                    c[1] += p[1];
+                    c[2] += p[2];
+                }
+                let inv = 1.0 / cycle_ring.len() as f32;
+                [c[0] * inv, c[1] * inv, c[2] * inv]
+            });
+        let r = if cycle_ring.len() >= 3 { 245.0_f32 } else { 190.0_f32 };
+        let k = cycle_ring.len() as f32;
+        for (i, &cid) in cycle_ring.iter().enumerate() {
+            let ang = std::f32::consts::TAU * (i as f32 / k) - std::f32::consts::FRAC_PI_2;
+            // Tilted equilateral orbital ring facing the camera so all 3 vertices open wide.
+            let lx = r * ang.cos();
+            let ly = r * 0.86 * ang.sin();
+            let lz = r * 0.52 * ang.sin() + 60.0;
+            positions.insert(cid, [hub[0] + lx, hub[1] + ly + 40.0, hub[2] + lz]);
+        }
+    }
+
     let in_focus = |node_id: usize| -> bool {
         let Some((fs, fe)) = focus_range else {
             return true;
@@ -861,22 +937,60 @@ fn layout_shifted(
         } else {
             0.65 + 0.35 * (frame.t * 2.6 + link.from as f32).sin().abs()
         };
-        let mut drawings = vec![Drawing::HexPath {
-            points: pts.clone(),
+        let mut drawings = vec![
+            // Depth-jump dark halo underlay (`#090b09`) carves a crisp gap across background arcs!
+            Drawing::HexPath {
+                points: pts.clone(),
+                hex: Ink::Paper.hex(),
+                alpha: 0.94,
+                width: match link.style {
+                    LinkStyle::Opposes => 6.4,
+                    LinkStyle::Supports => 5.4,
+                },
+                dash: None,
+            },
+            Drawing::HexPath {
+                points: pts.clone(),
+                hex,
+                alpha: match link.style {
+                    LinkStyle::Opposes => pulse,
+                    LinkStyle::Supports => 0.88,
+                },
+                width: match link.style {
+                    LinkStyle::Opposes => 2.5,
+                    LinkStyle::Supports => 1.8,
+                },
+                dash: match link.style {
+                    LinkStyle::Opposes => Some([7.0, 4.0]),
+                    LinkStyle::Supports => None,
+                },
+            },
+        ];
+        // Directional chevron arrowhead at `s = 0.62` so directed 3-cycles read unmistakably!
+        let tip_i = (steps * 62 / 100).clamp(1, steps);
+        let tip = pts[tip_i];
+        let prev = pts[tip_i - 1];
+        let dx = tip[0] - prev[0];
+        let dy = tip[1] - prev[1];
+        let dlen = dx.hypot(dy).max(1e-4);
+        let ux = dx / dlen;
+        let uy = dy / dlen;
+        let head_len = 9.5_f32;
+        let spread = 0.48_f32; // ~27 deg
+        let wing = |sgn: f32| -> [f32; 2] {
+            let cs = spread.cos();
+            let sn = sgn * spread.sin();
+            let rx = ux * cs - uy * sn;
+            let ry = ux * sn + uy * cs;
+            [tip[0] - rx * head_len, tip[1] - ry * head_len]
+        };
+        drawings.push(Drawing::HexPath {
+            points: vec![wing(1.0), tip, wing(-1.0)],
             hex,
-            alpha: match link.style {
-                LinkStyle::Opposes => pulse,
-                LinkStyle::Supports => 0.85,
-            },
-            width: match link.style {
-                LinkStyle::Opposes => 2.1,
-                LinkStyle::Supports => 1.5,
-            },
-            dash: match link.style {
-                LinkStyle::Opposes => Some([6.0, 4.0]),
-                LinkStyle::Supports => None,
-            },
-        }];
+            alpha: 0.96,
+            width: 2.2,
+            dash: None,
+        });
         if !frame.reduced_motion {
             let phase = (frame.t * 0.48 + link.from as f32 * 0.23).rem_euclid(1.0);
             if let Some([p0, p1]) = fixed_length_particle(&pts, phase, 14.0) {
@@ -946,11 +1060,49 @@ fn layout_shifted(
         };
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
+        let is_quarantine = outpost.library.eq_ignore_ascii_case("quarantine")
+            || outpost.name.to_ascii_lowercase().contains("taint");
+        // Ground-plane Trust Compartment Perimeter Ward on `PLAIN_Y`.
+        let pad_r = if is_quarantine { 155.0_f32 } else { 115.0_f32 };
+        let ward_pts: Vec<[f32; 2]> = [
+            [pos[0] - pad_r, PLAIN_Y, pos[2] - pad_r],
+            [pos[0] + pad_r, PLAIN_Y, pos[2] - pad_r],
+            [pos[0] + pad_r, PLAIN_Y, pos[2] + pad_r],
+            [pos[0] - pad_r, PLAIN_Y, pos[2] + pad_r],
+        ]
+        .iter()
+        .map(|&w| {
+            let p = project(camera, w, frame.w, frame.h);
+            [p.x, p.y]
+        })
+        .collect();
+        let mut ward_closed = ward_pts.clone();
+        ward_closed.push(ward_pts[0]);
+
         let mut drawings = vec![
+            Drawing::Poly {
+                points: ward_pts,
+                fill_hex: if is_quarantine { 0x1e1111 } else { 0x101511 },
+                fill_alpha: if is_quarantine { 0.82 } else { 0.62 },
+                stroke_hex: if is_quarantine { None } else { Some(0x333b2a) },
+                stroke_alpha: 0.72,
+                stroke_width: 1.0,
+            },
+            Drawing::HexPath {
+                points: ward_closed,
+                hex: if is_quarantine {
+                    edge_hex(PaletteHue::Core)
+                } else {
+                    0x333b2a
+                },
+                alpha: if is_quarantine { 0.85 } else { 0.40 },
+                width: if is_quarantine { 1.6 } else { 0.8 },
+                dash: if is_quarantine { Some([6.0, 4.0]) } else { None },
+            },
             Drawing::Path {
                 points: vec![[proj.x, proj.y], [floor.x, floor.y]],
-                ink: Ink::Faint,
-                alpha: 0.45,
+                ink: if is_quarantine { Ink::Rubric } else { Ink::Faint },
+                alpha: if is_quarantine { 0.72 } else { 0.45 },
                 width: 1.0,
                 dash: Some([2.0, 4.0]),
             },
@@ -998,8 +1150,13 @@ fn layout_shifted(
         });
     }
 
-    // 5. Render each visible node as an Opaque OKLCH Lit-Keycap + active 4D frontier pulse.
+    // 5. Render each visible node as a compact inline Opaque OKLCH Keycap (zero midground
+    //    pill overlap!) and route full untruncated titles to Left/Right PAVA Boundary Rails!
     let frontier_id = visible_nodes.last().map(|n| n.id);
+    let mut left_rail: Vec<RailLabel> = Vec::new();
+    let mut right_rail: Vec<RailLabel> = Vec::new();
+    let use_rails = interactive && frame.w >= 760.0 && visible_nodes.len() >= 4;
+
     for node in &visible_nodes {
         let pos = positions[&node.id];
         let proj = project(camera, pos, frame.w, frame.h);
@@ -1010,32 +1167,35 @@ fn layout_shifted(
         let kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
         let mut drawings = Vec::new();
 
-        let show_label = if focus_range.is_some() {
-            in_focus(node.id)
-        } else if use_fold {
-            is_frontier
+        // Compact inline token on the 3D vertex so midground geometry stays completely clear.
+        let (cap_w, cap_h, cap_text, font_sz) = if use_rails {
+            let short_id = node
+                .title
+                .split('·')
+                .next()
+                .unwrap_or(&node.title)
+                .trim();
+            let show_short = node.open_hole
                 || node.dead_end
-                || node.open_hole
-                || matches!(node.kind, NodeKind::Root | NodeKind::Qed | NodeKind::Leap | NodeKind::Hole)
-        } else {
-            true
-        };
-
-        let (cap_w, cap_h, cap_text, font_sz) = if show_label {
-            let tag = if let Some(n) = node.bundle_count {
-                format!("{} {} ×{n}", node_glyph(node), node.title)
+                || is_frontier
+                || cycle_ring.contains(&node.id)
+                || matches!(node.kind, NodeKind::Root | NodeKind::Qed);
+            if show_short && short_id.len() <= 16 {
+                let txt = format!("{} {}", node_glyph(node), short_id);
+                let w = (txt.len() as f32 * 6.4 + 14.0).clamp(40.0, 128.0);
+                (w, 22.0, txt, 10.5)
             } else {
-                format!("{} {}", node_glyph(node), node.title)
-            };
-            let short = if tag.len() > 30 {
-                format!("{}…", tag.chars().take(29).collect::<String>())
+                (24.0, 24.0, node_glyph(node).to_string(), 13.0)
+            }
+        } else {
+            let tag = format!("{} {}", node_glyph(node), node.title);
+            let short = if tag.len() > 28 {
+                format!("{}…", tag.chars().take(27).collect::<String>())
             } else {
                 tag
             };
-            let w = (short.len() as f32 * 6.8 + 16.0).clamp(48.0, 224.0);
+            let w = (short.len() as f32 * 6.8 + 16.0).clamp(48.0, 210.0);
             (w, 24.0, short, 11.0)
-        } else {
-            (22.0, 22.0, node_glyph(node).to_string(), 13.0)
         };
 
         drawings.push(Drawing::Keycap {
@@ -1056,6 +1216,95 @@ fn layout_shifted(
             hit_radius: if interactive { 26.0 } else { 0.0 },
             drawings,
         });
+
+        if use_rails && alpha > 0.25 {
+            let full_text = if let Some(n) = node.bundle_count {
+                format!("{} {} ×{n}", node_glyph(node), node.title)
+            } else {
+                format!("{} {}", node_glyph(node), node.title)
+            };
+            let worth = if node.open_hole || is_frontier {
+                1000.0
+            } else if cycle_ring.contains(&node.id) || node.dead_end {
+                700.0
+            } else if matches!(node.kind, NodeKind::Root | NodeKind::Qed | NodeKind::Leap) {
+                450.0
+            } else {
+                200.0
+            };
+            let lbl = RailLabel {
+                id: node.id as u64,
+                text: full_text,
+                accent_hex: kc.border_hex,
+                fg_hex: kc.fg_hex,
+                plate_hex: kc.plate_hex,
+                anchor_px: [proj.x, proj.y],
+                y_center: proj.y,
+                prev_y: proj.y,
+                prev_rank: node.id,
+                worth,
+            };
+            if proj.x <= frame.w * 0.5 {
+                left_rail.push(lbl);
+            } else {
+                right_rail.push(lbl);
+            }
+        }
+    }
+
+    if use_rails {
+        let rail_w = 248.0_f32.min(frame.w * 0.24);
+        let margin = 12.0_f32;
+        let left_edge_x = margin + rail_w;
+        let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
+        let max_slots = (((frame.h - 90.0) / 26.0).floor() as usize).clamp(4, 14);
+        left_rail.sort_by(|a, b| b.worth.total_cmp(&a.worth));
+        left_rail.truncate(max_slots);
+        right_rail.sort_by(|a, b| b.worth.total_cmp(&a.worth));
+        right_rail.truncate(max_slots);
+
+        let y_min = 32.0;
+        let y_max = (frame.h - 24.0).max(y_min + 60.0);
+        layout_rail_temporally_stable(&mut left_rail, left_edge_x, y_min, y_max, 26.0);
+        layout_rail_temporally_stable(&mut right_rail, right_edge_x, y_min, y_max, 26.0);
+
+        let mut emit_rail = |labels: &[RailLabel], is_left: bool| {
+            for lbl in labels {
+                let rail_x = if is_left { left_edge_x } else { right_edge_x };
+                let box_cx = if is_left {
+                    margin + rail_w * 0.5
+                } else {
+                    frame.w - margin - rail_w * 0.5
+                };
+                items.push(SceneItem {
+                    target: Some(Target::Node(lbl.id as usize)),
+                    depth: -1000.0,
+                    alpha: 1.0,
+                    centre: [box_cx, lbl.y_center],
+                    hit_radius: rail_w * 0.45,
+                    drawings: vec![
+                        Drawing::HexPath {
+                            points: vec![lbl.anchor_px, [rail_x, lbl.y_center]],
+                            hex: lbl.accent_hex,
+                            alpha: 0.52,
+                            width: 0.95,
+                            dash: None,
+                        },
+                        Drawing::Keycap {
+                            at: [box_cx, lbl.y_center],
+                            size: [rail_w, 22.0],
+                            plate_hex: lbl.plate_hex,
+                            border_hex: lbl.accent_hex,
+                            fg_hex: lbl.fg_hex,
+                            glyph: lbl.text.clone(),
+                            font_size: 10.0,
+                        },
+                    ],
+                });
+            }
+        };
+        emit_rail(&left_rail, true);
+        emit_rail(&right_rail, false);
     }
 
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
