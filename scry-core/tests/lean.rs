@@ -266,3 +266,53 @@ fn beta1_persistence_and_ashby_phase_field_work_on_paradox_and_ensemble() {
         "must detect high-entropy separatrix ridge"
     );
 }
+
+#[test]
+fn lean_and_or_adapter_maps_dead_ends_sorry_holes_and_cyclic_restatements() {
+    use scry_core::{
+        compute_beta1_persistence, compute_phase_field, digest_trace_with_baseline_json,
+        generate_erdos_ensemble, generate_erdos_szekeres_human_baseline, normalize_lean_goal,
+        parse_lean_search_json, NodeKind,
+    };
+
+    // 1. Metavariable normalization collapses `?m.104` and `?m.219` identically.
+    assert_eq!(
+        normalize_lean_goal("⊢  L_inc  ?m.104  i  ≤  a"),
+        normalize_lean_goal("⊢ L_inc ?m.219 i ≤ a")
+    );
+
+    // 2. Parse the standalone `examples/erdos-szekeres.lean-and-or.json` fixture via auto-detect.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("examples/erdos-szekeres.lean-and-or.json");
+    let raw = std::fs::read_to_string(&path).expect("read erdos-szekeres fixture");
+    let strand = parse_lean_search_json("erdos-szekeres.lean-and-or.json", &raw)
+        .expect("adapt lean-and-or/1 JSON");
+
+    // 3 dead-end frays (`induction a`, `aesop` cast fail, `omega` nonlinear fail).
+    let dead_ends = strand.nodes.iter().filter(|n| n.dead_end).count();
+    assert_eq!(dead_ends, 3, "expected 3 dead-end tactic frays");
+
+    // 1 `sorry` subgoal mapped to `NodeKind::Hole` (`open_hole = true`).
+    let holes: Vec<_> = strand.nodes.iter().filter(|n| n.open_hole).collect();
+    assert_eq!(holes.len(), 1);
+    assert_eq!(holes[0].kind, NodeKind::Hole);
+
+    // Cyclic `simp [Finset.max'_le_iff]` <-> `rw [← Finset.max'_le_iff]` restatement caught by β₁!
+    let loops = compute_beta1_persistence(&strand);
+    let essential: Vec<_> = loops.iter().filter(|l| l.essential).collect();
+    assert!(
+        !essential.is_empty(),
+        "expected cyclic subgoal restatement to appear as an essential β₁ loop, got {loops:?}"
+    );
+
+    // Headless `scry dom` JSON compiles cleanly with Ashby phase + human baseline diff!
+    let pf = compute_phase_field(&generate_erdos_ensemble());
+    let base = generate_erdos_szekeres_human_baseline();
+    let dom = digest_trace_with_baseline_json(&strand, Some(&pf), Some(&base));
+    assert_eq!(dom["format"], "scry-digest/1");
+    assert_eq!(dom["open_holds"].as_array().unwrap().len(), 1);
+    assert!(!dom["beta1_loops"].as_array().unwrap().is_empty());
+    assert!(dom["trace_diff"]["diverges_at"].is_array());
+}

@@ -7,13 +7,13 @@ use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
-    digest_repo_pretty,
-    digest_trace_pretty, generate_raft_ensemble, generate_raft_jitter_baseline,
-    generate_raft_livelock, generate_siege_active, generate_siege_baseline,
-    generate_siege_ensemble, hit_scene, index_git_repo, layout_proof_compare,
-    layout_proof_with_clay, parse_lean_search_json, parse_lean_source, BoundaryState, Camera,
-    CounterfactualState, FoldMode, Frame, Ink, NodeKind, PersistenceLoop, PhaseField, ProofDiff,
-    ProofStrand, Scene, SiegeConfig, SpineClay, Target,
+    digest_repo_pretty, digest_trace_pretty, generate_erdos_ensemble,
+    generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, generate_raft_ensemble,
+    generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
+    generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
+    layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
+    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, PersistenceLoop,
+    PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -24,19 +24,21 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | trace FILE | FILE>>";
+const USAGE: &str = "usage: scry <lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE | FILE>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
     Raft,
     Siege,
     LeanDemo,
+    LeanErdos,
     File(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliMode {
     LeanDemo,
+    LeanErdos,
     LeanFile(String),
     Raft,
     Siege,
@@ -93,6 +95,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
         "lean" => match rest {
             [] => Ok(CliMode::LeanDemo),
             [flag] if flag == "--demo" => Ok(CliMode::LeanDemo),
+            [flag] if flag == "--erdos" => Ok(CliMode::LeanErdos),
             [file] if !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
             _ => Err(USAGE.to_string()),
         },
@@ -157,6 +160,9 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 "lean" => match tail {
                     [] => Ok(CliMode::DigestTrace(DigestTarget::LeanDemo)),
                     [flag] if flag == "--demo" => Ok(CliMode::DigestTrace(DigestTarget::LeanDemo)),
+                    [flag] if flag == "--erdos" => {
+                        Ok(CliMode::DigestTrace(DigestTarget::LeanErdos))
+                    }
                     [file] if !file.starts_with('-') => {
                         Ok(CliMode::DigestTrace(DigestTarget::File(file.clone())))
                     }
@@ -283,6 +289,8 @@ impl ScryView {
             generate_siege_ensemble(&SiegeConfig::default())
         } else if proof.theorem.starts_with("raft") {
             generate_raft_ensemble()
+        } else if proof.theorem.starts_with("erdos_szekeres") {
+            generate_erdos_ensemble()
         } else {
             demo_constellation_ensemble()
         };
@@ -398,6 +406,8 @@ impl ScryView {
                 generate_siege_baseline(&SiegeConfig::default())
             } else if self.proof.theorem.starts_with("raft") {
                 generate_raft_jitter_baseline()
+            } else if self.proof.theorem.starts_with("erdos_szekeres") {
+                generate_erdos_szekeres_human_baseline()
             } else {
                 demo_euclid_human_proof()
             };
@@ -1492,6 +1502,7 @@ impl Render for ScryView {
 fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
     match mode {
         CliMode::LeanDemo => Ok(demo_euclid_ai_search()),
+        CliMode::LeanErdos => Ok(generate_erdos_szekeres_search()),
         CliMode::LeanFile(path) => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -1551,6 +1562,11 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
                     demo_euclid_ai_search(),
                     None,
                     Some(demo_euclid_human_proof()),
+                ),
+                DigestTarget::LeanErdos => (
+                    generate_erdos_szekeres_search(),
+                    Some(generate_erdos_ensemble()),
+                    Some(generate_erdos_szekeres_human_baseline()),
                 ),
                 DigestTarget::File(path) => {
                     let p = load_proof(&CliMode::LeanFile(path.clone()))?;

@@ -4,6 +4,7 @@ pub mod color;
 pub mod digest;
 pub mod graph_math;
 pub mod lean;
+pub mod lean_search;
 pub mod persistence;
 pub mod phase;
 pub mod raft;
@@ -37,6 +38,11 @@ pub use graph_math::{
 pub use lean::{
     demo_euclid_ai_search, demo_euclid_human_proof, parse_lean_search_json, parse_lean_source,
     parse_scry_trace_json,
+};
+pub use lean_search::{
+    adapt_lean_and_or_to_scry_trace, demo_erdos_szekeres_lean_and_or_json, generate_erdos_ensemble,
+    generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, normalize_lean_goal,
+    parse_lean_and_or_json,
 };
 pub use raft::{generate_raft_ensemble, generate_raft_jitter_baseline, generate_raft_livelock};
 pub use repo::{

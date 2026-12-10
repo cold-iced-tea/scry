@@ -1,0 +1,184 @@
+{
+  "format": "lean-and-or/1",
+  "theorem": "erdos_szekeres_monotone_subseq",
+  "statement": "∀ {α : Type*} [LinearOrder α] (a b : ℕ) (f : Fin (a * b + 1) → α), (∃ s : Finset (Fin (a * b + 1)), s.card = a + 1 ∧ StrictMonoOn f s) ∨ (∃ t : Finset (Fin (a * b + 1)), t.card = b + 1 ∧ StrictAntiOn f t)",
+  "status": "held",
+  "nodes": [
+    {
+      "id": "n0",
+      "parent": null,
+      "kind": "root",
+      "title": "erdos_szekeres_monotone_subseq",
+      "tactic": "theorem",
+      "goal_before": "",
+      "goal_after": "⊢ (∃ s, s.card = a + 1 ∧ StrictMonoOn f s) ∨ (∃ t, t.card = b + 1 ∧ StrictAntiOn f t)",
+      "status": "ok",
+      "lemmas": ["Mathlib.Order.StrictMono"]
+    },
+    {
+      "id": "n1",
+      "parent": "n0",
+      "kind": "or_choice",
+      "title": "by_contra h · assume neither subseq exists",
+      "tactic": "by_contra h; push_neg at h",
+      "goal_before": "⊢ (∃ s, s.card = a + 1 ∧ StrictMonoOn f s) ∨ (∃ t, t.card = b + 1 ∧ StrictAntiOn f t)",
+      "goal_after": "h : (∀ s, StrictMonoOn f s → s.card ≤ a) ∧ (∀ t, StrictAntiOn f t → t.card ≤ b) ⊢ False",
+      "status": "ok",
+      "lemmas": ["Mathlib.Tactic.Aesop"]
+    },
+    {
+      "id": "n2",
+      "parent": "n0",
+      "kind": "or_choice",
+      "title": "induction a generalizing f (wrong strategy)",
+      "tactic": "induction a generalizing f",
+      "goal_before": "⊢ (∃ s, s.card = a + 1 ∧ StrictMonoOn f s) ∨ ...",
+      "goal_after": "error: induction hypothesis loses tail monotonicity across Fin ((a+1)*b+1)",
+      "status": "failed",
+      "lemmas": ["Mathlib.Algebra.Nat.lt_succ_iff"]
+    },
+    {
+      "id": "n3",
+      "parent": "n1",
+      "kind": "or_choice",
+      "title": "let φ(i) := (L_inc f i, L_dec f i)",
+      "tactic": "let φ : Fin (a * b + 1) → ℕ × ℕ := fun i => (L_inc f i, L_dec f i)",
+      "goal_before": "h : ... ⊢ False",
+      "goal_after": "φ : Fin (a * b + 1) → ℕ × ℕ ⊢ False",
+      "status": "ok",
+      "lemmas": ["Mathlib.Data.Finset.max'_mem"]
+    },
+    {
+      "id": "n4",
+      "parent": "n3",
+      "kind": "and_split",
+      "title": "AND-Split · Pigeonhole on φ : Fin(ab+1) → Fin a × Fin b",
+      "tactic": "have ⟨i, j, hij, hφ⟩ := Finset.exists_ne_map_eq_of_card_lt_of_maps_to ...",
+      "goal_before": "φ : Fin (a * b + 1) → ℕ × ℕ ⊢ False",
+      "goal_after": "2 subgoals: (A) maps_to Fin a × Fin b, (B) φ i = φ j → False",
+      "status": "ok",
+      "lemmas": ["Mathlib.Order.Finset.exists_ne_map_eq_of_card_lt_of_maps_to", "Mathlib.Data.Finset.card_product"]
+    },
+    {
+      "id": "n5",
+      "parent": "n4",
+      "kind": "aesop_rule",
+      "title": "aesop: simp [Finset.card_product] (cast fail)",
+      "tactic": "aesop (simp [Finset.card_product])",
+      "goal_before": "⊢ (Finset.univ : Finset (Fin a × Fin b)).card < (Finset.univ : Finset (Fin (a * b + 1))).card",
+      "goal_after": "backtracked: Fintype.card coercion mismatch",
+      "status": "backtracked",
+      "lemmas": ["Mathlib.Tactic.Aesop", "Mathlib.Data.Finset.card_product"]
+    },
+    {
+      "id": "n6",
+      "parent": "n4",
+      "kind": "tactic",
+      "title": "Branch A · prove L_inc f i ≤ a ∧ L_dec f i ≤ b",
+      "tactic": "have h_bound : ∀ i, L_inc f i ≤ a ∧ L_dec f i ≤ b",
+      "goal_before": "⊢ ∀ i, L_inc f i ≤ a ∧ L_dec f i ≤ b",
+      "goal_after": "⊢ L_inc f i ≤ a",
+      "status": "ok",
+      "lemmas": ["Mathlib.Data.Finset.max'_mem"]
+    },
+    {
+      "id": "n7",
+      "parent": "n6",
+      "kind": "tactic",
+      "title": "loop T1 · simp [Finset.max'_le_iff]",
+      "tactic": "simp [Finset.max'_le_iff]",
+      "goal_before": "⊢ L_inc f i ≤ a",
+      "goal_after": "⊢ ∀ s ∈ inc_ending_at f i, s.card < a + 1",
+      "status": "ok",
+      "lemmas": ["Mathlib.Tactic.Aesop", "Mathlib.Data.Finset.max'_mem"]
+    },
+    {
+      "id": "n8",
+      "parent": "n7",
+      "kind": "tactic",
+      "title": "loop T2 · rw [Nat.lt_succ_iff]",
+      "tactic": "simp only [Nat.lt_succ_iff]",
+      "goal_before": "⊢ ∀ s ∈ inc_ending_at f i, s.card < a + 1",
+      "goal_after": "⊢ ∀ s ∈ inc_ending_at f i, s.card ≤ a",
+      "status": "ok",
+      "lemmas": ["Mathlib.Algebra.Nat.lt_succ_iff"]
+    },
+    {
+      "id": "n9",
+      "parent": "n8",
+      "kind": "tactic",
+      "title": "loop T3 · rw [← Finset.max'_le_iff] (cyclic restatement!)",
+      "tactic": "rw [← Finset.max'_le_iff]",
+      "goal_before": "⊢ ∀ s ∈ inc_ending_at f i, s.card ≤ a",
+      "goal_after": "⊢ L_inc f i ≤ a",
+      "status": "ok",
+      "lemmas": ["Mathlib.Data.Finset.max'_mem"]
+    },
+    {
+      "id": "n10",
+      "parent": "n6",
+      "kind": "tactic",
+      "title": "Branch A closed · exact Finset.max'_le _ _ _ h.1",
+      "tactic": "exact ⟨Finset.max'_le _ _ _ h.1, Finset.max'_le _ _ _ h.2⟩",
+      "goal_before": "⊢ L_inc f i ≤ a ∧ L_dec f i ≤ b",
+      "goal_after": "⊢ (Fin a × Fin b).card < (Fin (a * b + 1)).card",
+      "status": "ok",
+      "lemmas": ["Mathlib.Data.Finset.max'_mem", "Mathlib.Data.Finset.card_product"]
+    },
+    {
+      "id": "n11",
+      "parent": "n10",
+      "kind": "aesop_rule",
+      "title": "omega (failed on nonlinear a * b + 1)",
+      "tactic": "omega",
+      "goal_before": "⊢ a * b < a * b + 1",
+      "goal_after": "failed: Fintype.card (Fin a × Fin b) not unfolded",
+      "status": "failed",
+      "lemmas": ["Mathlib.Algebra.omega"]
+    },
+    {
+      "id": "n12",
+      "parent": "n10",
+      "kind": "tactic",
+      "title": "simp [Fintype.card_prod, Fintype.card_fin]; omega",
+      "tactic": "simp [Fintype.card_prod, Fintype.card_fin]; omega",
+      "goal_before": "⊢ Fintype.card (Fin a × Fin b) < Fintype.card (Fin (a * b + 1))",
+      "goal_after": "i j : Fin (a * b + 1), hij : i < j, hφ : φ i = φ j ⊢ False",
+      "status": "ok",
+      "lemmas": ["Mathlib.Data.Finset.card_product", "Mathlib.Algebra.omega"]
+    },
+    {
+      "id": "n13",
+      "parent": "n12",
+      "kind": "and_split",
+      "title": "Branch B · rcases le_or_gt (f i) (f j) with hle | hgt",
+      "tactic": "rcases le_or_gt (f i) (f j) with hle | hgt",
+      "goal_before": "i j : Fin (a * b + 1), hij : i < j, hφ : φ i = φ j ⊢ False",
+      "goal_after": "2 cases: (B1) f i ≤ f j, (B2) f j < f i",
+      "status": "ok",
+      "lemmas": ["Mathlib.Order.StrictMono"]
+    },
+    {
+      "id": "n14",
+      "parent": "n13",
+      "kind": "tactic",
+      "title": "Case B2 · f j < f i ⇒ L_dec f j ≥ L_dec f i + 1",
+      "tactic": "have : L_dec f i + 1 ≤ L_dec f j := extend_dec_subseq hij hgt; omega",
+      "goal_before": "hgt : f j < f i, hφ : φ i = φ j ⊢ False",
+      "goal_after": "case B2 closed · no goals",
+      "status": "ok",
+      "lemmas": ["Mathlib.Order.StrictAnti", "Mathlib.Algebra.omega"]
+    },
+    {
+      "id": "n15",
+      "parent": "n13",
+      "kind": "sorry",
+      "title": "sorry · extend_inc_subseq_card (L_inc f j ≥ L_inc f i + 1)",
+      "tactic": "sorry",
+      "goal_before": "hle : f i ≤ f j, hij : i < j, hφ : L_inc f i = L_inc f j ⊢ False",
+      "goal_after": "sorry: need insert j into witnessing max' Finset without duplicating j",
+      "status": "sorry",
+      "lemmas": ["Mathlib.Data.Finset.max'_mem", "Mathlib.Data.Finset.mem_image"]
+    }
+  ]
+}

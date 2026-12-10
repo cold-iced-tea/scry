@@ -406,6 +406,9 @@ pub fn parse_lean_search_json(source_label: &str, raw: &str) -> Result<ProofStra
     if v["format"].as_str() == Some("scry-trace/1") {
         return parse_scry_trace_json(source_label, raw);
     }
+    if v["format"].as_str() == Some("lean-and-or/1") {
+        return crate::lean_search::parse_lean_and_or_json(source_label, raw);
+    }
     let theorem = v["theorem"].as_str().unwrap_or(source_label).to_string();
     let statement = v["statement"].as_str().unwrap_or("").to_string();
     let status = v["status"].as_str().unwrap_or("proved").to_string();
