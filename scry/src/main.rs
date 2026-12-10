@@ -7,8 +7,8 @@ use repo_view::RepoView;
 use scry_core::{
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
     layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
-    Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene,
-    SpineClay, Target,
+    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, ProofDiff,
+    ProofStrand, Scene, SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -140,6 +140,7 @@ struct ScryView {
     camera: Camera,
     clay: SpineClay,
     counterfactual: CounterfactualState,
+    boundary: BoundaryState,
     scene: Rc<Scene>,
     drag: Option<Drag>,
     started_at: Instant,
@@ -172,6 +173,7 @@ impl ScryView {
             camera: Camera::default(),
             clay: SpineClay::default(),
             counterfactual: CounterfactualState::default(),
+            boundary: BoundaryState::default(),
             scene: Rc::new(Scene::default()),
             drag: None,
             started_at: Instant::now(),
@@ -928,6 +930,7 @@ impl Render for ScryView {
                 &frame,
                 Some(&self.clay),
                 Some(&self.counterfactual),
+                Some(&mut self.boundary),
             )
         });
         let scene = self.scene.clone();

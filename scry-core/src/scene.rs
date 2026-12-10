@@ -1,4 +1,4 @@
-use crate::boundary::{layout_rail_temporally_stable, RailLabel};
+use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
 use crate::graph_math::fixed_length_particle;
 use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
@@ -652,7 +652,7 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None)
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None, None)
 }
 
 pub fn layout_proof_with_clay(
@@ -661,6 +661,7 @@ pub fn layout_proof_with_clay(
     frame: &Frame,
     clay: Option<&SpineClay>,
     counterfactual: Option<&CounterfactualState>,
+    boundary: Option<&mut BoundaryState>,
 ) -> Scene {
     layout_shifted(
         proof,
@@ -672,6 +673,7 @@ pub fn layout_proof_with_clay(
         true,
         clay,
         counterfactual,
+        boundary,
     )
 }
 
@@ -692,6 +694,7 @@ pub fn layout_proof_compare(
         true,
         None,
         None,
+        None,
     );
     let base_scene = layout_shifted(
         baseline,
@@ -706,6 +709,7 @@ pub fn layout_proof_compare(
         0.55,
         false,
         false,
+        None,
         None,
         None,
     );
@@ -770,6 +774,7 @@ fn layout_shifted(
     interactive: bool,
     clay: Option<&SpineClay>,
     counterfactual: Option<&CounterfactualState>,
+    mut boundary: Option<&mut BoundaryState>,
 ) -> Scene {
     let cf_report = counterfactual
         .filter(|c| c.is_active())
@@ -946,8 +951,13 @@ fn layout_shifted(
             opp_adj.entry(l.from).or_default().push(l.to);
         }
     }
+    let mut opp_starts: Vec<usize> = opp_adj.keys().copied().collect();
+    opp_starts.sort_unstable();
+    for nexts in opp_adj.values_mut() {
+        nexts.sort_unstable();
+    }
     let mut cycle_ring: Vec<usize> = Vec::new();
-    for &start in opp_adj.keys() {
+    for start in opp_starts {
         if cycle_ring.contains(&start) {
             continue;
         }
@@ -1280,7 +1290,8 @@ fn layout_shifted(
         let pulse = if frame.reduced_motion {
             0.9
         } else {
-            0.65 + 0.35 * (frame.t * if is_bridge { 4.2 } else { 2.6 } + link.from as f32).sin().abs()
+            // Calm, deliberate breathing glow (0.85 rad/s — never strobes or blurs!).
+            0.74 + 0.24 * (frame.t * 0.85 + link.from as f32 * 0.6).sin().abs()
         };
         let mut drawings = vec![
             // Depth-jump dark halo underlay (`#090b09`) carves a crisp gap across background arcs!
@@ -1349,7 +1360,8 @@ fn layout_shifted(
             dash: None,
         });
         if !frame.reduced_motion {
-            let phase = (frame.t * 0.48 + link.from as f32 * 0.23).rem_euclid(1.0);
+            // Slow, legible 0.18 cycles/s laminar pulse so each directed claim is easy to follow.
+            let phase = (frame.t * 0.18 + link.from as f32 * 0.29).rem_euclid(1.0);
             if let Some([p0, p1]) = fixed_length_particle(&pts, phase, 14.0) {
                 drawings.push(Drawing::HexPath {
                     points: vec![p0, p1],
@@ -1636,6 +1648,14 @@ fn layout_shifted(
             } else {
                 200.0
             };
+            let prev_y = boundary
+                .as_ref()
+                .and_then(|b| b.prev_y.get(&(node.id as u64)).copied())
+                .unwrap_or(proj.y);
+            let prev_rank = boundary
+                .as_ref()
+                .and_then(|b| b.prev_rank.get(&(node.id as u64)).copied())
+                .unwrap_or(node.id);
             let lbl = RailLabel {
                 id: node.id as u64,
                 text: full_text,
@@ -1643,12 +1663,17 @@ fn layout_shifted(
                 fg_hex: kc.fg_hex,
                 plate_hex: kc.plate_hex,
                 anchor_px: [proj.x, proj.y],
-                y_center: proj.y,
-                prev_y: proj.y,
-                prev_rank: node.id,
+                y_center: prev_y,
+                prev_y,
+                prev_rank,
                 worth,
             };
-            if proj.x <= frame.w * 0.5 {
+            let go_left = if let Some(b) = boundary.as_deref_mut() {
+                b.assign_side(node.id as u64, proj.x, frame.w) == crate::boundary::RailSide::Left
+            } else {
+                proj.x <= frame.w * 0.5
+            };
+            if go_left {
                 left_rail.push(lbl);
             } else {
                 right_rail.push(lbl);
@@ -1657,7 +1682,7 @@ fn layout_shifted(
     }
 
     if use_rails {
-        let rail_w = 248.0_f32.min(frame.w * 0.24);
+        let rail_w = 276.0_f32.min(frame.w * 0.26);
         let margin = 12.0_f32;
         let left_edge_x = margin + rail_w;
         let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
@@ -1671,6 +1696,10 @@ fn layout_shifted(
         let y_max = (frame.h - 24.0).max(y_min + 60.0);
         layout_rail_temporally_stable(&mut left_rail, left_edge_x, y_min, y_max, 26.0);
         layout_rail_temporally_stable(&mut right_rail, right_edge_x, y_min, y_max, 26.0);
+        if let Some(b) = boundary {
+            b.record_rail(&left_rail);
+            b.record_rail(&right_rail);
+        }
 
         let mut emit_rail = |labels: &[RailLabel], is_left: bool| {
             for lbl in labels {
@@ -1685,7 +1714,7 @@ fn layout_shifted(
                     depth: -1000.0,
                     alpha: 1.0,
                     centre: [box_cx, lbl.y_center],
-                    hit_radius: rail_w * 0.45,
+                    hit_radius: 14.0,
                     drawings: vec![
                         Drawing::HexPath {
                             points: vec![lbl.anchor_px, [rail_x, lbl.y_center]],
