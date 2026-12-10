@@ -220,6 +220,8 @@ pub enum CounterfactualEffect {
     Poisoned,
     Collapsed,
     Resurrected,
+    /// Cycle participant promoted from `UNDECIDED -> IN`, or an open `Hold` shattered into `Qed`!
+    Resolved,
 }
 
 /// Interactive Poison-Pill counterfactual state (`Alt-Click` or `X` on any outpost/node).
@@ -234,9 +236,11 @@ pub struct CounterfactualState {
 pub struct CounterfactualReport {
     pub node_effects: HashMap<usize, CounterfactualEffect>,
     pub bridge_links: HashSet<(usize, usize)>,
+    pub shattered_holds: HashSet<usize>,
     pub poisoned_count: usize,
     pub collapsed_count: usize,
     pub resurrected_count: usize,
+    pub resolved_count: usize,
 }
 
 impl CounterfactualState {
@@ -331,19 +335,74 @@ impl CounterfactualState {
             if poisoned.contains(&id) {
                 continue;
             }
-            if base_out.contains(&id) && now_in.contains(&id) {
+            let was_undecided = !base_in.contains(&id) && !base_out.contains(&id);
+            if was_undecided && now_in.contains(&id) {
+                node_effects.insert(id, CounterfactualEffect::Resolved);
+            } else if was_undecided && now_out.contains(&id) {
+                node_effects.insert(id, CounterfactualEffect::Collapsed);
+            } else if base_out.contains(&id) && now_in.contains(&id) {
                 node_effects.insert(id, CounterfactualEffect::Resurrected);
             } else if base_in.contains(&id) && (now_out.contains(&id) || !now_in.contains(&id)) {
                 node_effects.insert(id, CounterfactualEffect::Collapsed);
             }
         }
 
-        // 3. Propagate lost `Supports` edges (e.g. collapsed thesis -> Hold/downstream).
+        // 2b. Paradox Shatter check: if an open `Hold` gate depended on previously-UNDECIDED
+        //     cycle participants and every one of them is now decided (with >=1 `IN` winner),
+        //     the chiral rotor shatters and the `Hold` resolves into a live `✦ Qed` state!
+        let mut shattered_holds: HashSet<usize> = HashSet::new();
+        for n in &proof.nodes {
+            if !n.open_hole || poisoned.contains(&n.id) {
+                continue;
+            }
+            let mut cycle_parents: Vec<usize> = proof
+                .links
+                .iter()
+                .filter(|l| l.style == LinkStyle::Supports && l.to == n.id)
+                .map(|l| l.from)
+                .filter(|p| participants.contains(p) && !base_in.contains(p) && !base_out.contains(p))
+                .collect();
+            // Fallback: if the Hold wasn't explicitly linked via `Supports` from each cycle vertex,
+            // check if any previously-UNDECIDED cycle participant shares an outpost with this Hold.
+            if cycle_parents.is_empty() {
+                let hold_ops: HashSet<usize> = proof
+                    .tethers
+                    .iter()
+                    .filter(|t| t.node_id == n.id)
+                    .map(|t| t.outpost_id)
+                    .collect();
+                cycle_parents = participants
+                    .iter()
+                    .copied()
+                    .filter(|p| !base_in.contains(p) && !base_out.contains(p))
+                    .filter(|p| {
+                        proof
+                            .tethers
+                            .iter()
+                            .any(|t| t.node_id == *p && hold_ops.contains(&t.outpost_id))
+                    })
+                    .collect();
+            }
+            if !cycle_parents.is_empty()
+                && cycle_parents
+                    .iter()
+                    .all(|p| now_in.contains(p) || now_out.contains(p))
+                && cycle_parents.iter().any(|p| now_in.contains(p))
+            {
+                shattered_holds.insert(n.id);
+                node_effects.insert(n.id, CounterfactualEffect::Resolved);
+            }
+        }
+
+        // 3. Propagate lost `Supports` edges (skipping shattered Holds that resolved to `Qed`!).
         let mut changed = true;
         while changed {
             changed = false;
             for l in &proof.links {
                 if l.style != LinkStyle::Supports {
+                    continue;
+                }
+                if shattered_holds.contains(&l.to) {
                     continue;
                 }
                 let src_bad = matches!(
@@ -377,13 +436,19 @@ impl CounterfactualState {
             .values()
             .filter(|&&e| e == CounterfactualEffect::Resurrected)
             .count();
+        let resolved_count = node_effects
+            .values()
+            .filter(|&&e| e == CounterfactualEffect::Resolved)
+            .count();
 
         CounterfactualReport {
             node_effects,
             bridge_links,
+            shattered_holds,
             poisoned_count,
             collapsed_count,
             resurrected_count,
+            resolved_count,
         }
     }
 }
@@ -1465,7 +1530,27 @@ fn layout_shifted(
             dsum += proj.depth;
         }
         let is_bridge = cf_active && cf_report.bridge_links.contains(&(link.from, link.to));
-        let hex = if is_bridge {
+        let from_eff = cf_report
+            .node_effects
+            .get(&link.from)
+            .copied()
+            .unwrap_or(CounterfactualEffect::Unaffected);
+        let to_eff = cf_report
+            .node_effects
+            .get(&link.to)
+            .copied()
+            .unwrap_or(CounterfactualEffect::Unaffected);
+        let shattered_arc = cf_active
+            && link.style == LinkStyle::Opposes
+            && matches!(from_eff, CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed);
+        let winning_arc = cf_active
+            && from_eff == CounterfactualEffect::Resolved
+            && (to_eff == CounterfactualEffect::Collapsed || to_eff == CounterfactualEffect::Resolved);
+        let hex = if winning_arc {
+            0x4be39a // Emerald winning resolution / defeat arc!
+        } else if shattered_arc {
+            0x4b554b // Ghosted shattered cycle segment
+        } else if is_bridge {
             0xffb885 // High-luminance amber counterfactual shockwave bridge!
         } else {
             match link.style {
@@ -1484,8 +1569,8 @@ fn layout_shifted(
             Drawing::HexPath {
                 points: pts.clone(),
                 hex: Ink::Paper.hex(),
-                alpha: 0.94,
-                width: if is_bridge {
+                alpha: if shattered_arc { 0.20 } else { 0.94 },
+                width: if winning_arc || is_bridge {
                     7.4
                 } else {
                     match link.style {
@@ -1498,7 +1583,9 @@ fn layout_shifted(
             Drawing::HexPath {
                 points: pts.clone(),
                 hex,
-                alpha: if is_bridge {
+                alpha: if shattered_arc {
+                    0.20
+                } else if winning_arc || is_bridge {
                     1.0
                 } else {
                     match link.style {
@@ -1506,7 +1593,9 @@ fn layout_shifted(
                         LinkStyle::Supports => 0.88,
                     }
                 },
-                width: if is_bridge {
+                width: if shattered_arc {
+                    1.1
+                } else if winning_arc || is_bridge {
                     3.2
                 } else {
                     match link.style {
@@ -1514,9 +1603,15 @@ fn layout_shifted(
                         LinkStyle::Supports => 1.8,
                     }
                 },
-                dash: match link.style {
-                    LinkStyle::Opposes => Some([7.0, 4.0]),
-                    LinkStyle::Supports => None,
+                dash: if shattered_arc {
+                    Some([2.0, 6.0])
+                } else if winning_arc {
+                    None
+                } else {
+                    match link.style {
+                        LinkStyle::Opposes => Some([7.0, 4.0]),
+                        LinkStyle::Supports => None,
+                    }
                 },
             },
         ];
@@ -1887,7 +1982,7 @@ fn layout_shifted(
         } else {
             match cf_eff {
                 CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed => 0.52,
-                CounterfactualEffect::Resurrected => 1.0,
+                CounterfactualEffect::Resurrected | CounterfactualEffect::Resolved => 1.0,
                 CounterfactualEffect::Unaffected => scan_alpha(node, u_pos),
             }
         };
@@ -1927,6 +2022,12 @@ fn layout_shifted(
                 kc.border_hex = 0xf4f7ec;
                 kc.fg_hex = 0x090b09;
             }
+            CounterfactualEffect::Resolved => {
+                // Paradox shattered! Cycle winner or Hold -> Qed glows emerald!
+                kc.plate_hex = 0x4be39a;
+                kc.border_hex = 0xf4f7ec;
+                kc.fg_hex = 0x090b09;
+            }
             CounterfactualEffect::Unaffected => {}
         }
         let mut drawings = Vec::new();
@@ -1934,15 +2035,21 @@ fn layout_shifted(
         // When Boundary Rails are active, every 3D vertex stays a crisp 1-char Julesz glyph
         // token (`+`, `×`, `◇`, `●`, `∨`, `○`) — zero duplicate inline pills and zero occlusion
         // of the amber `◇ Hold` gate at the center of the 3-cycle rotor!
+        let is_shattered_hold = cf_report.shattered_holds.contains(&node.id);
+        let world_glyph = if is_shattered_hold {
+            "✦"
+        } else {
+            node_glyph(node)
+        };
         let (cap_w, cap_h, cap_text, font_sz) = if use_rails {
             let side = if node.open_hole || is_frontier {
                 28.0
             } else {
                 23.0
             };
-            (side, side, node_glyph(node).to_string(), if node.open_hole { 15.0 } else { 13.0 })
+            (side, side, world_glyph.to_string(), if node.open_hole { 15.0 } else { 13.0 })
         } else {
-            let tag = format!("{} {}", node_glyph(node), node.title);
+            let tag = format!("{world_glyph} {}", node.title);
             let short = if tag.len() > 28 {
                 format!("{}…", tag.chars().take(27).collect::<String>())
             } else {
@@ -1976,9 +2083,12 @@ fn layout_shifted(
                 CounterfactualEffect::Poisoned => "☠ ",
                 CounterfactualEffect::Collapsed => "⚡ ",
                 CounterfactualEffect::Resurrected => "↑ ",
+                CounterfactualEffect::Resolved => "✦ ",
                 CounterfactualEffect::Unaffected => "",
             };
-            let full_text = if let Some(n) = node.bundle_count {
+            let full_text = if is_shattered_hold {
+                "✦ Qed · PARADOX SHATTERED (resolved)".to_string()
+            } else if let Some(n) = node.bundle_count {
                 format!("{cf_prefix}{} {} ×{n}", node_glyph(node), node.title)
             } else {
                 format!("{cf_prefix}{} {}", node_glyph(node), node.title)

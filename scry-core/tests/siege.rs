@@ -115,6 +115,21 @@ fn raft_split_vote_demo_detects_livelock_cycle_and_timeout_helix() {
     assert_eq!(pf.quarantine_runs, 10);
     assert!(!pf.vortices.is_empty());
     assert!(!pf.wells.is_empty());
+
+    // Paradox Shatter: Alt-Clicking `node-3` inside the 3-way split-vote cycle breaks symmetry,
+    // promotes `node-4` from UNDECIDED -> Resolved (IN), collapses `node-2`, and shatters Hold -> Qed!
+    use scry_core::{CounterfactualEffect, Target};
+    let mut cf = CounterfactualState::default();
+    cf.toggle_target(Target::Node(13)); // node-3 in the 3-cycle [12, 13, 14]
+    let rep = cf.evaluate(&active);
+    assert_eq!(rep.node_effects.get(&13), Some(&CounterfactualEffect::Poisoned));
+    assert_eq!(rep.node_effects.get(&14), Some(&CounterfactualEffect::Resolved));
+    assert_eq!(rep.node_effects.get(&12), Some(&CounterfactualEffect::Collapsed));
+    assert!(
+        rep.shattered_holds.contains(&17),
+        "expected Hold (17) to shatter into Qed, got {:?}",
+        rep.shattered_holds
+    );
 }
 
 #[test]

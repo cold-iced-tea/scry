@@ -771,13 +771,27 @@ impl ScryView {
 
         if self.counterfactual.is_active() {
             let rep = self.counterfactual.evaluate(&self.proof);
+            let shattered = !rep.shattered_holds.is_empty();
+            let banner_border = if shattered {
+                rgb(0x4be39a)
+            } else {
+                rgb(Ink::ApricotBright.hex())
+            };
+            let banner_bg = if shattered {
+                Rgba {
+                    a: 0.14,
+                    ..rgb(0x4be39a)
+                }
+            } else {
+                ink_rgba(Ink::Apricot, 0.14)
+            };
             col = col.child(
                 div()
                     .p_3()
                     .rounded_sm()
-                    .bg(ink_rgba(Ink::Apricot, 0.14))
+                    .bg(banner_bg)
                     .border_1()
-                    .border_color(rgb(Ink::ApricotBright.hex()))
+                    .border_color(banner_border)
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -785,8 +799,12 @@ impl ScryView {
                         div()
                             .font_family(fonts.small_caps.clone())
                             .text_size(px(12.0))
-                            .text_color(rgb(Ink::ApricotBright.hex()))
-                            .child("⚡ COUNTERFACTUAL SHOCKWAVE ACTIVE"),
+                            .text_color(banner_border)
+                            .child(if shattered {
+                                "✦ PARADOX SHATTERED · Hold → Qed"
+                            } else {
+                                "⚡ COUNTERFACTUAL SHOCKWAVE ACTIVE"
+                            }),
                     )
                     .child(
                         div()
@@ -794,8 +812,11 @@ impl ScryView {
                             .text_size(px(11.0))
                             .text_color(rgb(Ink::Ink.hex()))
                             .child(format!(
-                                "☠ {} poisoned · ⚡ {} collapsed · ↑ {} resurrected",
-                                rep.poisoned_count, rep.collapsed_count, rep.resurrected_count
+                                "☠ {} poisoned · ⚡ {} collapsed · ✦ {} resolved · ↑ {} res",
+                                rep.poisoned_count,
+                                rep.collapsed_count,
+                                rep.resolved_count,
+                                rep.resurrected_count
                             )),
                     )
                     .child(
