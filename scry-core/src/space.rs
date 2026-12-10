@@ -91,12 +91,12 @@ impl FlyCamera {
     pub fn forward(&self) -> [f32; 3] {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        [sy * cp, sp, -cy * cp]
+        [-sy * cp, sp, -cy * cp]
     }
 
     pub fn right(&self) -> [f32; 3] {
         let (sy, cy) = self.yaw.sin_cos();
-        [cy, 0.0, sy]
+        [cy, 0.0, -sy]
     }
 
     pub fn look(&mut self, dyaw: f32, dpitch: f32) {

@@ -66,3 +66,33 @@ fn indexes_real_scry_repo_itself() {
     assert!(!atlas.frames.is_empty());
     assert!(atlas.frames.last().unwrap().total_loc > 0);
 }
+
+#[test]
+fn fly_camera_forward_and_right_match_screen_axes_at_every_yaw() {
+    use scry_core::{project_fly, FlyCamera};
+    for &yaw in &[0.0_f32, 0.9, 1.57, -1.57, 3.14] {
+        let cam = FlyCamera {
+            pos: [100.0, 200.0, 300.0],
+            yaw,
+            pitch: 0.25,
+        };
+        let f = cam.forward();
+        let r = cam.right();
+        let ahead = [
+            cam.pos[0] + f[0] * 500.0,
+            cam.pos[1] + f[1] * 500.0,
+            cam.pos[2] + f[2] * 500.0,
+        ];
+        let p_ahead = project_fly(&cam, ahead, 1000.0, 800.0).expect("in front");
+        assert!((p_ahead.x - 500.0).abs() < 1.0, "yaw={yaw} x={}", p_ahead.x);
+        assert!((p_ahead.y - 400.0).abs() < 1.0, "yaw={yaw} y={}", p_ahead.y);
+
+        let ahead_right = [
+            ahead[0] + r[0] * 100.0,
+            ahead[1] + r[1] * 100.0,
+            ahead[2] + r[2] * 100.0,
+        ];
+        let p_right = project_fly(&cam, ahead_right, 1000.0, 800.0).expect("ahead right");
+        assert!(p_right.x > 550.0, "yaw={yaw} right projected to x={}", p_right.x);
+    }
+}

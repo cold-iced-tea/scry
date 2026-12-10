@@ -214,7 +214,7 @@ impl RepoView {
         let dy: f32 = (ev.position.y - drag.last.y).into();
         drag.last = ev.position;
         drag.distance += dx.hypot(dy);
-        self.camera.look(dx * 0.0045, -dy * 0.0045);
+        self.camera.look(-dx * 0.0045, -dy * 0.0045);
         cx.notify();
     }
 
