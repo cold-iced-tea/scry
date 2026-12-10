@@ -116,3 +116,47 @@ fn raft_split_vote_demo_detects_livelock_cycle_and_timeout_helix() {
     assert!(!pf.vortices.is_empty());
     assert!(!pf.wells.is_empty());
 }
+
+#[test]
+fn scry_digest_emits_compact_payload_free_topology_for_traces_and_repos() {
+    use scry_core::{
+        digest_repo_json, digest_trace_json, generate_raft_ensemble, generate_raft_livelock,
+        parse_git_numstat,
+    };
+
+    // 1. Siege trace digest: captures all 3 essential loops, open holds, SPOFs, and Ashby phase.
+    let cfg = SiegeConfig::default();
+    let siege = generate_siege_active(&cfg);
+    let siege_pf = compute_phase_field(&generate_siege_ensemble(&cfg));
+    let sj = digest_trace_json(&siege, Some(&siege_pf));
+    assert_eq!(sj["format"], "scry-digest/1");
+    assert_eq!(sj["kind"], "trace");
+    assert_eq!(sj["beta1_loops"].as_array().unwrap().len(), 3);
+    assert!(!sj["open_holds"].as_array().unwrap().is_empty());
+    assert!(!sj["counterfactual_spofs"].as_array().unwrap().is_empty());
+    assert_eq!(sj["ashby_phase"]["runs"], 80);
+
+    // 2. Raft trace digest: captures 3-node split-vote cycle + timeout helix.
+    let raft = generate_raft_livelock();
+    let raft_pf = compute_phase_field(&generate_raft_ensemble());
+    let rj = digest_trace_json(&raft, Some(&raft_pf));
+    assert_eq!(rj["format"], "scry-digest/1");
+    assert_eq!(rj["beta1_loops"].as_array().unwrap().len(), 2);
+    assert_eq!(rj["ashby_phase"]["qed"], 48);
+
+    // 3. Repo digest: surfaces co-change ghost arches with zero static Cargo dependency.
+    let atlas = parse_git_numstat(
+        "demo",
+        ".",
+        "COMMIT|a1|100|init\n40\t0\tcrates/alpha/src/lib.rs\n30\t0\tcrates/beta/src/lib.rs\n\
+         COMMIT|b2|200|cochange\n10\t2\tcrates/alpha/src/lib.rs\n12\t3\tcrates/beta/src/lib.rs\n",
+    );
+    let repoj = digest_repo_json(&atlas);
+    assert_eq!(repoj["format"], "scry-digest/1");
+    assert_eq!(repoj["kind"], "repo");
+    assert_eq!(repoj["commits_indexed"], 2);
+    assert!(
+        !repoj["co_change_ghost_arches"].as_array().unwrap().is_empty(),
+        "expected co-change ghost arch between alpha and beta"
+    );
+}

@@ -1745,32 +1745,75 @@ pub fn layout_repo_vitrification(
 
         let is_unboxed = is_focused && m.loc > 0 && m.top_files.len() >= 2;
 
-        // Ambient-occluded side walls for extruded height > 8 (lower retaining wall when unboxed).
-        if height > 8.0 && !is_unboxed {
-            let k = top_pts.len();
-            for i in 0..k {
-                let j = (i + 1) % k;
-                let quad_pts = vec![base_pts[i], base_pts[j], top_pts[j], top_pts[i]];
+        // Ambient-occluded side walls for extruded height > 8 (sleek low retaining wall when unboxed).
+        if is_unboxed {
+            let wall_h = 22.0_f32;
+            let mut rim_pts = Vec::with_capacity(cell.polygon.len());
+            for &[vx, vz] in &cell.polygon {
+                let wx = cx + (vx as f32 - cx) * inset_factor;
+                let wz = cz + (vz as f32 - cz) * inset_factor;
+                if let Some(pr) = project_target(camera, [wx, PLAIN_Y + wall_h, wz], frame.w, frame.h) {
+                    rim_pts.push([pr.x, pr.y]);
+                }
+            }
+            if rim_pts.len() == base_pts.len() {
+                let k = rim_pts.len();
+                for i in 0..k {
+                    let j = (i + 1) % k;
+                    drawings.push(Drawing::Poly {
+                        points: vec![base_pts[i], base_pts[j], rim_pts[j], rim_pts[i]],
+                        fill_hex: wall_hex,
+                        fill_alpha: 0.42,
+                        stroke_hex: Some(rim_hex),
+                        stroke_alpha: 0.55,
+                        stroke_width: 0.9,
+                    });
+                }
+                // Floor plinth + crisp top retaining-wall bezel
                 drawings.push(Drawing::Poly {
-                    points: quad_pts,
-                    fill_hex: wall_hex,
-                    fill_alpha: 0.94,
-                    stroke_hex: Some(0x0b0e0b),
-                    stroke_alpha: 0.65,
-                    stroke_width: 0.7,
+                    points: base_pts.clone(),
+                    fill_hex: top_hex,
+                    fill_alpha: 0.14,
+                    stroke_hex: Some(rim_hex),
+                    stroke_alpha: 0.55,
+                    stroke_width: 1.4,
+                });
+                drawings.push(Drawing::Poly {
+                    points: rim_pts,
+                    fill_hex: top_hex,
+                    fill_alpha: 0.0,
+                    stroke_hex: Some(rim_hex),
+                    stroke_alpha: 0.98,
+                    stroke_width: 2.4,
                 });
             }
-        }
+        } else {
+            if height > 8.0 {
+                let k = top_pts.len();
+                for i in 0..k {
+                    let j = (i + 1) % k;
+                    let quad_pts = vec![base_pts[i], base_pts[j], top_pts[j], top_pts[i]];
+                    drawings.push(Drawing::Poly {
+                        points: quad_pts,
+                        fill_hex: wall_hex,
+                        fill_alpha: 0.94,
+                        stroke_hex: Some(0x0b0e0b),
+                        stroke_alpha: 0.65,
+                        stroke_width: 0.7,
+                    });
+                }
+            }
 
-        // Top Voronoi basalt face (peels back to a sleek courtyard retaining wall when unboxed!).
-        drawings.push(Drawing::Poly {
-            points: if is_unboxed { base_pts.clone() } else { top_pts },
-            fill_hex: top_hex,
-            fill_alpha: if is_unboxed { 0.14 } else { 0.96 },
-            stroke_hex: Some(rim_hex),
-            stroke_alpha: if is_hot { 0.98 } else { 0.72 },
-            stroke_width: if is_unboxed { 2.4 } else { rim_width },
-        });
+            // Top Voronoi basalt face.
+            drawings.push(Drawing::Poly {
+                points: top_pts,
+                fill_hex: top_hex,
+                fill_alpha: 0.96,
+                stroke_hex: Some(rim_hex),
+                stroke_alpha: if is_hot { 0.98 } else { 0.72 },
+                stroke_width: rim_width,
+            });
+        }
 
         // Subtle Julesz texton beacon stamped at the center of active (non-unboxed) prisms.
         if is_hot && m.loc > 0 && !is_unboxed {
@@ -1798,10 +1841,17 @@ pub fn layout_repo_vitrification(
 
         // 3b. Recursive Level-2 Voronoi Unboxing inside the focused crate's courtyard!
         if is_unboxed {
+            // Clip strictly inside the inset courtyard polygon (`0.84` < `0.94` retaining wall)
+            // so even extruded child roofs sit flush inside the pink district perimeter.
             let inset_poly: Vec<[f64; 2]> = cell
                 .polygon
                 .iter()
-                .map(|&[vx, vz]| [cell.centroid[0] + (vx - cell.centroid[0]) * 0.88, cell.centroid[1] + (vz - cell.centroid[1]) * 0.88])
+                .map(|&[vx, vz]| {
+                    [
+                        cell.centroid[0] + (vx - cell.centroid[0]) * 0.84,
+                        cell.centroid[1] + (vz - cell.centroid[1]) * 0.84,
+                    ]
+                })
                 .collect();
             let files: Vec<(String, i64)> = m.top_files.iter().take(24).cloned().collect();
             let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
@@ -1812,6 +1862,15 @@ pub fn layout_repo_vitrification(
             let mut fsites = seed_sites_hilbert(&fnames, &fweights, &inset_poly);
             let fcells = solve_voronoi_level(&inset_poly, &mut fsites);
 
+            // Detect duplicate basenames (e.g. `flags/mod.rs` vs `complete/mod.rs`) to disambiguate.
+            let mut base_counts: HashMap<&str, usize> = HashMap::new();
+            for (rel_path, _) in &files {
+                let base = rel_path.rsplit('/').next().unwrap_or(rel_path.as_str());
+                *base_counts.entry(base).or_insert(0) += 1;
+            }
+
+            let mut file_tops_3d: HashMap<String, [f32; 3]> = HashMap::new();
+
             for (fi, (fcell, (rel_path, floc))) in fcells.iter().zip(files.iter()).enumerate() {
                 if fcell.polygon.len() < 3 {
                     continue;
@@ -1821,10 +1880,11 @@ pub fn layout_repo_vitrification(
                 let is_generated = rel_path.ends_with(".zsh")
                     || rel_path.ends_with(".1")
                     || rel_path.contains("defs.rs");
+                // Refined relief height so child roofs never lean out past the outer retaining wall.
                 let f_h = if is_generated {
-                    18.0 // Wide low-relief flagstone for generated tables / completions
+                    12.0 // Wide low-relief flagstone for generated tables / completions
                 } else {
-                    28.0 + (*floc as f32).max(1.0).ln() * 18.0
+                    20.0 + (*floc as f32).max(1.0).ln() * 6.5
                 };
                 let mut fb = Vec::with_capacity(fcell.polygon.len());
                 let mut ft = Vec::with_capacity(fcell.polygon.len());
@@ -1834,8 +1894,8 @@ pub fn layout_repo_vitrification(
                     let wx = fcx + (vx as f32 - fcx) * 0.92;
                     let wz = fcz + (vz as f32 - fcz) * 0.92;
                     let (Some(pb), Some(pt)) = (
-                        project_target(camera, [wx, PLAIN_Y + 4.0, wz], frame.w, frame.h),
-                        project_target(camera, [wx, PLAIN_Y + 4.0 + f_h, wz], frame.w, frame.h),
+                        project_target(camera, [wx, PLAIN_Y + 3.0, wz], frame.w, frame.h),
+                        project_target(camera, [wx, PLAIN_Y + 3.0 + f_h, wz], frame.w, frame.h),
                     ) else {
                         f_ok = false;
                         break;
@@ -1847,9 +1907,13 @@ pub fn layout_repo_vitrification(
                 if !f_ok || ft.len() < 3 {
                     continue;
                 }
-                let Some(f_top_p) = project_target(camera, [fcx, PLAIN_Y + 4.0 + f_h, fcz], frame.w, frame.h) else {
+                let top_world = [fcx, PLAIN_Y + 3.0 + f_h, fcz];
+                let Some(f_top_p) = project_target(camera, top_world, frame.w, frame.h) else {
                     continue;
                 };
+                if let Some(stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) {
+                    file_tops_3d.insert(stem.to_string(), top_world);
+                }
                 let f_patina = if is_generated {
                     0.22
                 } else {
@@ -1887,10 +1951,20 @@ pub fn layout_repo_vitrification(
                     hit_radius: 0.0,
                     drawings: fdraw,
                 });
-                let short_f = rel_path.rsplit('/').next().unwrap_or(rel_path).to_string();
+                let base = rel_path.rsplit('/').next().unwrap_or(rel_path.as_str());
+                let display_name = if base_counts.get(base).copied().unwrap_or(0) > 1 {
+                    let parts: Vec<&str> = rel_path.split('/').collect();
+                    if parts.len() >= 2 {
+                        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+                    } else {
+                        base.to_string()
+                    }
+                } else {
+                    base.to_string()
+                };
                 unboxed_files.push(UnboxedFile {
                     idx: fi,
-                    name: short_f,
+                    name: display_name,
                     loc: *floc,
                     anchor: [f_top_p.x, f_top_p.y],
                     plate_hex: f_kc.plate_hex,
@@ -1898,15 +1972,136 @@ pub fn layout_repo_vitrification(
                     fg_hex: f_kc.fg_hex,
                 });
             }
+
+            // 3c. Intra-crate `use crate::...` local dependency arches inside the courtyard!
+            let root = Path::new(&atlas.path);
+            let mut intra_edges: HashSet<(String, String)> = HashSet::new();
+            for (rel_path, _) in &files {
+                if !rel_path.ends_with(".rs") {
+                    continue;
+                }
+                let Some(src_stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Ok(src_text) = std::fs::read_to_string(root.join(rel_path)) else {
+                    continue;
+                };
+                for line in src_text.lines().take(260) {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix("use crate::") {
+                        let target_mod = rest
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .next()
+                            .unwrap_or("");
+                        if !target_mod.is_empty()
+                            && target_mod != src_stem
+                            && file_tops_3d.contains_key(target_mod)
+                        {
+                            intra_edges.insert((src_stem.to_string(), target_mod.to_string()));
+                        }
+                    } else if let Some(rest) = trimmed.strip_prefix("mod ") {
+                        let target_mod = rest
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .next()
+                            .unwrap_or("");
+                        if !target_mod.is_empty()
+                            && target_mod != src_stem
+                            && file_tops_3d.contains_key(target_mod)
+                        {
+                            intra_edges.insert((src_stem.to_string(), target_mod.to_string()));
+                        }
+                    }
+                }
+            }
+            for (from_stem, to_stem) in intra_edges {
+                let (Some(&p0), Some(&p1)) = (file_tops_3d.get(&from_stem), file_tops_3d.get(&to_stem)) else {
+                    continue;
+                };
+                let span = (p0[0] - p1[0]).hypot(p0[2] - p1[2]);
+                let mid = [(p0[0] + p1[0]) * 0.5, p0[1].max(p1[1]) + 28.0 + span * 0.12, (p0[2] + p1[2]) * 0.5];
+                let curve3d = holten_bundle_points(&[p0, mid, mid, p1], 0.55, 10);
+                let mut pts2d = Vec::new();
+                let mut dsum = 0.0;
+                for p in curve3d {
+                    if let Some(proj) = project_target(camera, p, frame.w, frame.h) {
+                        pts2d.push([proj.x, proj.y]);
+                        dsum += proj.depth;
+                    }
+                }
+                if pts2d.len() >= 2 {
+                    let centre = pts2d[pts2d.len() / 2];
+                    items.push(SceneItem {
+                        target: None,
+                        depth: dsum / pts2d.len() as f32 - 22.0,
+                        alpha: 0.78,
+                        centre,
+                        hit_radius: 0.0,
+                        drawings: vec![Drawing::HexPath {
+                            points: pts2d,
+                            hex: 0xe8efe4,
+                            alpha: 0.85,
+                            width: 1.35,
+                            dash: None,
+                        }],
+                    });
+                }
+            }
         }
     }
+
+    // Helper: when a crate is unboxed, terminate macro inter-crate arches cleanly on its
+    // outer retaining wall rather than poking into the middle of its interior file seams!
+    let unboxed_id = if !unboxed_files.is_empty() {
+        frame.focused
+    } else {
+        None
+    };
+    let anchor_for = |mid: usize, peer: [f32; 3]| -> [f32; 3] {
+        let base = positions[&mid];
+        if unboxed_id != Some(mid) {
+            return base;
+        }
+        let cell = &atlas.voronoi_cells[mid];
+        let cx = cell.centroid[0] as f32;
+        let cz = cell.centroid[1] as f32;
+        let dx = peer[0] - cx;
+        let dz = peer[2] - cz;
+        let n = cell.polygon.len();
+        let mut best_t = f32::INFINITY;
+        for i in 0..n {
+            let [x0, z0] = cell.polygon[i];
+            let [x1, z1] = cell.polygon[(i + 1) % n];
+            let ax = cx + (x0 as f32 - cx) * 0.94;
+            let az = cz + (z0 as f32 - cz) * 0.94;
+            let bx = cx + (x1 as f32 - cx) * 0.94;
+            let bz = cz + (z1 as f32 - cz) * 0.94;
+            let ex = bx - ax;
+            let ez = bz - az;
+            let denom = dx * ez - dz * ex;
+            if denom.abs() < 1e-6 {
+                continue;
+            }
+            let t = ((ax - cx) * ez - (az - cz) * ex) / denom;
+            let s = ((ax - cx) * dz - (az - cz) * dx) / denom;
+            if t > 0.0 && (0.0..=1.0).contains(&s) && t < best_t {
+                best_t = t;
+            }
+        }
+        if best_t.is_finite() {
+            [cx + dx * best_t, PLAIN_Y + 22.0, cz + dz * best_t]
+        } else {
+            [cx, PLAIN_Y + 22.0, cz]
+        }
+    };
 
     // 4. Elevated 3D Holten B-Spline Dependency Arches over the Voronoi floor.
     let sky_hub = [0.0, PLAIN_Y + 460.0, 0.0];
     for &(u, v) in &dep_edges {
-        let (Some(&pa), Some(&pb)) = (positions.get(&u), positions.get(&v)) else {
+        let (Some(&pa_raw), Some(&pb_raw)) = (positions.get(&u), positions.get(&v)) else {
             continue;
         };
+        let pa = anchor_for(u, pb_raw);
+        let pb = anchor_for(v, pa_raw);
         let ma = &commit.modules[u];
         let mb = &commit.modules[v];
         if ma.loc <= 0 || mb.loc <= 0 {
@@ -1997,9 +2192,11 @@ pub fn layout_repo_vitrification(
         if static_pairs.contains(&key) {
             continue; // Already explained by a real static import!
         }
-        let (Some(&pa), Some(&pb)) = (positions.get(&c.a), positions.get(&c.b)) else {
+        let (Some(&pa_raw), Some(&pb_raw)) = (positions.get(&c.a), positions.get(&c.b)) else {
             continue;
         };
+        let pa = anchor_for(c.a, pb_raw);
+        let pb = anchor_for(c.b, pa_raw);
         if commit.modules[c.a].loc <= 0 || commit.modules[c.b].loc <= 0 {
             continue;
         }
