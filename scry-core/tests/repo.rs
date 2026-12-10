@@ -220,3 +220,42 @@ fn boundary_labeling_rail_has_zero_leader_crossings() {
         }
     }
 }
+
+#[test]
+fn blast_radius_separates_static_transitive_and_hidden_cochange_ghosts() {
+    use scry_core::{compute_repo_blast_radius, spectral_v2_v3};
+
+    let log = "\
+COMMIT|a1|100|init
+50\t0\tcrates/leaf/src/lib.rs
+40\t0\tcrates/facade/src/lib.rs
+60\t0\tcrates/app/src/main.rs
+30\t0\ttests/e2e.rs
+COMMIT|b2|200|cochange leaf and tests without static dep
+10\t2\tcrates/leaf/src/lib.rs
+15\t1\ttests/e2e.rs
+";
+    let mut atlas = parse_git_numstat("demo", ".", log);
+    // app -> facade -> leaf (static Cargo dependencies), while tests co-changes with leaf!
+    atlas.static_deps = vec![
+        ("crates/app".into(), "crates/facade".into()),
+        ("crates/facade".into(), "crates/leaf".into()),
+    ];
+    let last = atlas.frames.last().unwrap();
+    let id_of = |name: &str| last.modules.iter().find(|m| m.name == name).unwrap().id;
+    let leaf = id_of("crates/leaf");
+    let facade = id_of("crates/facade");
+    let app = id_of("crates/app");
+    let tests = id_of("tests");
+
+    let rep = compute_repo_blast_radius(&atlas, 1, leaf);
+    assert!(rep.direct_static.contains(&facade));
+    assert!(rep.transitive_static.contains(&app));
+    assert!(rep.cochange_ghosts.contains(&tests));
+    assert!(!rep.direct_static.contains(&tests));
+
+    let (v2, v3) = spectral_v2_v3(4, &[(0, 1, 3.0), (1, 2, 3.0), (0, 3, 1.0)]);
+    assert_eq!(v2.len(), 4);
+    assert_eq!(v3.len(), 4);
+    assert!(v3.iter().all(|x| x.is_finite() && x.abs() <= 1.01));
+}

@@ -32,6 +32,7 @@ pub use voronoi::{
 };
 pub use graph_math::{
     condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
+    spectral_v2_v3,
 };
 pub use lean::{
     demo_euclid_ai_search, demo_euclid_human_proof, parse_lean_search_json, parse_lean_source,
@@ -39,9 +40,9 @@ pub use lean::{
 };
 pub use raft::{generate_raft_ensemble, generate_raft_jitter_baseline, generate_raft_livelock};
 pub use repo::{
-    index_git_repo, layout_repo_atlas, layout_repo_fly, layout_repo_vitrification,
-    parse_git_numstat, CommitFrame, Coupling, ModuleKind, ModuleSnapshot, RepoAtlas, RepoFlyFrame,
-    RepoFrame,
+    compute_repo_blast_radius, index_git_repo, layout_repo_atlas, layout_repo_fly,
+    layout_repo_vitrification, parse_git_numstat, CommitFrame, Coupling, ModuleKind,
+    ModuleSnapshot, RepoAtlas, RepoBlastReport, RepoFlyFrame, RepoFrame,
 };
 pub use scene::{
     diff_proofs, hit_scene, layout_proof, layout_proof_compare, layout_proof_with_clay,

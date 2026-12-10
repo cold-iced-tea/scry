@@ -1,7 +1,7 @@
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel, RailSide};
 use crate::color::{edge_hex, keycap_patina_colors, oklch_to_hex, PaletteHue};
 use crate::graph_math::{
-    condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
+    condensation_dag_depths, fixed_length_particle, holten_bundle_points, spectral_v2_v3,
 };
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
 use crate::space::{project, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
@@ -89,6 +89,108 @@ pub struct RepoFlyFrame {
     /// Pause edge particles during camera transitions (Time-Slicing Rule #3).
     pub camera_moving: bool,
     pub scan: Option<f32>,
+    /// Optional simulated breaking-change source crate (`Alt-Click` / `X`) for Blast-Radius Shockwave!
+    pub blast_source: Option<usize>,
+    /// Smooth `0.0` (Voronoi floor) -> `1.0` (3D Spectral Mapper Cloud) morph factor when toggling `M`.
+    pub morph: f32,
+    /// Optional selected interior file index (`0..24`) inside an unboxed crate for LOD 2 AST Card!
+    pub selected_file: Option<usize>,
+}
+
+/// Pre-Flight Blast-Radius Forecast computed in `<50 µs` when simulating a breaking API change
+/// in `source_id` (`Alt-Click` or `X` in `scry repo`).
+#[derive(Debug, Clone, Default)]
+pub struct RepoBlastReport {
+    pub source_id: usize,
+    /// Crates with a direct static `Cargo.toml` dependency on `source_id`.
+    pub direct_static: HashSet<usize>,
+    /// Crates depending on `source_id` transitively (e.g. through a facade like `crates/grep`).
+    pub transitive_static: HashSet<usize>,
+    /// Crates with ZERO static dependency on `source_id` that historically co-mutated with it!
+    pub cochange_ghosts: HashSet<usize>,
+}
+
+impl RepoBlastReport {
+    pub fn contains(&self, id: usize) -> bool {
+        id == self.source_id
+            || self.direct_static.contains(&id)
+            || self.transitive_static.contains(&id)
+            || self.cochange_ghosts.contains(&id)
+    }
+}
+
+/// Compute the Pre-Flight Blast-Radius Forecast for a breaking change in `source_id`.
+pub fn compute_repo_blast_radius(
+    atlas: &RepoAtlas,
+    commit_idx: usize,
+    source_id: usize,
+) -> RepoBlastReport {
+    let mut rep = RepoBlastReport {
+        source_id,
+        ..Default::default()
+    };
+    let Some(commit) = atlas
+        .frames
+        .get(commit_idx.min(atlas.frames.len().saturating_sub(1)))
+    else {
+        return rep;
+    };
+    let mut name_to_id: HashMap<&str, usize> = HashMap::new();
+    for m in &commit.modules {
+        name_to_id.insert(m.name.as_str(), m.id);
+    }
+    // Reverse static adjacency: `to -> [from]` (who depends on `to`).
+    let mut rev_adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut static_pairs: HashSet<(usize, usize)> = HashSet::new();
+    for (from, to) in &atlas.static_deps {
+        if let (Some(&u), Some(&v)) = (name_to_id.get(from.as_str()), name_to_id.get(to.as_str())) {
+            rev_adj.entry(v).or_default().push(u);
+            static_pairs.insert((u.min(v), u.max(v)));
+        }
+    }
+    // 1. Direct reverse-dependents (1-hop static).
+    if let Some(deps) = rev_adj.get(&source_id) {
+        for &u in deps {
+            if u != source_id {
+                rep.direct_static.insert(u);
+            }
+        }
+    }
+    // 2. Transitive reverse-dependents (2..4 hops via facades like `crates/grep`).
+    let mut frontier: Vec<usize> = rep.direct_static.iter().copied().collect();
+    while let Some(curr) = frontier.pop() {
+        if let Some(deps) = rev_adj.get(&curr) {
+            for &u in deps {
+                if u != source_id
+                    && !rep.direct_static.contains(&u)
+                    && rep.transitive_static.insert(u)
+                {
+                    frontier.push(u);
+                }
+            }
+        }
+    }
+    // 3. Hidden Co-Change Ghost targets (zero static edge, but historically co-mutated!).
+    for c in &commit.couplings {
+        let peer = if c.a == source_id {
+            Some(c.b)
+        } else if c.b == source_id {
+            Some(c.a)
+        } else {
+            None
+        };
+        if let Some(p) = peer {
+            let pair = (source_id.min(p), source_id.max(p));
+            if !static_pairs.contains(&pair)
+                && !rep.direct_static.contains(&p)
+                && !rep.transitive_static.contains(&p)
+                && commit.modules.get(p).is_some_and(|m| m.loc > 0)
+            {
+                rep.cochange_ghosts.insert(p);
+            }
+        }
+    }
+    rep
 }
 
 fn module_for_path(rel_path: &str) -> String {
@@ -1155,11 +1257,17 @@ pub fn layout_repo_fly(
     }
 
     let dag_y = condensation_dag_depths(n, &dep_edges);
-    let fiedler_x = fiedler_vector(n, &weighted_edges, None);
+    let blast_rep = frame
+        .blast_source
+        .map(|src| compute_repo_blast_radius(atlas, frame.commit_idx, src));
+    let (fiedler_x, spectral_z) = spectral_v2_v3(n, &weighted_edges);
+    let morph = frame.morph.clamp(0.0, 1.0);
 
-    // Deterministic spread along Z so nodes with similar (Fiedler, Depth) separate cleanly in 3D.
+    // True 3D Spectral Constellation: X = Fiedler v2, Y = DAG Depth, Z = Spectral v3,
+    // smoothly morphing up off the Voronoi floor (`morph: 0.0 -> 1.0`) when pressing `M`!
     for m in &commit.modules {
         let fx = fiedler_x[m.id];
+        let fz = spectral_z[m.id];
         let dy = dag_y[m.id];
         // Use architectural fallback if a module has zero static Cargo edges (e.g. `book`, `examples`).
         let y_norm = if dep_edges.iter().any(|&(u, v)| u == m.id || v == m.id) {
@@ -1167,13 +1275,26 @@ pub fn layout_repo_fly(
         } else {
             architectural_layer(&m.name, m.kind) as f32 * 0.25
         };
-        let x = fx * 1250.0 + ((m.id as f32 * 1.618).sin()) * 140.0;
-        let y = if m.loc <= 0 {
+        let cx_cloud = fx * 1250.0 + ((m.id as f32 * 1.618).sin()) * 90.0;
+        let cy_cloud = if m.loc <= 0 {
             PLAIN_Y + 30.0
         } else {
             (PLAIN_Y + 210.0) + y_norm * 920.0
         };
-        let z = ((m.id as f32 * 2.399).cos()) * 520.0;
+        let cz_cloud = fz * 680.0 + ((m.id as f32 * 2.399).cos()) * 90.0;
+        let (x, y, z) = if morph < 0.999 && m.id < atlas.voronoi_cells.len() {
+            let vc = &atlas.voronoi_cells[m.id];
+            let vx = vc.centroid[0] as f32;
+            let vy = PLAIN_Y + 60.0;
+            let vz = vc.centroid[1] as f32;
+            (
+                vx + (cx_cloud - vx) * morph,
+                vy + (cy_cloud - vy) * morph,
+                vz + (cz_cloud - vz) * morph,
+            )
+        } else {
+            (cx_cloud, cy_cloud, cz_cloud)
+        };
         positions.insert(m.id, [x, y, z]);
     }
 
@@ -1284,8 +1405,17 @@ pub fn layout_repo_fly(
             continue;
         }
         let hue = module_palette_hue(&ma.name, ma.kind);
-        let hex = edge_hex(hue);
-        let alpha = if frame.scan.is_some() {
+        let blast_hit = blast_rep
+            .as_ref()
+            .is_some_and(|br| br.contains(u) && br.contains(v));
+        let hex = if blast_hit {
+            0xf2a65a
+        } else {
+            edge_hex(hue)
+        };
+        let alpha = if blast_rep.is_some() {
+            if blast_hit { 0.96 } else { 0.08 }
+        } else if frame.scan.is_some() {
             if active { 0.90 } else { 0.08 }
         } else if active {
             0.85
@@ -1661,9 +1791,14 @@ pub fn layout_repo_fly(
             } else {
                 frame.w - margin - rail_w * 0.5
             };
-            let is_focused = frame.focused == Some(lbl.id as usize);
+            let (item_target, is_focused) = if lbl.id >= 10_000 {
+                let fi = (lbl.id - 10_000) as usize;
+                (Target::Outpost(fi), frame.selected_file == Some(fi))
+            } else {
+                (Target::Node(lbl.id as usize), frame.focused == Some(lbl.id as usize))
+            };
             items.push(SceneItem {
-                target: Some(Target::Node(lbl.id as usize)),
+                target: Some(item_target),
                 depth: -1000.0,
                 alpha: 1.0,
                 centre: [box_cx, lbl.y_center],
@@ -1734,6 +1869,9 @@ pub fn layout_repo_vitrification(
         }
     }
     let dag_y = condensation_dag_depths(n, &dep_edges);
+    let blast_rep = frame
+        .blast_source
+        .map(|src| compute_repo_blast_radius(atlas, frame.commit_idx, src));
 
     // 2. Log-scale freshness patina across the last 24 commits.
     let mut last_touched: Vec<Option<usize>> = vec![None; n];
@@ -1826,8 +1964,50 @@ pub fn layout_repo_vitrification(
         };
         prism_tops_2d.insert(m.id, [top_proj.x, top_proj.y]);
 
-        // 95% Dark Basalt Discipline: quiet tiles sit in low-chroma obsidian; active/focused ignite!
-        let (top_hex, wall_hex, rim_hex, rim_width) = if m.loc <= 0 {
+        // 95% Dark Basalt Discipline — or high-contrast Pre-Flight Blast-Radius Shockwave!
+        let (top_hex, wall_hex, rim_hex, rim_width) = if let Some(ref br) = blast_rep {
+            if m.id == br.source_id {
+                // Breaking-change epicenter: electric crimson-amber
+                (
+                    oklch_to_hex(0.46, 0.175, 25.0),
+                    oklch_to_hex(0.28, 0.125, 25.0),
+                    oklch_to_hex(0.88, 0.180, 35.0),
+                    2.8,
+                )
+            } else if br.direct_static.contains(&m.id) {
+                // Direct Cargo reverse-dependent: high-luminance amber
+                (
+                    oklch_to_hex(0.42, 0.140, 62.0),
+                    oklch_to_hex(0.25, 0.095, 62.0),
+                    oklch_to_hex(0.86, 0.160, 68.0),
+                    2.4,
+                )
+            } else if br.transitive_static.contains(&m.id) {
+                // 2-hop facade reverse-dependent (via umbrella crate like `grep`)
+                (
+                    oklch_to_hex(0.34, 0.105, 78.0),
+                    oklch_to_hex(0.20, 0.065, 78.0),
+                    oklch_to_hex(0.76, 0.130, 82.0),
+                    1.8,
+                )
+            } else if br.cochange_ghosts.contains(&m.id) {
+                // Hidden Co-Change Ghost Arch blast target (ZERO static Cargo edge!)
+                (
+                    oklch_to_hex(0.38, 0.145, 325.0),
+                    oklch_to_hex(0.22, 0.095, 325.0),
+                    oklch_to_hex(0.82, 0.165, 325.0),
+                    2.2,
+                )
+            } else {
+                // Unaffected quiet basalt
+                (
+                    oklch_to_hex(0.15, 0.010, hue_deg),
+                    oklch_to_hex(0.12, 0.008, hue_deg),
+                    oklch_to_hex(0.23, 0.014, hue_deg),
+                    0.8,
+                )
+            }
+        } else if m.loc <= 0 {
             (
                 oklch_to_hex(0.145, 0.008, hue_deg),
                 oklch_to_hex(0.125, 0.006, hue_deg),
@@ -1858,7 +2038,13 @@ pub fn layout_repo_vitrification(
             )
         };
 
-        let alpha = if frame.scan.is_some() {
+        let alpha = if let Some(ref br) = blast_rep {
+            if br.contains(m.id) {
+                1.0
+            } else {
+                0.24
+            }
+        } else if frame.scan.is_some() {
             if is_hot {
                 1.0
             } else {
@@ -1942,6 +2128,39 @@ pub fn layout_repo_vitrification(
                 stroke_alpha: if is_hot { 0.98 } else { 0.72 },
                 stroke_width: rim_width,
             });
+        }
+
+        // Pulsing Pre-Flight Blast-Radius Shockwave Ring radiating from the epicenter!
+        if let Some(ref br) = blast_rep {
+            if m.id == br.source_id && !is_unboxed {
+                let wave = if frame.reduced_motion {
+                    0.55
+                } else {
+                    (frame.t * 0.9).fract()
+                };
+                let r_ring = 90.0 + wave * 340.0;
+                let mut ring_pts = Vec::with_capacity(33);
+                for s in 0..=32 {
+                    let a = (s as f32 / 32.0) * std::f32::consts::TAU;
+                    if let Some(pr) = project_target(
+                        camera,
+                        [cx + r_ring * a.cos(), PLAIN_Y + height + 10.0, cz + r_ring * a.sin()],
+                        frame.w,
+                        frame.h,
+                    ) {
+                        ring_pts.push([pr.x, pr.y]);
+                    }
+                }
+                if ring_pts.len() >= 3 {
+                    drawings.push(Drawing::HexPath {
+                        points: ring_pts,
+                        hex: 0xff6e57,
+                        alpha: (1.0 - wave).clamp(0.12, 0.90),
+                        width: 2.2,
+                        dash: Some([7.0, 4.0]),
+                    });
+                }
+            }
         }
 
         // Subtle Julesz texton beacon stamped at the center of active (non-unboxed) prisms.
@@ -2064,22 +2283,128 @@ pub fn layout_repo_vitrification(
                         stroke_width: 0.6,
                     });
                 }
+                let is_sel_file = frame.selected_file == Some(fi);
                 fdraw.push(Drawing::Poly {
                     points: ft,
-                    fill_hex: f_top_hex,
+                    fill_hex: if is_sel_file {
+                        oklch_to_hex(0.42, 0.125, hue_deg)
+                    } else {
+                        f_top_hex
+                    },
                     fill_alpha: 0.96,
-                    stroke_hex: Some(f_kc.border_hex),
-                    stroke_alpha: 0.92,
-                    stroke_width: 1.3,
+                    stroke_hex: Some(if is_sel_file { 0xf4f7ec } else { f_kc.border_hex }),
+                    stroke_alpha: 0.95,
+                    stroke_width: if is_sel_file { 2.4 } else { 1.3 },
                 });
                 items.push(SceneItem {
-                    target: Some(Target::Node(m.id)),
+                    target: Some(Target::Outpost(fi)),
                     depth: f_dsum / fk as f32 - 8.0,
                     alpha: 1.0,
                     centre: [f_top_p.x, f_top_p.y],
-                    hit_radius: 0.0,
+                    hit_radius: 26.0,
                     drawings: fdraw,
                 });
+
+                // Semantic LOD 2: Unfold a crisp floating AST Signature Card above the selected file!
+                if is_sel_file {
+                    let syms = atlas.file_symbols.get(rel_path).cloned().unwrap_or_else(|| {
+                        // On-the-fly fallback parse for `pub fn` / `struct` / `enum` / `trait`
+                        let mut out = Vec::new();
+                        if let Ok(txt) = std::fs::read_to_string(Path::new(&atlas.path).join(rel_path)) {
+                            for line in txt.lines().take(320) {
+                                let t = line.trim();
+                                if t.starts_with("pub fn ")
+                                    || t.starts_with("pub(crate) fn ")
+                                    || t.starts_with("fn ")
+                                    || t.starts_with("pub struct ")
+                                    || t.starts_with("struct ")
+                                    || t.starts_with("pub enum ")
+                                    || t.starts_with("pub trait ")
+                                {
+                                    let sig: String = t
+                                        .split('{')
+                                        .next()
+                                        .unwrap_or(t)
+                                        .trim()
+                                        .chars()
+                                        .take(36)
+                                        .collect();
+                                    out.push(sig);
+                                    if out.len() >= 7 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        out
+                    });
+                    let card_w = 248.0_f32;
+                    let rows = syms.len().clamp(1, 7);
+                    let card_h = 34.0 + rows as f32 * 14.5;
+                    let cx_card = (f_top_p.x).clamp(210.0 + card_w * 0.5, (frame.w - 210.0 - card_w * 0.5).max(220.0));
+                    let cy_card = (f_top_p.y - card_h * 0.5 - 38.0).clamp(48.0 + card_h * 0.5, frame.h - 48.0 - card_h * 0.5);
+                    let x0 = cx_card - card_w * 0.5;
+                    let y0 = cy_card - card_h * 0.5;
+                    let mut card_draw = vec![
+                        Drawing::HexPath {
+                            points: vec![[f_top_p.x, f_top_p.y], [cx_card, y0 + card_h]],
+                            hex: 0xf4f7ec,
+                            alpha: 0.85,
+                            width: 1.4,
+                            dash: Some([3.0, 3.0]),
+                        },
+                        Drawing::Poly {
+                            points: vec![
+                                [x0, y0],
+                                [x0 + card_w, y0],
+                                [x0 + card_w, y0 + card_h],
+                                [x0, y0 + card_h],
+                            ],
+                            fill_hex: 0x101410,
+                            fill_alpha: 0.96,
+                            stroke_hex: Some(0xf2a65a),
+                            stroke_alpha: 0.95,
+                            stroke_width: 1.6,
+                        },
+                        Drawing::Text {
+                            at: [x0 + 10.0, y0 + 15.0],
+                            text: format!("LOD 2 · {} ({} L)", rel_path.rsplit('/').next().unwrap_or(rel_path), floc),
+                            ink: Ink::ApricotBright,
+                            font: Font::Mono,
+                            size: 10.5,
+                            centered: false,
+                        },
+                    ];
+                    if syms.is_empty() {
+                        card_draw.push(Drawing::Text {
+                            at: [x0 + 10.0, y0 + 34.0],
+                            text: "(data / non-Rust artifact)".into(),
+                            ink: Ink::Dim,
+                            font: Font::Mono,
+                            size: 10.0,
+                            centered: false,
+                        });
+                    } else {
+                        for (si, sig) in syms.iter().take(7).enumerate() {
+                            card_draw.push(Drawing::Text {
+                                at: [x0 + 10.0, y0 + 33.0 + si as f32 * 14.5],
+                                text: sig.clone(),
+                                ink: Ink::Ink2,
+                                font: Font::Mono,
+                                size: 9.8,
+                                centered: false,
+                            });
+                        }
+                    }
+                    items.push(SceneItem {
+                        target: Some(Target::Outpost(fi)),
+                        depth: -1200.0,
+                        alpha: 1.0,
+                        centre: [cx_card, cy_card],
+                        hit_radius: 0.0,
+                        drawings: card_draw,
+                    });
+                }
                 let base = rel_path.rsplit('/').next().unwrap_or(rel_path.as_str());
                 let display_name = if base_counts.get(base).copied().unwrap_or(0) > 1 {
                     let parts: Vec<&str> = rel_path.split('/').collect();
@@ -2142,10 +2467,18 @@ pub fn layout_repo_vitrification(
                     }
                 }
             }
+            let sel_stem = frame
+                .selected_file
+                .and_then(|fi| files.get(fi))
+                .and_then(|(p, _)| Path::new(p).file_stem().and_then(|s| s.to_str()))
+                .map(str::to_string);
             for (from_stem, to_stem) in intra_edges {
                 let (Some(&p0), Some(&p1)) = (file_tops_3d.get(&from_stem), file_tops_3d.get(&to_stem)) else {
                     continue;
                 };
+                let is_sel_edge = sel_stem
+                    .as_deref()
+                    .is_some_and(|s| s == from_stem || s == to_stem);
                 let span = (p0[0] - p1[0]).hypot(p0[2] - p1[2]);
                 let mid = [(p0[0] + p1[0]) * 0.5, p0[1].max(p1[1]) + 28.0 + span * 0.12, (p0[2] + p1[2]) * 0.5];
                 let curve3d = holten_bundle_points(&[p0, mid, mid, p1], 0.55, 10);
@@ -2162,14 +2495,14 @@ pub fn layout_repo_vitrification(
                     items.push(SceneItem {
                         target: None,
                         depth: dsum / pts2d.len() as f32 - 22.0,
-                        alpha: 0.78,
+                        alpha: if sel_stem.is_some() && !is_sel_edge { 0.25 } else { 0.88 },
                         centre,
                         hit_radius: 0.0,
                         drawings: vec![Drawing::HexPath {
                             points: pts2d,
-                            hex: 0xe8efe4,
-                            alpha: 0.85,
-                            width: 1.35,
+                            hex: if is_sel_edge { 0xf2a65a } else { 0xe8efe4 },
+                            alpha: 0.92,
+                            width: if is_sel_edge { 2.4 } else { 1.35 },
                             dash: None,
                         }],
                     });
@@ -2268,8 +2601,17 @@ pub fn layout_repo_vitrification(
             continue;
         }
         let hue = module_palette_hue(&ma.name, ma.kind);
-        let hex = edge_hex(hue);
-        let alpha = if frame.scan.is_some() {
+        let blast_hit = blast_rep
+            .as_ref()
+            .is_some_and(|br| br.contains(u) && br.contains(v));
+        let hex = if blast_hit {
+            0xf2a65a
+        } else {
+            edge_hex(hue)
+        };
+        let alpha = if blast_rep.is_some() {
+            if blast_hit { 0.98 } else { 0.08 }
+        } else if frame.scan.is_some() {
             if active { 0.92 } else { 0.06 }
         } else if is_focused {
             0.95
@@ -2278,7 +2620,9 @@ pub fn layout_repo_vitrification(
         } else {
             0.22
         };
-        let width = if is_focused {
+        let width = if blast_hit {
+            2.6
+        } else if is_focused {
             2.3
         } else if active {
             1.6
@@ -2351,7 +2695,13 @@ pub fn layout_repo_vitrification(
         } else {
             0.55 + 0.35 * (frame.t * 2.2 + c.a as f32).sin().abs()
         };
-        let alpha = if is_focused {
+        let ghost_blast = blast_rep.as_ref().is_some_and(|br| {
+            (c.a == br.source_id && br.cochange_ghosts.contains(&c.b))
+                || (c.b == br.source_id && br.cochange_ghosts.contains(&c.a))
+        });
+        let alpha = if blast_rep.is_some() {
+            if ghost_blast { 0.98 } else { 0.06 }
+        } else if is_focused {
             0.95
         } else if frame.scan.is_some() {
             0.85 * pulse
@@ -2367,9 +2717,9 @@ pub fn layout_repo_vitrification(
             hit_radius: 0.0,
             drawings: vec![Drawing::HexPath {
                 points: pts2d,
-                hex: edge_hex(PaletteHue::Core),
+                hex: if ghost_blast { 0xe56be8 } else { edge_hex(PaletteHue::Core) },
                 alpha: 1.0,
-                width: if is_focused { 2.0 } else { 1.3 },
+                width: if ghost_blast { 2.6 } else if is_focused { 2.0 } else { 1.3 },
                 dash: Some([6.0, 5.0]),
             }],
         });
@@ -2505,9 +2855,14 @@ pub fn layout_repo_vitrification(
             } else {
                 frame.w - margin - rail_w * 0.5
             };
-            let is_focused = frame.focused == Some(lbl.id as usize);
+            let (item_target, is_focused) = if lbl.id >= 10_000 {
+                let fi = (lbl.id - 10_000) as usize;
+                (Target::Outpost(fi), frame.selected_file == Some(fi))
+            } else {
+                (Target::Node(lbl.id as usize), frame.focused == Some(lbl.id as usize))
+            };
             items.push(SceneItem {
-                target: Some(Target::Node(lbl.id as usize)),
+                target: Some(item_target),
                 depth: -1000.0,
                 alpha: 1.0,
                 centre: [box_cx, lbl.y_center],

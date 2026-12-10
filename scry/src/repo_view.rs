@@ -1,8 +1,8 @@
 use crate::paint::{render_scene, Fonts};
 use gpui::{prelude::*, *};
 use scry_core::{
-    hit_scene, layout_repo_fly, layout_repo_vitrification, BoundaryState, Ink, OrbitCamera,
-    RepoAtlas, RepoFlyFrame, Scene, Target,
+    compute_repo_blast_radius, hit_scene, layout_repo_fly, layout_repo_vitrification,
+    BoundaryState, Ink, OrbitCamera, RepoAtlas, RepoFlyFrame, Scene, Target,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,8 +37,14 @@ pub struct RepoView {
     pub hud_hidden: bool,
     pub selected: Option<usize>,
     pub focused: Option<usize>,
+    /// Selected interior file index inside an unboxed crate (unfolds LOD 2 AST Signature Card!).
+    pub selected_file: Option<usize>,
+    /// Active Pre-Flight Blast-Radius epicenter crate (`Alt-Click` or `X`).
+    pub blast_source: Option<usize>,
     pub reduced_motion: bool,
     pub terrain_mode: bool,
+    /// Smooth `0.0` (Voronoi Terrain) <-> `1.0` (3D Spectral Mapper Cloud) morph factor.
+    mode_morph: f32,
     pub camera: OrbitCamera,
     pub scene: Rc<Scene>,
     boundary: BoundaryState,
@@ -81,8 +87,11 @@ impl RepoView {
             hud_hidden: false,
             selected,
             focused: None,
+            selected_file: None,
+            blast_source: None,
             reduced_motion,
             terrain_mode: true,
+            mode_morph: 0.0,
             camera,
             scene: Rc::new(Scene::default()),
             boundary: BoundaryState::default(),
@@ -169,6 +178,21 @@ impl RepoView {
                     changed = true;
                 }
 
+                // 2b. Smooth 420ms Voronoi Terrain <-> 3D Spectral Mapper Cloud morph (`M`).
+                let target_morph = if v.terrain_mode { 0.0_f32 } else { 1.0_f32 };
+                if (v.mode_morph - target_morph).abs() > 0.005 {
+                    let step = if v.reduced_motion { 1.0 } else { 0.065 };
+                    if v.mode_morph < target_morph {
+                        v.mode_morph = (v.mode_morph + step).min(target_morph);
+                    } else {
+                        v.mode_morph = (v.mode_morph - step).max(target_morph);
+                    }
+                    changed = true;
+                } else if v.mode_morph != target_morph {
+                    v.mode_morph = target_morph;
+                    changed = true;
+                }
+
                 // 3. 4D commit playback (pauses during camera transitions per Time-Slicing Rule #3).
                 if v.playing_4d
                     && v.focus_fly.is_none()
@@ -234,6 +258,7 @@ impl RepoView {
         };
         self.selected = Some(id);
         self.focused = Some(id);
+        self.selected_file = None;
         if self.reduced_motion {
             self.camera.target = pos;
             self.camera.dist = 620.0;
@@ -271,17 +296,37 @@ impl RepoView {
         cx.notify();
     }
 
-    fn finish_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn finish_drag(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
         if drag.distance < 6.0 {
-            let x: f32 = pos.x.into();
-            let y: f32 = pos.y.into();
+            let x: f32 = ev.position.x.into();
+            let y: f32 = ev.position.y.into();
             let top_off = if self.hud_hidden { 0.0 } else { 52.0 };
-            if let Some(Target::Node(id)) = hit_scene(&self.scene, x, y - top_off) {
-                self.focus_fly_to(id);
-                cx.notify();
+            match hit_scene(&self.scene, x, y - top_off) {
+                Some(Target::Node(id)) => {
+                    if ev.modifiers.alt {
+                        self.blast_source = if self.blast_source == Some(id) {
+                            None
+                        } else {
+                            Some(id)
+                        };
+                        self.selected = Some(id);
+                    } else {
+                        self.focus_fly_to(id);
+                    }
+                    cx.notify();
+                }
+                Some(Target::Outpost(fi)) => {
+                    self.selected_file = if self.selected_file == Some(fi) {
+                        None
+                    } else {
+                        Some(fi)
+                    };
+                    cx.notify();
+                }
+                _ => {}
             }
         }
     }
@@ -331,7 +376,7 @@ impl RepoView {
                     .font_family(fonts.mono.clone())
                     .text_size(px(11.0))
                     .text_color(rgb(Ink::Faint.hex()))
-                    .child("Click Focus-Fly · Drag orbit · Wheel zoom · M mode · Space scan · p 4D · H hud · R reset"),
+                    .child("Click Focus-Fly · Alt-Click / X blast-radius · M morph · Space scan · p 4D · R reset"),
             )
     }
 
@@ -566,6 +611,53 @@ impl RepoView {
             .py_5()
             .gap_5();
 
+        // 0. Pre-Flight Blast-Radius Forecast Banner (when Alt-Click / X is active!).
+        if let Some(src_id) = self.blast_source {
+            let rep = compute_repo_blast_radius(&self.atlas, self.commit_idx, src_id);
+            let src_name = commit
+                .modules
+                .get(src_id)
+                .map(|m| m.name.as_str())
+                .unwrap_or("module");
+            col = col.child(
+                div()
+                    .p_3()
+                    .rounded_sm()
+                    .bg(ink_rgba(Ink::Rubric, 0.14))
+                    .border_1()
+                    .border_color(rgb(Ink::ApricotBright.hex()))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_family(fonts.small_caps.clone())
+                            .text_size(px(12.0))
+                            .text_color(rgb(Ink::ApricotBright.hex()))
+                            .child(format!("⚡ BLAST-RADIUS · {src_name}")),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(rgb(Ink::Ink2.hex()))
+                            .child(format!(
+                                "{} direct static · {} facade 2-hop · {} hidden co-change",
+                                rep.direct_static.len(),
+                                rep.transitive_static.len(),
+                                rep.cochange_ghosts.len()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::Dim.hex()))
+                            .child("Alt-Click another crate or press [X]/[R] to clear"),
+                    ),
+            );
+        }
+
         // 1. Selected / Focused Module
         let mut mod_box = div()
             .flex()
@@ -629,15 +721,40 @@ impl RepoView {
                     .flex()
                     .flex_col()
                     .gap_1();
-                for (path, loc) in m.top_files.iter().take(8) {
+                for (fi, (path, loc)) in m.top_files.iter().take(10).enumerate() {
                     let short = path.rsplit('/').next().unwrap_or(path);
+                    let is_f_sel = self.focused == Some(mid) && self.selected_file == Some(fi);
                     files_el = files_el.child(
                         div()
+                            .id(SharedString::from(format!("file-row-{fi}")))
+                            .cursor_pointer()
+                            .px_1()
+                            .rounded_sm()
+                            .when(is_f_sel, |el| el.bg(ink_rgba(Ink::Apricot, 0.18)))
                             .flex()
                             .justify_between()
                             .font_family(fonts.mono.clone())
                             .text_size(px(11.0))
-                            .child(div().text_color(rgb(Ink::Ink2.hex())).child(short.to_string()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.focused != Some(mid) {
+                                    this.focus_fly_to(mid);
+                                }
+                                this.selected_file = if this.selected_file == Some(fi) {
+                                    None
+                                } else {
+                                    Some(fi)
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_color(rgb(if is_f_sel {
+                                        Ink::ApricotBright.hex()
+                                    } else {
+                                        Ink::Ink2.hex()
+                                    }))
+                                    .child(short.to_string()),
+                            )
                             .child(div().text_color(rgb(Ink::Dim.hex())).child(format!("{loc} L"))),
                     );
                 }
@@ -787,6 +904,7 @@ impl Render for RepoView {
 
         let camera_moving =
             self.focus_fly.is_some() || self.drag.is_some() || !self.held_keys.is_empty();
+        let smooth_morph = self.mode_morph * self.mode_morph * (3.0 - 2.0 * self.mode_morph);
         let frame = RepoFlyFrame {
             w: canvas_w,
             h: canvas_h,
@@ -796,8 +914,11 @@ impl Render for RepoView {
             focused: self.focused,
             camera_moving,
             scan: self.scan_progress(),
+            blast_source: self.blast_source,
+            morph: smooth_morph,
+            selected_file: self.selected_file,
         };
-        let (scene, positions) = if self.terrain_mode {
+        let (scene, positions) = if smooth_morph <= 0.01 {
             layout_repo_vitrification(&self.atlas, &self.camera, &frame, &mut self.boundary)
         } else {
             layout_repo_fly(&self.atlas, &self.camera, &frame, &mut self.boundary)
@@ -861,8 +982,20 @@ impl Render for RepoView {
                         this.terrain_mode = !this.terrain_mode;
                         cx.notify();
                     }
+                    "x" => {
+                        if let Some(id) = this.selected {
+                            this.blast_source = if this.blast_source == Some(id) {
+                                None
+                            } else {
+                                Some(id)
+                            };
+                            cx.notify();
+                        }
+                    }
                     "r" => {
                         this.focused = None;
+                        this.selected_file = None;
+                        this.blast_source = None;
                         this.focus_fly = None;
                         this.camera.reset();
                         cx.notify();
@@ -902,7 +1035,7 @@ impl Render for RepoView {
                                     .on_mouse_up(
                                         MouseButton::Left,
                                         cx.listener(|this, ev: &MouseUpEvent, _, cx| {
-                                            this.finish_drag(ev.position, cx);
+                                            this.finish_drag(ev, cx);
                                         }),
                                     )
                                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {

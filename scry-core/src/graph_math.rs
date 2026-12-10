@@ -220,6 +220,95 @@ pub fn fiedler_vector(
     v
 }
 
+/// Compute both the 2nd (Fiedler `v2`, X-axis) and 3rd (`v3`, Z-axis) eigenvectors of the
+/// Normalized Graph Laplacian `L = I - D^{-1/2} A D^{-1/2}`, each scaled to `[-1.0, 1.0]`.
+/// Pulling tight leaf clusters apart along `v3` gives `MAPPER CLOUD` true 3D spectral separation.
+pub fn spectral_v2_v3(
+    n: usize,
+    weighted_edges: &[(usize, usize, f32)],
+) -> (Vec<f32>, Vec<f32>) {
+    let v2 = fiedler_vector(n, weighted_edges, None);
+    if n <= 2 {
+        return (v2, vec![0.0; n]);
+    }
+    let mut deg_count = vec![0usize; n];
+    for &(u, v, _) in weighted_edges {
+        if u < n && v < n && u != v {
+            deg_count[u] += 1;
+            deg_count[v] += 1;
+        }
+    }
+    let mut adj = vec![Vec::<(usize, f32)>::new(); n];
+    let mut deg = vec![0.0_f32; n];
+    for &(u, v, w) in weighted_edges {
+        if u < n && v < n && u != v && w > 0.0 {
+            let hub_damp = 1.0 / ((deg_count[u].max(deg_count[v]) as f32) + 2.0).ln();
+            let eff = w * hub_damp;
+            adj[u].push((v, eff));
+            adj[v].push((u, eff));
+            deg[u] += eff;
+            deg[v] += eff;
+        }
+    }
+    let mut phi0: Vec<f32> = deg.iter().map(|&d| d.max(1e-6).sqrt()).collect();
+    let norm0 = phi0.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+    for x in &mut phi0 {
+        *x /= norm0;
+    }
+    let mut phi1 = v2.clone();
+    let dot01: f32 = phi1.iter().zip(&phi0).map(|(a, b)| a * b).sum();
+    for i in 0..n {
+        phi1[i] -= dot01 * phi0[i];
+    }
+    let norm1 = phi1.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+    for x in &mut phi1 {
+        *x /= norm1;
+    }
+    let inv_sqrt_d: Vec<f32> = deg.iter().map(|&d| 1.0 / d.max(1e-6).sqrt()).collect();
+
+    // Orthogonal deterministic seed (sin wave) deflated against both phi0 and phi1.
+    let mut v3: Vec<f32> = (0..n)
+        .map(|i| ((i as f32 + 0.5) * 2.399_963_2).cos())
+        .collect();
+    for _ in 0..56 {
+        let p0: f32 = v3.iter().zip(&phi0).map(|(a, b)| a * b).sum();
+        let p1: f32 = v3.iter().zip(&phi1).map(|(a, b)| a * b).sum();
+        for i in 0..n {
+            v3[i] -= p0 * phi0[i] + p1 * phi1[i];
+        }
+        let mut next = vec![0.0_f32; n];
+        for i in 0..n {
+            let mut sum = v3[i];
+            for &(j, w) in &adj[i] {
+                sum += w * inv_sqrt_d[i] * inv_sqrt_d[j] * v3[j];
+            }
+            next[i] = sum;
+        }
+        let p0b: f32 = next.iter().zip(&phi0).map(|(a, b)| a * b).sum();
+        let p1b: f32 = next.iter().zip(&phi1).map(|(a, b)| a * b).sum();
+        for i in 0..n {
+            next[i] -= p0b * phi0[i] + p1b * phi1[i];
+        }
+        let norm = next.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm < 1e-6 {
+            break;
+        }
+        for x in &mut next {
+            *x /= norm;
+        }
+        v3 = next;
+    }
+    let max_abs = v3
+        .iter()
+        .map(|x| x.abs())
+        .fold(0.0_f32, f32::max)
+        .max(1e-6);
+    for x in &mut v3 {
+        *x /= max_abs;
+    }
+    (v2, v3)
+}
+
 /// Holten (2006) spline straightening: interpolates control points toward the straight chord
 /// between `p[0]` and `p[last]` using bundling strength `beta in [0.0, 1.0]`.
 pub fn holten_bundle_points(control: &[[f32; 3]], beta: f32, samples: usize) -> Vec<[f32; 3]> {
