@@ -16,7 +16,10 @@ pub mod voronoi;
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
-pub use digest::{digest_repo_json, digest_repo_pretty, digest_trace_json, digest_trace_pretty};
+pub use digest::{
+    digest_repo_focused_json, digest_repo_json, digest_repo_pretty, digest_trace_json,
+    digest_trace_pretty, digest_trace_with_baseline_json,
+};
 pub use persistence::{compute_beta1_persistence, PersistenceLoop};
 pub use phase::{
     compute_phase_field, demo_constellation_ensemble, load_ensemble_dir, PhaseCell, PhaseField,

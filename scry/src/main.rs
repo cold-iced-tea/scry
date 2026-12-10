@@ -40,13 +40,18 @@ enum CliMode {
     Raft,
     Siege,
     Repo { path: String, commits: usize },
-    DigestRepo { path: String, commits: usize },
+    DigestRepo {
+        path: String,
+        commits: usize,
+        focus: Option<String>,
+    },
     DigestTrace(DigestTarget),
 }
 
-fn parse_repo_args(rest: &[String]) -> Result<(String, usize), String> {
+fn parse_repo_args(rest: &[String]) -> Result<(String, usize, Option<String>), String> {
     let mut path = ".".to_string();
     let mut commits = 120usize;
+    let mut focus: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         if rest[i] == "--commits" {
@@ -55,6 +60,12 @@ fn parse_repo_args(rest: &[String]) -> Result<(String, usize), String> {
             };
             commits = val.max(1);
             i += 2;
+        } else if rest[i] == "--focus" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(USAGE.to_string());
+            };
+            focus = Some(val.clone());
+            i += 2;
         } else if rest[i].starts_with('-') {
             return Err(USAGE.to_string());
         } else {
@@ -62,7 +73,7 @@ fn parse_repo_args(rest: &[String]) -> Result<(String, usize), String> {
             i += 1;
         }
     }
-    Ok((path, commits))
+    Ok((path, commits, focus))
 }
 
 fn parse_cli(args: &[String]) -> Result<CliMode, String> {
@@ -79,17 +90,21 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             _ => Err(USAGE.to_string()),
         },
         "repo" => {
-            let (path, commits) = parse_repo_args(rest)?;
+            let (path, commits, _) = parse_repo_args(rest)?;
             Ok(CliMode::Repo { path, commits })
         }
-        "digest" => {
+        "digest" | "dom" => {
             let Some((sub, tail)) = rest.split_first() else {
                 return Err(USAGE.to_string());
             };
             match sub.as_str() {
                 "repo" => {
-                    let (path, commits) = parse_repo_args(tail)?;
-                    Ok(CliMode::DigestRepo { path, commits })
+                    let (path, commits, focus) = parse_repo_args(tail)?;
+                    Ok(CliMode::DigestRepo {
+                        path,
+                        commits,
+                        focus,
+                    })
                 }
                 "raft" if tail.is_empty() => Ok(CliMode::DigestTrace(DigestTarget::Raft)),
                 "siege" if tail.is_empty() => Ok(CliMode::DigestTrace(DigestTarget::Siege)),
@@ -1433,28 +1448,41 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
 
 fn run_headless_digest(mode: &CliMode) -> Result<String, String> {
     match mode {
-        CliMode::DigestRepo { path, commits } => {
+        CliMode::DigestRepo {
+            path,
+            commits,
+            focus,
+        } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
-            Ok(digest_repo_pretty(&atlas))
+            Ok(digest_repo_pretty(&atlas, focus.as_deref()))
         }
         CliMode::DigestTrace(target) => {
-            let (proof, ensemble) = match target {
-                DigestTarget::Raft => (generate_raft_livelock(), Some(generate_raft_ensemble())),
+            let (proof, ensemble, baseline) = match target {
+                DigestTarget::Raft => (
+                    generate_raft_livelock(),
+                    Some(generate_raft_ensemble()),
+                    Some(generate_raft_jitter_baseline()),
+                ),
                 DigestTarget::Siege => (
                     generate_siege_active(&SiegeConfig::default()),
                     Some(generate_siege_ensemble(&SiegeConfig::default())),
+                    Some(generate_siege_baseline(&SiegeConfig::default())),
                 ),
-                DigestTarget::LeanDemo => (demo_euclid_ai_search(), None),
+                DigestTarget::LeanDemo => (
+                    demo_euclid_ai_search(),
+                    None,
+                    Some(demo_euclid_human_proof()),
+                ),
                 DigestTarget::File(path) => {
                     let p = load_proof(&CliMode::LeanFile(path.clone()))?;
-                    (p, None)
+                    (p, None, None)
                 }
             };
             let pf = ensemble.map(|mut ens| {
                 ens.push(proof.clone());
                 compute_phase_field(&ens)
             });
-            Ok(digest_trace_pretty(&proof, pf.as_ref()))
+            Ok(digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()))
         }
         _ => unreachable!(),
     }
@@ -1590,15 +1618,18 @@ mod tests {
         );
         assert_eq!(
             parse_cli(&[
-                "digest".into(),
+                "dom".into(),
                 "repo".into(),
                 "/tmp/r".into(),
                 "--commits".into(),
-                "50".into()
+                "50".into(),
+                "--focus".into(),
+                "crates/core".into()
             ]),
             Ok(CliMode::DigestRepo {
                 path: "/tmp/r".into(),
-                commits: 50
+                commits: 50,
+                focus: Some("crates/core".into())
             })
         );
         assert_eq!(
