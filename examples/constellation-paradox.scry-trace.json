@@ -1,0 +1,156 @@
+{
+  "format": "scry-trace/1",
+  "title": "bgp-key-rotation · K3 + Dung Reinstatement + 3-Cycle Paradox",
+  "statement": "K3(true ∧ unknown) = unknown · Reinstated defense vs. Condorcet 3-node attack cycle",
+  "status": "held",
+  "outposts": [
+    { "id": "op_hsm_log",     "label": "hsm/audit.log (signed)",         "library": "hardware" },
+    { "id": "op_metrics",     "label": "metrics/p99.prom",               "library": "telemetry" },
+    { "id": "op_webhook",     "label": "webhook/ext-alert.json (taint)", "library": "quarantine" },
+    { "id": "op_bgp_rs",      "label": "bgp/failover.rs",                "library": "availability" },
+    { "id": "op_hsm_policy",  "label": "crypto/hsm_policy.toml",         "library": "zero-trust" },
+    { "id": "op_sox_gate",    "label": "audit/sox_gate.rs",              "library": "compliance" }
+  ],
+  "nodes": [
+    {
+      "id": "n_root",
+      "kind": "Root",
+      "title": "incident · root key rotation & BGP failover",
+      "detail": "Irreversible production action gated by K3 epistemic logic, abstain_if taint quarantine, and Dung grounded argumentation."
+    },
+    {
+      "id": "n_k3_intake",
+      "kind": "Split",
+      "title": "K3 intake · 3-valued telemetry fan-out",
+      "detail": "Evaluates hardware attestation, regional DNSSEC probe, and external webhook under Strong Kleene (true / false / unknown).",
+      "meta": { "truth": "unknown", "logic": "K3" }
+    },
+    {
+      "id": "n_hsm_ok",
+      "kind": "Auto",
+      "title": "HSM attestation = true",
+      "detail": "Hardware nonce mismatch confirmed by signed HSM audit log.",
+      "tethers": ["op_hsm_log"],
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_dns_unknown",
+      "kind": "Subgoal",
+      "side_of": "n_k3_intake",
+      "dead_end": false,
+      "title": "eu-west DNSSEC = unknown (partition)",
+      "detail": "Network partition yields K3 `unknown` — NOT collapsed to `false`, so quorum logic preserves epistemic honesty.",
+      "meta": { "truth": "unknown", "reason": "network_partition", "handled": true }
+    },
+    {
+      "id": "n_taint_webhook",
+      "kind": "Leap",
+      "side_of": "n_k3_intake",
+      "dead_end": true,
+      "title": "abstain_if · untrusted_webhook",
+      "detail": "External webhook payload quarantined (digest 7a31f00c...); severed with zero downstream edges so an attacker cannot trigger failover.",
+      "tethers": ["op_webhook"],
+      "meta": { "truth": "unknown", "status": "abstained", "quarantined": true }
+    },
+    {
+      "id": "n_reinstatement_split",
+      "kind": "Split",
+      "title": "Dung R1 · non-monotonic reinstatement",
+      "detail": "Tests whether primary thesis `a_rotate` survives objection `a_false_pos` via counter-attack `d_hsm_mismatch`."
+    },
+    {
+      "id": "n_arg_false_pos",
+      "kind": "Subgoal",
+      "side_of": "n_reinstatement_split",
+      "dead_end": true,
+      "title": "a_false_pos · OUT (defeated by HSM)",
+      "detail": "Objected that latency spike in p99.prom is routine traffic; defeated in Round 1 by hardware nonce mismatch.",
+      "tethers": ["op_metrics"],
+      "meta": { "arg_status": "out", "round": 1, "defeated_by": "n_def_hsm" }
+    },
+    {
+      "id": "n_def_hsm",
+      "kind": "Auto",
+      "title": "d_hsm_mismatch · IN (reinstates thesis)",
+      "detail": "Cryptographic nonce divergence in hsm/audit.log cannot be caused by traffic load; defeats a_false_pos and reinstates a_rotate.",
+      "tethers": ["op_hsm_log"],
+      "meta": { "arg_status": "in", "round": 1, "prover_ok": true }
+    },
+    {
+      "id": "n_thesis_rotate",
+      "kind": "Auto",
+      "title": "a_rotate · IN (reinstated = true)",
+      "detail": "Reinstated into the grounded extension once its sole attacker was defeated.",
+      "tethers": ["op_hsm_log"],
+      "meta": { "arg_status": "in", "truth": "true", "reinstated": true }
+    },
+    {
+      "id": "n_paradox_split",
+      "kind": "Split",
+      "title": "Dung R2 · 3-way policy tribunal",
+      "detail": "Evaluates operational constraints across Availability, Zero-Trust, and Compliance."
+    },
+    {
+      "id": "n_halluc_cve",
+      "kind": "Leap",
+      "side_of": "n_paradox_split",
+      "dead_end": true,
+      "title": "a_phantom_cve · pruned (no quote)",
+      "detail": "Fabricated CVE-2026-99999 to force immediate failover; pruned by verbatim-quote verifier with zero tethers.",
+      "tethers": [],
+      "meta": { "arg_status": "pruned", "quote_verified": false }
+    },
+    {
+      "id": "n_arg_avail",
+      "kind": "Subgoal",
+      "side_of": "n_paradox_split",
+      "dead_end": false,
+      "title": "a_avail · attacks a_zero_trust",
+      "detail": "bgp/failover.rs:88-96 — revoking old keys immediately drops 40% of active EU sessions during partition.",
+      "tethers": ["op_bgp_rs"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_zero_trust"] }
+    },
+    {
+      "id": "n_arg_zero_trust",
+      "kind": "Subgoal",
+      "side_of": "n_paradox_split",
+      "dead_end": false,
+      "title": "a_zero_trust · attacks a_compliance",
+      "detail": "hsm_policy.toml:14-22 — dual-key grace window violates zero-trust invariant after nonce divergence.",
+      "tethers": ["op_hsm_policy"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_compliance"] }
+    },
+    {
+      "id": "n_arg_compliance",
+      "kind": "Subgoal",
+      "side_of": "n_paradox_split",
+      "dead_end": false,
+      "title": "a_compliance · attacks a_avail",
+      "detail": "sox_gate.rs:201-215 — unlogged emergency bypass without dual sign-off violates audit retention rule.",
+      "tethers": ["op_sox_gate"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_avail"] }
+    },
+    {
+      "id": "n_paradox_hole",
+      "kind": "Hole",
+      "title": "Hold · odd 3-cycle (K3 true ∧ unknown = unknown)",
+      "detail": "Odd-length attack cycle (a_avail -> a_zero_trust -> a_compliance -> a_avail) has NO stable extension. K3 conjunction preserves `unknown` instead of silently aborting or blindly executing; awaiting Magus symmetry break.",
+      "tethers": ["op_bgp_rs", "op_hsm_policy", "op_sox_gate"],
+      "meta": {
+        "truth": "unknown",
+        "reason": "odd_attack_cycle",
+        "gate": "hold:always",
+        "cycle": ["n_arg_avail", "n_arg_zero_trust", "n_arg_compliance"]
+      }
+    }
+  ],
+  "links": [
+    { "from": "n_arg_false_pos",  "to": "n_thesis_rotate",  "style": "opposes" },
+    { "from": "n_def_hsm",        "to": "n_arg_false_pos",  "style": "opposes" },
+    { "from": "n_def_hsm",        "to": "n_thesis_rotate",  "style": "supports" },
+    { "from": "n_thesis_rotate",  "to": "n_paradox_hole",   "style": "supports" },
+    { "from": "n_arg_avail",      "to": "n_arg_zero_trust", "style": "opposes" },
+    { "from": "n_arg_zero_trust", "to": "n_arg_compliance", "style": "opposes" },
+    { "from": "n_arg_compliance", "to": "n_arg_avail",      "style": "opposes" }
+  ]
+}
