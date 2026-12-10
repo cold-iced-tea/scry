@@ -1,0 +1,950 @@
+use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    Paper,
+    Panel,
+    Rule,
+    Ink,
+    Ink2,
+    Dim,
+    Mute,
+    Faint,
+    Violet,
+    VioletDeep,
+    Apricot,
+    ApricotBright,
+    Rubric,
+}
+
+impl Ink {
+    pub const fn hex(self) -> u32 {
+        match self {
+            Self::Paper => 0x090b09,
+            Self::Panel => 0x0f130e,
+            Self::Rule => 0x333b2a,
+            Self::Ink => 0xd6dfbc,
+            Self::Ink2 => 0xc3cba9,
+            Self::Dim => 0xa0ac8b,
+            Self::Mute => 0x7d876b,
+            Self::Faint => 0x5d6650,
+            Self::Violet => 0xb39cc5,
+            Self::VioletDeep => 0x3a3346,
+            Self::Apricot => 0xd8a478,
+            Self::ApricotBright => 0xffb885,
+            Self::Rubric => 0xf49686,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Font {
+    Display,
+    SmallCaps,
+    Mono,
+}
+
+#[derive(Debug, Clone)]
+pub enum Drawing {
+    Path {
+        points: Vec<[f32; 2]>,
+        ink: Ink,
+        alpha: f32,
+        width: f32,
+        dash: Option<[f32; 2]>,
+    },
+    Dot {
+        at: [f32; 2],
+        radius: f32,
+        ink: Ink,
+    },
+    Text {
+        at: [f32; 2],
+        text: String,
+        ink: Ink,
+        font: Font,
+        size: f32,
+        centered: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Root,
+    /// Routine mechanical tactic / deterministic step (tucked into hydrophobic core).
+    Auto,
+    /// Creative mathematical leap / `have` / model judgement (surface-exposed violet).
+    Leap,
+    /// Case split / induction / branch (`⑂`).
+    Split,
+    /// Bundled mechanical tactics (`×N`).
+    Bundle,
+    /// Subgoal / lemma side-strand.
+    Subgoal,
+    /// Unproven `sorry` / open goal knot (`◇` apricot hollow).
+    Hole,
+    /// Final QED / conclusion tip (`∎`).
+    Qed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldMode {
+    Auto,
+    Folded,
+    Extended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Node(usize),
+    Outpost(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub id: usize,
+    pub step_num: u64,
+    pub kind: NodeKind,
+    pub title: String,
+    pub tactic: String,
+    pub goal_state: String,
+    pub detail: String,
+    pub weight: u64,
+    pub dead_end: bool,
+    pub open_hole: bool,
+    pub bundle_count: Option<u32>,
+    pub side_of: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outpost {
+    pub id: usize,
+    pub name: String,
+    pub library: String,
+    pub shared_theorems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tether {
+    pub node_id: usize,
+    pub outpost_id: usize,
+    pub dead_end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofStrand {
+    pub theorem: String,
+    pub statement: String,
+    pub source_label: String,
+    pub status: String,
+    pub nodes: Vec<Node>,
+    pub outposts: Vec<Outpost>,
+    pub tethers: Vec<Tether>,
+    pub notice: Option<String>,
+    pub demo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofDiff {
+    pub baseline_label: String,
+    pub node_delta: i64,
+    pub dead_end_delta: i64,
+    pub first_divergence: Option<(usize, usize, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneItem {
+    pub target: Option<Target>,
+    pub depth: f32,
+    pub alpha: f32,
+    pub centre: [f32; 2],
+    pub hit_radius: f32,
+    pub drawings: Vec<Drawing>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Scene {
+    pub items: Vec<SceneItem>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    pub w: f32,
+    pub h: f32,
+    pub t: f32,
+    pub reduced_motion: bool,
+    pub fold: FoldMode,
+    /// 4D time cursor: only reveal nodes with index `<= time_cursor` (`None` = full proof).
+    pub time_cursor: Option<usize>,
+    /// Domain unfold: unfold ±4 nodes around this node into an open front arc.
+    pub focus_domain: Option<usize>,
+    /// Scan pulse `0.0..=1.0` lighting leaps, holes, and dead ends.
+    pub scan: Option<f32>,
+}
+
+impl ProofStrand {
+    pub fn is_flagged(node: &Node) -> bool {
+        node.dead_end || node.open_hole || node.kind == NodeKind::Leap
+    }
+
+    pub fn next_dead_end_or_tip(&self, from: Option<usize>) -> Option<usize> {
+        let start = from.map(|i| i + 1).unwrap_or(0);
+        self.nodes
+            .iter()
+            .skip(start)
+            .find(|n| n.dead_end)
+            .or_else(|| self.nodes.iter().find(|n| n.dead_end))
+            .or_else(|| self.nodes.last())
+            .map(|n| n.id)
+    }
+
+    pub fn next_hole(&self, from: Option<usize>) -> Option<usize> {
+        let start = from.map(|i| i + 1).unwrap_or(0);
+        self.nodes
+            .iter()
+            .skip(start)
+            .find(|n| n.open_hole || n.kind == NodeKind::Hole)
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .find(|n| n.open_hole || n.kind == NodeKind::Hole)
+            })
+            .map(|n| n.id)
+    }
+
+    pub fn next_leap(&self, from: Option<usize>) -> Option<usize> {
+        let start = from.map(|i| i + 1).unwrap_or(0);
+        self.nodes
+            .iter()
+            .skip(start)
+            .find(|n| n.kind == NodeKind::Leap)
+            .or_else(|| self.nodes.iter().find(|n| n.kind == NodeKind::Leap))
+            .map(|n| n.id)
+    }
+}
+
+pub fn diff_proofs(primary: &ProofStrand, baseline: &ProofStrand) -> ProofDiff {
+    let p_dead = primary.nodes.iter().filter(|n| n.dead_end).count() as i64;
+    let b_dead = baseline.nodes.iter().filter(|n| n.dead_end).count() as i64;
+    let n = primary.nodes.len().min(baseline.nodes.len());
+    let mut first_divergence = None;
+    for i in 0..n {
+        let a = &primary.nodes[i];
+        let b = &baseline.nodes[i];
+        if a.tactic != b.tactic || a.dead_end != b.dead_end || a.kind != b.kind {
+            first_divergence = Some((i, i, format!("`{}` vs `{}`", a.title, b.title)));
+            break;
+        }
+    }
+    if first_divergence.is_none() && primary.nodes.len() != baseline.nodes.len() {
+        first_divergence = Some((
+            n.min(primary.nodes.len().saturating_sub(1)),
+            n.min(baseline.nodes.len().saturating_sub(1)),
+            format!("{} steps vs {}", primary.nodes.len(), baseline.nodes.len()),
+        ));
+    }
+    ProofDiff {
+        baseline_label: baseline.source_label.clone(),
+        node_delta: primary.nodes.len() as i64 - baseline.nodes.len() as i64,
+        dead_end_delta: p_dead - b_dead,
+        first_divergence,
+    }
+}
+
+fn node_ink(node: &Node) -> Ink {
+    if node.dead_end {
+        return Ink::Rubric;
+    }
+    match node.kind {
+        NodeKind::Root => Ink::Ink,
+        NodeKind::Auto | NodeKind::Bundle => Ink::Dim,
+        NodeKind::Leap => Ink::Violet,
+        NodeKind::Split => Ink::ApricotBright,
+        NodeKind::Subgoal => Ink::Ink2,
+        NodeKind::Hole => Ink::Apricot,
+        NodeKind::Qed => Ink::Ink,
+    }
+}
+
+fn node_glyph(node: &Node) -> &'static str {
+    if node.dead_end {
+        return "✕";
+    }
+    match node.kind {
+        NodeKind::Root => "●",
+        NodeKind::Auto => "○",
+        NodeKind::Leap => "◆",
+        NodeKind::Split => "⑂",
+        NodeKind::Bundle => "◉",
+        NodeKind::Subgoal => "◈",
+        NodeKind::Hole => "◇",
+        NodeKind::Qed => "∎",
+    }
+}
+
+pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true)
+}
+
+pub fn layout_proof_compare(
+    primary: &ProofStrand,
+    baseline: &ProofStrand,
+    diff: &ProofDiff,
+    camera: &Camera,
+    frame: &Frame,
+) -> Scene {
+    let mut scene = layout_shifted(
+        primary,
+        camera,
+        frame,
+        [0.0, -40.0, 220.0],
+        1.0,
+        true,
+        true,
+    );
+    let base_scene = layout_shifted(
+        baseline,
+        camera,
+        &Frame {
+            focus_domain: None,
+            scan: None,
+            time_cursor: None,
+            ..*frame
+        },
+        [0.0, 220.0, -340.0],
+        0.55,
+        false,
+        false,
+    );
+
+    if let Some((p_id, b_id, ref reason)) = diff.first_divergence {
+        let p_c = scene
+            .items
+            .iter()
+            .find(|it| it.target == Some(Target::Node(p_id)))
+            .map(|it| it.centre);
+        let b_c = base_scene
+            .items
+            .iter()
+            .find(|it| it.target == Some(Target::Node(b_id)))
+            .map(|it| it.centre);
+        if let (Some(pc), Some(bc)) = (p_c, b_c) {
+            let mid = [(pc[0] + bc[0]) * 0.5, (pc[1] + bc[1]) * 0.5];
+            scene.items.push(SceneItem {
+                target: None,
+                depth: -1000.0,
+                alpha: 0.95,
+                centre: mid,
+                hit_radius: 0.0,
+                drawings: vec![
+                    Drawing::Path {
+                        points: vec![pc, bc],
+                        ink: Ink::ApricotBright,
+                        alpha: 0.92,
+                        width: 2.0,
+                        dash: Some([5.0, 4.0]),
+                    },
+                    Drawing::Text {
+                        at: [mid[0], mid[1] - 10.0],
+                        text: format!("⚡ {reason}"),
+                        ink: Ink::ApricotBright,
+                        font: Font::Mono,
+                        size: 11.0,
+                        centered: true,
+                    },
+                ],
+            });
+        }
+    }
+
+    for mut item in base_scene.items {
+        item.target = None;
+        item.hit_radius = 0.0;
+        scene.items.push(item);
+    }
+    scene.items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    scene
+}
+
+fn layout_shifted(
+    proof: &ProofStrand,
+    camera: &Camera,
+    frame: &Frame,
+    shift: [f32; 3],
+    alpha_scale: f32,
+    draw_shore: bool,
+    interactive: bool,
+) -> Scene {
+    let mut items = Vec::new();
+    let cutoff = frame
+        .time_cursor
+        .unwrap_or_else(|| proof.nodes.len().saturating_sub(1));
+
+    let visible_nodes: Vec<&Node> = proof
+        .nodes
+        .iter()
+        .filter(|n| n.id <= cutoff)
+        .collect();
+    let main_ids: Vec<usize> = visible_nodes
+        .iter()
+        .filter(|n| n.side_of.is_none())
+        .map(|n| n.id)
+        .collect();
+    let n_main = main_ids.len().max(1);
+    let total_main = proof
+        .nodes
+        .iter()
+        .filter(|n| n.side_of.is_none())
+        .count()
+        .max(1);
+
+    // 0. 3D reference shore grid.
+    if draw_shore {
+        let shore_alpha = if frame.scan.is_some() { 0.12 } else { 0.24 };
+        let grid_x = [-1200.0_f32, -800.0, -400.0, 0.0, 400.0, 800.0, 1200.0];
+        let grid_z = [-900.0_f32, -600.0, -300.0, 0.0, 300.0, 600.0, 900.0];
+        let mut shore = Vec::new();
+        for &gx in &grid_x {
+            let p0 = project(camera, [gx, PLAIN_Y, -900.0], frame.w, frame.h);
+            let p1 = project(camera, [gx, PLAIN_Y, 900.0], frame.w, frame.h);
+            shore.push(Drawing::Path {
+                points: vec![[p0.x, p0.y], [p1.x, p1.y]],
+                ink: Ink::Rule,
+                alpha: 0.75,
+                width: 0.9,
+                dash: None,
+            });
+        }
+        for &gz in &grid_z {
+            let p0 = project(camera, [-1200.0, PLAIN_Y, gz], frame.w, frame.h);
+            let p1 = project(camera, [1200.0, PLAIN_Y, gz], frame.w, frame.h);
+            shore.push(Drawing::Path {
+                points: vec![[p0.x, p0.y], [p1.x, p1.y]],
+                ink: Ink::Rule,
+                alpha: 0.75,
+                width: 0.9,
+                dash: None,
+            });
+        }
+        items.push(SceneItem {
+            target: None,
+            depth: 10_000.0,
+            alpha: shore_alpha,
+            centre: [frame.w * 0.5, frame.h * 0.85],
+            hit_radius: 0.0,
+            drawings: shore,
+        });
+    }
+
+    let use_fold = match frame.fold {
+        FoldMode::Auto => total_main > 13,
+        FoldMode::Folded => true,
+        FoldMode::Extended => false,
+    };
+
+    let focus_range: Option<(usize, usize)> = frame.focus_domain.and_then(|fid| {
+        let pos = main_ids.iter().position(|&id| id == fid)?;
+        Some((pos.saturating_sub(4), (pos + 4).min(n_main.saturating_sub(1))))
+    });
+
+    // 1. Position main nodes (keeping coordinates stable across 4D time playback using total_main).
+    let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
+    for (idx, &node_id) in main_ids.iter().enumerate() {
+        let u = if total_main <= 1 {
+            0.5
+        } else {
+            idx as f32 / (total_main - 1) as f32
+        };
+        let node = &proof.nodes[node_id];
+        let sway = if frame.reduced_motion {
+            0.0
+        } else {
+            10.0 * (frame.t * 1.4 + idx as f32 * 0.7).sin()
+        };
+
+        let raw = if let Some((fs, fe)) = focus_range {
+            if idx >= fs && idx <= fe {
+                let span = (fe - fs).max(1) as f32;
+                let fu = (idx - fs) as f32 / span;
+                [
+                    (fu - 0.5) * 1500.0,
+                    LOOK_Y + 90.0 - 140.0 * (1.0 - (2.0 * fu - 1.0).powi(2)) + sway,
+                    260.0 - (fu - 0.5).abs() * 140.0,
+                ]
+            } else {
+                [
+                    (u - 0.5) * 1420.0,
+                    LOOK_Y + 140.0 - u * 220.0,
+                    -480.0 + (0.5 - u) * 320.0,
+                ]
+            }
+        } else if use_fold {
+            let bx = (u - 0.5) * 1420.0 + 180.0 * (u * std::f32::consts::TAU).sin();
+            let by = LOOK_Y + 210.0 - u * 300.0 + 70.0 * (u * std::f32::consts::PI).sin();
+            let bz = (0.5 - u) * 760.0 + 190.0 * (u * std::f32::consts::TAU).cos();
+            let theta = idx as f32 * (std::f32::consts::TAU / 6.5);
+            let is_surface = node.dead_end
+                || node.open_hole
+                || matches!(
+                    node.kind,
+                    NodeKind::Leap | NodeKind::Split | NodeKind::Hole | NodeKind::Subgoal
+                );
+            let r = if matches!(node.kind, NodeKind::Root | NodeKind::Qed) {
+                60.0
+            } else if is_surface {
+                315.0
+            } else {
+                160.0
+            };
+            let hole_sag = if node.open_hole { -110.0 } else { 0.0 };
+            [
+                bx + r * 0.35 * theta.cos(),
+                by + r * theta.sin() + hole_sag + sway,
+                bz + r * theta.cos(),
+            ]
+        } else {
+            let catenary = -210.0 * (1.0 - (2.0 * u - 1.0).powi(2));
+            let hole_sag = if node.open_hole { -120.0 } else { 0.0 };
+            [
+                (u - 0.5) * 1780.0,
+                LOOK_Y + 80.0 + catenary + hole_sag + sway,
+                (0.5 - u) * 880.0,
+            ]
+        };
+        positions.insert(node_id, [raw[0] + shift[0], raw[1] + shift[1], raw[2] + shift[2]]);
+    }
+
+    // 1b. Side-strands (subgoals & dead-end exploratory branches).
+    let mut side_counts: HashMap<usize, usize> = HashMap::new();
+    for node in &visible_nodes {
+        if let Some(parent_id) = node.side_of {
+            let pp = positions.get(&parent_id).copied().unwrap_or([0.0, LOOK_Y, 0.0]);
+            let k = side_counts.entry(parent_id).or_insert(0);
+            let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let step = (*k / 2 + 1) as f32;
+            *k += 1;
+            positions.insert(
+                node.id,
+                [
+                    pp[0] + 150.0 * step,
+                    pp[1] + 240.0 * sign * step,
+                    pp[2] + 200.0 * sign,
+                ],
+            );
+        }
+    }
+
+    let in_focus = |node_id: usize| -> bool {
+        let Some((fs, fe)) = focus_range else {
+            return true;
+        };
+        main_ids
+            .iter()
+            .position(|&id| id == node_id)
+            .is_some_and(|idx| idx >= fs && idx <= fe)
+    };
+
+    // Hydrogen-bond struts between adjacent helical turns in folded mode.
+    if use_fold && focus_range.is_none() && main_ids.len() > 7 {
+        let mut hbonds = Vec::new();
+        for i in 0..main_ids.len().saturating_sub(6) {
+            if !i.is_multiple_of(2) {
+                continue;
+            }
+            let pa = project(camera, positions[&main_ids[i]], frame.w, frame.h);
+            let pb = project(camera, positions[&main_ids[i + 6]], frame.w, frame.h);
+            hbonds.push(Drawing::Path {
+                points: vec![[pa.x, pa.y], [pb.x, pb.y]],
+                ink: Ink::Faint,
+                alpha: 0.35,
+                width: 0.9,
+                dash: Some([2.0, 5.0]),
+            });
+        }
+        items.push(SceneItem {
+            target: None,
+            depth: 5000.0,
+            alpha: if frame.scan.is_some() { 0.15 } else { 0.55 } * alpha_scale,
+            centre: [frame.w * 0.5, frame.h * 0.5],
+            hit_radius: 0.0,
+            drawings: hbonds,
+        });
+    }
+
+    let scan_alpha = |node: &Node, u_pos: f32| -> f32 {
+        let base = if let Some(p) = frame.scan {
+            if ProofStrand::is_flagged(node) {
+                if frame.reduced_motion || p >= u_pos - 0.08 {
+                    1.0
+                } else {
+                    0.35
+                }
+            } else {
+                0.18
+            }
+        } else {
+            0.94
+        };
+        let f = if in_focus(node.id) { 1.0 } else { 0.20 };
+        base * f * alpha_scale
+    };
+
+    // 2. Main cord segments.
+    for pair in main_ids.windows(2) {
+        let a = &proof.nodes[pair[0]];
+        let b = &proof.nodes[pair[1]];
+        let pa = positions[&a.id];
+        let pb = positions[&b.id];
+        let seg_focus = if in_focus(a.id) && in_focus(b.id) { 1.0 } else { 0.18 };
+        let seg_alpha = (if frame.scan.is_some() {
+            if ProofStrand::is_flagged(a) || ProofStrand::is_flagged(b) {
+                0.95
+            } else {
+                0.18
+            }
+        } else {
+            0.88
+        }) * seg_focus
+            * alpha_scale;
+
+        let sag = if a.open_hole || b.open_hole {
+            140.0
+        } else if use_fold {
+            18.0
+        } else {
+            48.0
+        };
+        let ink = if b.dead_end || a.dead_end {
+            Ink::Rubric
+        } else if b.open_hole || a.open_hole {
+            Ink::Apricot
+        } else if b.kind == NodeKind::Leap || a.kind == NodeKind::Leap {
+            Ink::Violet
+        } else {
+            Ink::Dim
+        };
+        let width = (1.4 + (b.weight as f32 / 10.0).min(3.0)).clamp(1.4, 4.4);
+
+        let sample = |oy: f32, oz: f32| -> (Vec<[f32; 2]>, f32) {
+            let steps = 10;
+            let mut pts = Vec::with_capacity(steps + 1);
+            let mut dsum = 0.0;
+            for i in 0..=steps {
+                let s = i as f32 / steps as f32;
+                let droop = -sag * 4.0 * s * (1.0 - s);
+                let p = [
+                    pa[0] + (pb[0] - pa[0]) * s,
+                    pa[1] + (pb[1] - pa[1]) * s + droop + oy * 4.0 * s * (1.0 - s),
+                    pa[2] + (pb[2] - pa[2]) * s + oz * 4.0 * s * (1.0 - s),
+                ];
+                let proj = project(camera, p, frame.w, frame.h);
+                pts.push([proj.x, proj.y]);
+                dsum += proj.depth;
+            }
+            (pts, dsum / (steps + 1) as f32)
+        };
+
+        let mut drawings = Vec::new();
+        let (pts, depth) = sample(0.0, 0.0);
+        let centre = pts[pts.len() / 2];
+
+        if b.dead_end {
+            for &(oy, oz) in &[(70.0, 42.0), (0.0, 0.0), (-70.0, -42.0)] {
+                let (fpts, _) = sample(oy, oz);
+                drawings.push(Drawing::Path {
+                    points: fpts,
+                    ink: Ink::Rubric,
+                    alpha: 0.92,
+                    width: 1.5,
+                    dash: None,
+                });
+            }
+        } else {
+            let (gpts, _) = sample(0.0, 0.0);
+            drawings.push(Drawing::Path {
+                points: gpts,
+                ink,
+                alpha: 0.16,
+                width: width + 6.0,
+                dash: None,
+            });
+            drawings.push(Drawing::Path {
+                points: pts,
+                ink,
+                alpha: 0.92,
+                width,
+                dash: None,
+            });
+            let (bpts, _) = sample(16.0, -14.0);
+            drawings.push(Drawing::Path {
+                points: bpts,
+                ink,
+                alpha: 0.35,
+                width: 0.9,
+                dash: Some([2.0, 4.0]),
+            });
+        }
+
+        items.push(SceneItem {
+            target: None,
+            depth,
+            alpha: seg_alpha,
+            centre,
+            hit_radius: 0.0,
+            drawings,
+        });
+    }
+
+    // 3. Side-strand braids (subgoals & dead-end search branches).
+    for node in &visible_nodes {
+        if let Some(pid) = node.side_of {
+            let Some(&pa) = positions.get(&pid) else {
+                continue;
+            };
+            let pb = positions[&node.id];
+            let p_a = project(camera, pa, frame.w, frame.h);
+            let p_b = project(camera, pb, frame.w, frame.h);
+            let mid = [
+                (pa[0] + pb[0]) * 0.5,
+                (pa[1] + pb[1]) * 0.5 + 40.0,
+                (pa[2] + pb[2]) * 0.5,
+            ];
+            let p_m = project(camera, mid, frame.w, frame.h);
+            let mut drawings = Vec::new();
+            if node.dead_end {
+                for &dy in &[-10.0_f32, 0.0, 10.0] {
+                    drawings.push(Drawing::Path {
+                        points: vec![[p_a.x, p_a.y], [p_m.x, p_m.y + dy], [p_b.x, p_b.y + dy * 1.4]],
+                        ink: Ink::Rubric,
+                        alpha: 0.85,
+                        width: 1.3,
+                        dash: Some([4.0, 3.0]),
+                    });
+                }
+            } else {
+                drawings.push(Drawing::Path {
+                    points: vec![[p_a.x, p_a.y], [p_m.x, p_m.y], [p_b.x, p_b.y]],
+                    ink: node_ink(node),
+                    alpha: 0.85,
+                    width: 1.6,
+                    dash: None,
+                });
+            }
+            items.push(SceneItem {
+                target: None,
+                depth: p_m.depth,
+                alpha: scan_alpha(node, 0.5),
+                centre: [p_m.x, p_m.y],
+                hit_radius: 0.0,
+                drawings,
+            });
+        }
+    }
+
+    // 4. Mathlib / Lemma outposts + shore drop-tethers.
+    let mut outpost_pos: HashMap<usize, [f32; 3]> = HashMap::new();
+    for (idx, outpost) in proof.outposts.iter().enumerate() {
+        let Some(anchor_tether) = proof
+            .tethers
+            .iter()
+            .find(|t| t.outpost_id == outpost.id && positions.contains_key(&t.node_id))
+        else {
+            continue;
+        };
+        let anchor = positions[&anchor_tether.node_id];
+        let side = if idx.is_multiple_of(2) { 1.0 } else { -1.0 };
+        outpost_pos.insert(
+            outpost.id,
+            [anchor[0] + 100.0 * side, anchor[1] - 400.0, anchor[2] + 500.0 * side],
+        );
+    }
+
+    for tether in &proof.tethers {
+        let (Some(&pa), Some(&pb)) = (positions.get(&tether.node_id), outpost_pos.get(&tether.outpost_id)) else {
+            continue;
+        };
+        let p_a = project(camera, pa, frame.w, frame.h);
+        let p_b = project(camera, pb, frame.w, frame.h);
+        items.push(SceneItem {
+            target: None,
+            depth: (p_a.depth + p_b.depth) * 0.5,
+            alpha: (if frame.scan.is_some() { 0.65 } else { 0.72 }) * alpha_scale,
+            centre: [(p_a.x + p_b.x) * 0.5, (p_a.y + p_b.y) * 0.5],
+            hit_radius: 0.0,
+            drawings: vec![Drawing::Path {
+                points: vec![[p_a.x, p_a.y], [p_b.x, p_b.y]],
+                ink: if tether.dead_end { Ink::Rubric } else { Ink::Apricot },
+                alpha: 0.8,
+                width: 1.2,
+                dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
+            }],
+        });
+    }
+
+    for outpost in &proof.outposts {
+        let Some(&pos) = outpost_pos.get(&outpost.id) else {
+            continue;
+        };
+        let proj = project(camera, pos, frame.w, frame.h);
+        let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
+        let mut drawings = vec![
+            Drawing::Path {
+                points: vec![[proj.x, proj.y], [floor.x, floor.y]],
+                ink: Ink::Faint,
+                alpha: 0.45,
+                width: 1.0,
+                dash: Some([2.0, 4.0]),
+            },
+            Drawing::Dot {
+                at: [floor.x, floor.y],
+                radius: 2.2,
+                ink: Ink::Faint,
+            },
+            Drawing::Dot {
+                at: [proj.x, proj.y],
+                radius: 10.0,
+                ink: Ink::VioletDeep,
+            },
+            Drawing::Dot {
+                at: [proj.x, proj.y],
+                radius: 4.5,
+                ink: Ink::Apricot,
+            },
+            Drawing::Text {
+                at: [proj.x, proj.y + 20.0],
+                text: format!("[{}] {}", outpost.library, outpost.name),
+                ink: Ink::Ink2,
+                font: Font::Mono,
+                size: 11.0,
+                centered: true,
+            },
+        ];
+        if !outpost.shared_theorems.is_empty() {
+            drawings.push(Drawing::Text {
+                at: [proj.x, proj.y + 33.0],
+                text: format!("+ {} linked theorem(s)", outpost.shared_theorems.len()),
+                ink: Ink::Faint,
+                font: Font::Mono,
+                size: 10.0,
+                centered: true,
+            });
+        }
+        items.push(SceneItem {
+            target: Some(Target::Outpost(outpost.id)),
+            depth: proj.depth,
+            alpha: (if frame.scan.is_some() { 0.7 } else { 0.9 }) * alpha_scale,
+            centre: [proj.x, proj.y],
+            hit_radius: if interactive { 20.0 } else { 0.0 },
+            drawings,
+        });
+    }
+
+    // 5. Render each visible node + active 4D frontier pulse.
+    let frontier_id = visible_nodes.last().map(|n| n.id);
+    for node in &visible_nodes {
+        let pos = positions[&node.id];
+        let proj = project(camera, pos, frame.w, frame.h);
+        let u_pos = node.id as f32 / proof.nodes.len().max(1) as f32;
+        let alpha = scan_alpha(node, u_pos);
+        let ink = node_ink(node);
+        let glyph_size = (22.0 * proj.scale / 0.34).clamp(13.0, 26.0);
+        let mut drawings = Vec::new();
+
+        let is_frontier = frame.time_cursor.is_some() && Some(node.id) == frontier_id;
+        if is_frontier
+            || node.dead_end
+            || node.open_hole
+            || matches!(node.kind, NodeKind::Leap | NodeKind::Root | NodeKind::Qed)
+        {
+            let halo_ink = if is_frontier {
+                Ink::ApricotBright
+            } else if node.dead_end {
+                Ink::Rubric
+            } else if node.open_hole {
+                Ink::Apricot
+            } else {
+                Ink::VioletDeep
+            };
+            let halo_r = if (is_frontier || node.open_hole) && !frame.reduced_motion {
+                13.0 + 3.5 * (frame.t * 2.8).sin().abs()
+            } else {
+                12.0
+            };
+            drawings.push(Drawing::Dot {
+                at: [proj.x, proj.y],
+                radius: halo_r,
+                ink: halo_ink,
+            });
+        }
+
+        drawings.push(Drawing::Text {
+            at: [proj.x, proj.y + glyph_size * 0.35],
+            text: node_glyph(node).into(),
+            ink,
+            font: Font::Mono,
+            size: glyph_size,
+            centered: true,
+        });
+
+        let show_label = if focus_range.is_some() {
+            in_focus(node.id)
+        } else if use_fold {
+            is_frontier
+                || node.dead_end
+                || node.open_hole
+                || matches!(node.kind, NodeKind::Root | NodeKind::Qed | NodeKind::Leap | NodeKind::Hole)
+        } else {
+            true
+        };
+        if show_label {
+            let tag = if let Some(n) = node.bundle_count {
+                format!("{} ×{n}", node.title)
+            } else {
+                node.title.clone()
+            };
+            drawings.push(Drawing::Text {
+                at: [proj.x, proj.y - glyph_size * 0.85],
+                text: tag,
+                ink: if node.dead_end {
+                    Ink::Rubric
+                } else if node.open_hole {
+                    Ink::Apricot
+                } else {
+                    Ink::Ink
+                },
+                font: Font::Mono,
+                size: 11.0,
+                centered: true,
+            });
+        }
+
+        items.push(SceneItem {
+            target: Some(Target::Node(node.id)),
+            depth: proj.depth,
+            alpha,
+            centre: [proj.x, proj.y],
+            hit_radius: if interactive { 22.0 } else { 0.0 },
+            drawings,
+        });
+    }
+
+    items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    Scene { items }
+}
+
+pub fn hit_scene(scene: &Scene, x: f32, y: f32) -> Option<Target> {
+    scene
+        .items
+        .iter()
+        .rev()
+        .filter_map(|item| {
+            let target = item.target?;
+            if item.hit_radius <= 0.0 {
+                return None;
+            }
+            let dist = (item.centre[0] - x).hypot(item.centre[1] - y);
+            (dist <= item.hit_radius).then_some(target)
+        })
+        .next()
+}

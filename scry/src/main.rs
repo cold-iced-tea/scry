@@ -1,0 +1,1040 @@
+mod paint;
+
+use gpui::{prelude::*, *};
+use paint::{render_scene, Fonts};
+use scry_core::{
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, layout_proof,
+    layout_proof_compare, parse_lean_search_json, parse_lean_source, Camera, FoldMode, Frame, Ink,
+    NodeKind, ProofDiff, ProofStrand, Scene, Target,
+};
+use std::borrow::Cow;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Regular.ttf");
+const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
+const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
+
+const USAGE: &str = "usage: scry lean [--demo | FILE.lean | TRACE.json]";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliMode {
+    LeanDemo,
+    LeanFile(String),
+}
+
+fn parse_cli(args: &[String]) -> Result<CliMode, String> {
+    match args {
+        [cmd, flag] if cmd == "lean" && flag == "--demo" => Ok(CliMode::LeanDemo),
+        [cmd] if cmd == "lean" => Ok(CliMode::LeanDemo),
+        [cmd, file] if cmd == "lean" && !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+fn display_available() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+fn reduced_motion_enabled() -> bool {
+    std::env::var("SCRY_REDUCED_MOTION")
+        .or_else(|_| std::env::var("SUMMONR_REDUCED_MOTION"))
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
+}
+
+fn register_fonts(cx: &App) -> Fonts {
+    let _ = cx.text_system().add_fonts(vec![
+        Cow::Borrowed(FONT_IM_FELL),
+        Cow::Borrowed(FONT_IM_FELL_SC),
+        Cow::Borrowed(FONT_JETBRAINS_MONO),
+    ]);
+    let installed = cx.text_system().all_font_names();
+    let pick = |candidates: &[&str], fallback: &str| -> SharedString {
+        candidates
+            .iter()
+            .find(|name| installed.iter().any(|f| f == *name))
+            .copied()
+            .unwrap_or(fallback)
+            .into()
+    };
+    Fonts {
+        display: pick(&["IM FELL English", "IM Fell English"], "serif"),
+        small_caps: pick(
+            &[
+                "IM FELL English SC",
+                "IM Fell English SC",
+                "IM FELL English",
+            ],
+            "serif",
+        ),
+        mono: pick(
+            &[
+                "JetBrains Mono",
+                "JetBrainsMono Nerd Font",
+                "DejaVu Sans Mono",
+            ],
+            "monospace",
+        ),
+    }
+}
+
+fn ink_rgba(ink: Ink, alpha: f32) -> Rgba {
+    Rgba {
+        a: alpha,
+        ..rgb(ink.hex())
+    }
+}
+
+struct Drag {
+    last: Point<Pixels>,
+    distance: f32,
+}
+
+struct ScryView {
+    proof: ProofStrand,
+    compare: Option<(ProofStrand, ProofDiff)>,
+    fold: FoldMode,
+    focus_domain: Option<usize>,
+    flat_table: bool,
+    selected: Option<Target>,
+    /// 4D playback cursor (`None` = show all steps; `Some(k)` = steps `0..=k`).
+    time_cursor: Option<usize>,
+    playing_4d: bool,
+    last_step_at: Instant,
+    reduced_motion: bool,
+    camera: Camera,
+    scene: Rc<Scene>,
+    drag: Option<Drag>,
+    started_at: Instant,
+    scan_started_at: Option<Instant>,
+    focus: FocusHandle,
+}
+
+impl ScryView {
+    fn new(
+        proof: ProofStrand,
+        reduced_motion: bool,
+        start_animator: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let selected = proof.nodes.first().map(|n| Target::Node(n.id));
+        let view = Self {
+            proof,
+            compare: None,
+            fold: FoldMode::Auto,
+            focus_domain: None,
+            flat_table: false,
+            selected,
+            time_cursor: None,
+            playing_4d: false,
+            last_step_at: Instant::now(),
+            reduced_motion,
+            camera: Camera::default(),
+            scene: Rc::new(Scene::default()),
+            drag: None,
+            started_at: Instant::now(),
+            scan_started_at: None,
+            focus,
+        };
+        if start_animator && !reduced_motion {
+            view.start_animator(cx);
+        }
+        view
+    }
+
+    fn start_animator(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(33))
+                .await;
+            let ok = this.update(cx, |v, cx| {
+                let mut changed = v.scan_progress().is_some();
+                if v.playing_4d && v.last_step_at.elapsed() >= Duration::from_millis(650) {
+                    v.last_step_at = Instant::now();
+                    let max_idx = v.proof.nodes.len().saturating_sub(1);
+                    let cur = v.time_cursor.unwrap_or(0);
+                    if cur >= max_idx {
+                        v.playing_4d = false;
+                        v.time_cursor = None;
+                    } else {
+                        let next = cur + 1;
+                        v.time_cursor = Some(next);
+                        v.selected = Some(Target::Node(next));
+                    }
+                    changed = true;
+                }
+                if changed || !v.reduced_motion {
+                    cx.notify();
+                }
+            });
+            if ok.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn scan_progress(&self) -> Option<f32> {
+        let start = self.scan_started_at?;
+        if self.reduced_motion {
+            return Some(1.0);
+        }
+        let elapsed = start.elapsed().as_secs_f32();
+        if elapsed > 4.2 {
+            None
+        } else {
+            Some((elapsed / 1.4).min(1.0))
+        }
+    }
+
+    fn toggle_play_4d(&mut self) {
+        if self.playing_4d {
+            self.playing_4d = false;
+        } else {
+            let max_idx = self.proof.nodes.len().saturating_sub(1);
+            if self.time_cursor.is_none() || self.time_cursor == Some(max_idx) {
+                self.time_cursor = Some(0);
+                self.selected = Some(Target::Node(0));
+            }
+            self.playing_4d = true;
+            self.last_step_at = Instant::now();
+        }
+    }
+
+    fn scrub_4d(&mut self, delta: isize) {
+        self.playing_4d = false;
+        let max_idx = self.proof.nodes.len().saturating_sub(1);
+        let cur = self.time_cursor.unwrap_or(max_idx) as isize;
+        let next = (cur + delta).clamp(0, max_idx as isize) as usize;
+        self.time_cursor = if next == max_idx { None } else { Some(next) };
+        self.selected = Some(Target::Node(next));
+    }
+
+    fn toggle_compare(&mut self) {
+        if self.compare.is_some() {
+            self.compare = None;
+        } else {
+            let human = demo_euclid_human_proof();
+            let diff = diff_proofs(&self.proof, &human);
+            self.compare = Some((human, diff));
+        }
+    }
+
+    fn toggle_fold(&mut self) {
+        let folded = match self.fold {
+            FoldMode::Auto => self.proof.nodes.len() > 13,
+            FoldMode::Folded => true,
+            FoldMode::Extended => false,
+        };
+        self.fold = if folded {
+            FoldMode::Extended
+        } else {
+            FoldMode::Folded
+        };
+    }
+
+    fn toggle_focus_domain(&mut self) {
+        let Some(Target::Node(id)) = self.selected else {
+            self.focus_domain = None;
+            return;
+        };
+        if self.focus_domain == Some(id) {
+            self.focus_domain = None;
+        } else {
+            self.focus_domain = Some(id);
+        }
+    }
+
+    fn step_selection(&mut self, delta: isize) {
+        let max_idx = self
+            .time_cursor
+            .unwrap_or_else(|| self.proof.nodes.len().saturating_sub(1));
+        let cur = match self.selected {
+            Some(Target::Node(id)) => id as isize,
+            _ => 0,
+        };
+        let next = (cur + delta).clamp(0, max_idx as isize) as usize;
+        self.selected = Some(Target::Node(next));
+    }
+
+    fn begin_drag(&mut self, pos: Point<Pixels>) {
+        self.drag = Some(Drag {
+            last: pos,
+            distance: 0.0,
+        });
+    }
+
+    fn drag_to(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(ref mut drag) = self.drag else {
+            return;
+        };
+        let dx: f32 = (ev.position.x - drag.last.x).into();
+        let dy: f32 = (ev.position.y - drag.last.y).into();
+        drag.last = ev.position;
+        drag.distance += dx.hypot(dy);
+        if ev.modifiers.shift {
+            self.camera.turn(0.0, dy * 0.008);
+        } else {
+            self.camera.turn(dx * 0.008, dy * 0.005);
+        }
+        cx.notify();
+    }
+
+    fn finish_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.distance < 6.0 {
+            let x: f32 = pos.x.into();
+            let y: f32 = pos.y.into();
+            if let Some(hit) = hit_scene(&self.scene, x, y - 52.0) {
+                self.selected = Some(hit);
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_header(&self, fonts: &Fonts) -> impl IntoElement {
+        let mode = if self.flat_table {
+            "TABLE"
+        } else if self.compare.is_some() {
+            "HUMAN vs AI"
+        } else if self.focus_domain.is_some() {
+            "DOMAIN UNFOLD"
+        } else if self.playing_4d || self.time_cursor.is_some() {
+            "4D PLAYBACK"
+        } else {
+            "3D PROOF"
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(22.0))
+                            .text_color(rgb(Ink::Ink.hex()))
+                            .child(format!("Scry · {}", self.proof.theorem)),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(ink_rgba(Ink::Violet, 0.14))
+                            .border_1()
+                            .border_color(rgb(Ink::Violet.hex()))
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::Violet.hex()))
+                            .child(mode),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(rgb(Ink::Dim.hex()))
+                            .child(self.proof.source_label.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(rgb(Ink::Faint.hex()))
+                    .child("p play 4D · [/] scrub · C compare · Space scan · Enter unfold · V fold · L table · q quit"),
+            )
+    }
+
+    fn render_timebar(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
+        let total = self.proof.nodes.len().max(1);
+        let cur = self
+            .time_cursor
+            .map(|c| c + 1)
+            .unwrap_or(total);
+        let frac = cur as f32 / total as f32;
+        let play_label = if self.playing_4d { "Pause (p)" } else { "Play 4D (p)" };
+
+        div()
+            .h(px(44.0))
+            .px_5()
+            .border_t_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .bg(rgb(Ink::Panel.hex()))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .id("btn-play-4d")
+                    .cursor_pointer()
+                    .px_3()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(Ink::Apricot.hex()))
+                    .bg(ink_rgba(Ink::Apricot, 0.12))
+                    .font_family(fonts.small_caps.clone())
+                    .text_size(px(12.0))
+                    .text_color(rgb(Ink::Apricot.hex()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_play_4d();
+                        cx.notify();
+                    }))
+                    .child(play_label),
+            )
+            .child(
+                div()
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(rgb(Ink::Ink2.hex()))
+                    .child(format!("4D step {cur}/{total}")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(6.0))
+                    .rounded_sm()
+                    .bg(rgb(Ink::Paper.hex()))
+                    .border_1()
+                    .border_color(rgb(Ink::Rule.hex()))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(frac))
+                            .bg(rgb(Ink::Violet.hex())),
+                    ),
+            )
+            .child(
+                div()
+                    .id("btn-compare")
+                    .cursor_pointer()
+                    .px_3()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if self.compare.is_some() {
+                        rgb(Ink::ApricotBright.hex())
+                    } else {
+                        rgb(Ink::Rule.hex())
+                    })
+                    .font_family(fonts.small_caps.clone())
+                    .text_size(px(12.0))
+                    .text_color(if self.compare.is_some() {
+                        rgb(Ink::ApricotBright.hex())
+                    } else {
+                        rgb(Ink::Dim.hex())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_compare();
+                        cx.notify();
+                    }))
+                    .child("Compare Human vs AI (C)"),
+            )
+    }
+
+    fn render_right_rail(&self, fonts: &Fonts) -> impl IntoElement {
+        let dead_ends = self.proof.nodes.iter().filter(|n| n.dead_end).count();
+        let leaps = self
+            .proof
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Leap)
+            .count();
+
+        let mut col = div()
+            .id("scry-rail")
+            .w(px(400.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .bg(rgb(Ink::Panel.hex()))
+            .px_5()
+            .py_5()
+            .gap_5();
+
+        // Selected tactic & Lean goal state
+        let mut sel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_4()
+            .border_b_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .child(
+                div()
+                    .font_family(fonts.small_caps.clone())
+                    .text_size(px(12.0))
+                    .text_color(rgb(Ink::Violet.hex()))
+                    .child("SELECTED STEP"),
+            );
+
+        match self.selected {
+            Some(Target::Node(id)) => {
+                if let Some(n) = self.proof.nodes.get(id) {
+                    sel = sel
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(18.0))
+                                .text_color(if n.dead_end {
+                                    rgb(Ink::Rubric.hex())
+                                } else {
+                                    rgb(Ink::Ink.hex())
+                                })
+                                .child(n.title.clone()),
+                        )
+                        .when(!n.goal_state.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .p_3()
+                                    .bg(rgb(Ink::Paper.hex()))
+                                    .border_l_2()
+                                    .border_color(rgb(Ink::Apricot.hex()))
+                                    .font_family(fonts.mono.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(Ink::ApricotBright.hex()))
+                                    .child(n.goal_state.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .p_3()
+                                .bg(rgb(Ink::Paper.hex()))
+                                .border_l_2()
+                                .border_color(rgb(Ink::Violet.hex()))
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(11.0))
+                                .line_height(px(17.0))
+                                .text_color(rgb(Ink::Ink2.hex()))
+                                .child(n.detail.clone()),
+                        );
+                }
+            }
+            Some(Target::Outpost(id)) => {
+                if let Some(o) = self.proof.outposts.get(id) {
+                    sel = sel
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(18.0))
+                                .text_color(rgb(Ink::Apricot.hex()))
+                                .child(o.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(11.0))
+                                .text_color(rgb(Ink::Dim.hex()))
+                                .child(format!("library: {}", o.library)),
+                        )
+                        .when(!o.shared_theorems.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .font_family(fonts.mono.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(Ink::Ink2.hex()))
+                                    .child(format!(
+                                        "shared with: {}",
+                                        o.shared_theorems.join(", ")
+                                    )),
+                            )
+                        });
+                }
+            }
+            None => {
+                sel = sel.child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(14.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child("Click a bead or press ←/→ to inspect Lean tactics and goal states."),
+                );
+            }
+        }
+        col = col.child(sel);
+
+        // Theorem summary
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pb_4()
+                .border_b_1()
+                .border_color(rgb(Ink::Rule.hex()))
+                .child(
+                    div()
+                        .font_family(fonts.small_caps.clone())
+                        .text_size(px(12.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child("THEOREM"),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::Ink.hex()))
+                        .child(self.proof.statement.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child(format!(
+                            "status: {} · leaps: {} · dead ends: {} · outposts: {}",
+                            self.proof.status,
+                            leaps,
+                            dead_ends,
+                            self.proof.outposts.len()
+                        )),
+                ),
+        );
+
+        // Compare panel
+        if let Some((_, ref diff)) = self.compare {
+            let mut cmp = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .font_family(fonts.small_caps.clone())
+                        .text_size(px(12.0))
+                        .text_color(rgb(Ink::ApricotBright.hex()))
+                        .child("COMPARE · HUMAN vs AI"),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::Ink.hex()))
+                        .child(format!("baseline: {}", diff.baseline_label)),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child(format!(
+                            "delta: {:+} steps · {:+} dead ends",
+                            diff.node_delta, diff.dead_end_delta
+                        )),
+                );
+            if let Some((_, _, ref reason)) = diff.first_divergence {
+                cmp = cmp.child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::ApricotBright.hex()))
+                        .child(format!("⚡ diverges: {reason}")),
+                );
+            }
+            col = col.child(cmp);
+        }
+
+        col
+    }
+
+    fn render_table(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = div()
+            .id("scry-table")
+            .flex_1()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_1();
+
+        for n in &self.proof.nodes {
+            let is_sel = self.selected == Some(Target::Node(n.id));
+            let id = n.id;
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("trow-{id}")))
+                    .cursor_pointer()
+                    .px_3()
+                    .py_2()
+                    .bg(if is_sel {
+                        ink_rgba(Ink::Violet, 0.14)
+                    } else {
+                        ink_rgba(Ink::Panel, 1.0)
+                    })
+                    .border_l_2()
+                    .border_color(if n.dead_end {
+                        rgb(Ink::Rubric.hex())
+                    } else if n.kind == NodeKind::Leap {
+                        rgb(Ink::Violet.hex())
+                    } else {
+                        rgb(Ink::Rule.hex())
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(Target::Node(id));
+                        cx.notify();
+                    }))
+                    .flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(12.0))
+                            .text_color(rgb(Ink::Ink.hex()))
+                            .child(format!("#{:>2}  {}", n.step_num, n.title)),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(if n.dead_end {
+                                rgb(Ink::Rubric.hex())
+                            } else {
+                                rgb(Ink::Dim.hex())
+                            })
+                            .child(if n.dead_end { "DEAD END" } else { "ok" }),
+                    ),
+            );
+        }
+        rows
+    }
+}
+
+impl Render for ScryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fonts = cx.global::<Fonts>().clone();
+        let vp = window.viewport_size();
+        let canvas_w = (f32::from(vp.width) - 400.0).max(320.0);
+        let canvas_h = (f32::from(vp.height) - 96.0).max(240.0);
+
+        let frame = Frame {
+            w: canvas_w,
+            h: canvas_h,
+            t: self.started_at.elapsed().as_secs_f32(),
+            reduced_motion: self.reduced_motion,
+            fold: self.fold,
+            time_cursor: self.time_cursor,
+            focus_domain: self.focus_domain,
+            scan: self.scan_progress(),
+        };
+        self.scene = Rc::new(if let Some((ref base, ref diff)) = self.compare {
+            layout_proof_compare(&self.proof, base, diff, &self.camera, &frame)
+        } else {
+            layout_proof(&self.proof, &self.camera, &frame)
+        });
+        let scene = self.scene.clone();
+        let selected = self.selected;
+
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(Ink::Paper.hex()))
+            .text_color(rgb(Ink::Ink.hex()))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "q" => {
+                        if ev.keystroke.modifiers.shift {
+                            this.scan_started_at = Some(Instant::now());
+                            cx.notify();
+                        } else {
+                            window.remove_window();
+                        }
+                    }
+                    "escape" => {
+                        if this.focus_domain.is_some() {
+                            this.focus_domain = None;
+                        } else if this.compare.is_some() {
+                            this.compare = None;
+                        } else {
+                            this.selected = None;
+                        }
+                        cx.notify();
+                    }
+                    "space" => {
+                        this.scan_started_at = Some(Instant::now());
+                        cx.notify();
+                    }
+                    "p" => {
+                        this.toggle_play_4d();
+                        cx.notify();
+                    }
+                    "[" => {
+                        this.scrub_4d(-1);
+                        cx.notify();
+                    }
+                    "]" => {
+                        this.scrub_4d(1);
+                        cx.notify();
+                    }
+                    "c" => {
+                        this.toggle_compare();
+                        cx.notify();
+                    }
+                    "v" => {
+                        this.toggle_fold();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        this.toggle_focus_domain();
+                        cx.notify();
+                    }
+                    "l" => {
+                        this.flat_table = !this.flat_table;
+                        cx.notify();
+                    }
+                    "f" => {
+                        let cur = match this.selected {
+                            Some(Target::Node(id)) => Some(id),
+                            _ => None,
+                        };
+                        if let Some(id) = this.proof.next_dead_end_or_tip(cur) {
+                            this.selected = Some(Target::Node(id));
+                            cx.notify();
+                        }
+                    }
+                    "k" => {
+                        let cur = match this.selected {
+                            Some(Target::Node(id)) => Some(id),
+                            _ => None,
+                        };
+                        if let Some(id) = this.proof.next_hole(cur) {
+                            this.selected = Some(Target::Node(id));
+                            cx.notify();
+                        }
+                    }
+                    "e" => {
+                        let cur = match this.selected {
+                            Some(Target::Node(id)) => Some(id),
+                            _ => None,
+                        };
+                        if let Some(id) = this.proof.next_leap(cur) {
+                            this.selected = Some(Target::Node(id));
+                            cx.notify();
+                        }
+                    }
+                    "left" => {
+                        this.step_selection(-1);
+                        cx.notify();
+                    }
+                    "right" => {
+                        this.step_selection(1);
+                        cx.notify();
+                    }
+                    "up" => {
+                        this.camera.turn(0.0, 0.08);
+                        cx.notify();
+                    }
+                    "down" => {
+                        this.camera.turn(0.0, -0.08);
+                        cx.notify();
+                    }
+                    "r" => {
+                        this.camera.reset();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
+            .child(self.render_header(&fonts))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_h(px(0.0))
+                    .child(if self.flat_table {
+                        self.render_table(&fonts, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .relative()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                                            this.begin_drag(ev.position);
+                                        }),
+                                    )
+                                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                        this.drag_to(ev, cx);
+                                    }))
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                                            this.finish_drag(ev.position, cx);
+                                        }),
+                                    )
+                                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                        let dy = match ev.delta {
+                                            ScrollDelta::Lines(p) => p.y * 120.0,
+                                            ScrollDelta::Pixels(p) => f32::from(p.y) * 2.0,
+                                        };
+                                        this.camera.zoom(-dy);
+                                        cx.notify();
+                                    }))
+                                    .child(render_scene(scene, selected, fonts.clone())),
+                            )
+                            .child(self.render_timebar(&fonts, cx))
+                            .into_any_element()
+                    })
+                    .child(self.render_right_rail(&fonts)),
+            )
+    }
+}
+
+fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
+    match mode {
+        CliMode::LeanDemo => Ok(demo_euclid_ai_search()),
+        CliMode::LeanFile(path) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+            let label = Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(path);
+            if path.ends_with(".json") {
+                parse_lean_search_json(label, &text)
+            } else {
+                Ok(parse_lean_source(label, &text))
+            }
+        }
+    }
+}
+
+fn window_options(title: &str, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1440.0), px(900.0)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::from(title.to_string())),
+            ..Default::default()
+        }),
+        app_id: Some("scry.lean".into()),
+        ..Default::default()
+    }
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = match parse_cli(&raw_args) {
+        Ok(m) => m,
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::exit(2);
+        }
+    };
+    if !display_available() {
+        eprintln!("scry: no graphical display found (neither WAYLAND_DISPLAY nor DISPLAY is set)");
+        std::process::exit(1);
+    }
+    let proof = match load_proof(&mode) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("scry: {e}");
+            std::process::exit(1);
+        }
+    };
+    let reduced_motion = reduced_motion_enabled();
+    let title = format!("Scry · {}", proof.theorem);
+
+    gpui_platform::application().run(move |cx| {
+        let fonts = register_fonts(cx);
+        cx.set_global(fonts);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        if let Err(err) = cx.open_window(window_options(&title, cx), |w, cx| {
+            cx.new(|cx| ScryView::new(proof, reduced_motion, true, w, cx))
+        }) {
+            eprintln!("scry: failed to open window: {err}");
+            cx.quit();
+            return;
+        }
+        cx.activate(true);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn cli_parses_lean_demo_and_files() {
+        assert_eq!(parse_cli(&["lean".into()]), Ok(CliMode::LeanDemo));
+        assert_eq!(
+            parse_cli(&["lean".into(), "--demo".into()]),
+            Ok(CliMode::LeanDemo)
+        );
+        assert_eq!(
+            parse_cli(&["lean".into(), "proof.lean".into()]),
+            Ok(CliMode::LeanFile("proof.lean".into()))
+        );
+        assert!(parse_cli(&[]).is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn headless_scry_window_plays_4d_and_compares() {
+        gpui_platform::headless().run(|cx| {
+            let fonts = register_fonts(cx);
+            cx.set_global(fonts);
+            let proof = demo_euclid_ai_search();
+            let win = cx
+                .open_window(window_options("Scry", cx), |w, cx| {
+                    cx.new(|cx| ScryView::new(proof, true, false, w, cx))
+                })
+                .expect("open headless scry window");
+
+            win.update(cx, |v, _, _| {
+                assert!(v.compare.is_none());
+                v.toggle_compare();
+                assert!(v.compare.is_some());
+                v.toggle_play_4d();
+                assert!(v.playing_4d);
+                assert_eq!(v.time_cursor, Some(0));
+                v.scrub_4d(2);
+                assert_eq!(v.time_cursor, Some(2));
+            })
+            .unwrap();
+
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| cx.quit())
+            })
+            .detach();
+        });
+    }
+}
