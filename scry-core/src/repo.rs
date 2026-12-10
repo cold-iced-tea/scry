@@ -364,65 +364,41 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
         drawings: shore,
     });
 
-    // 0b. Central spinning character-cell astrolabe heart (3 orthogonal meridian rings).
-    let heart_y = LOOK_Y + 40.0;
-    let heart_r = 175.0_f32;
-    let ring_glyphs = ["·", ":", "∘", "◇", "·", ":"];
-    for ring_idx in 0..3 {
-        let tilt = (ring_idx as f32) * (std::f32::consts::PI / 3.0) + spin * 1.4;
-        let segs = 36;
-        let mut pts = Vec::with_capacity(segs + 1);
-        let mut dsum = 0.0;
-        let mut ring_drawings = Vec::new();
-        for i in 0..=segs {
-            let a = (i as f32 / segs as f32) * std::f32::consts::TAU + spin * (if ring_idx == 1 { -1.2 } else { 0.9 });
-            let rx = heart_r * a.cos();
-            let ry = heart_r * a.sin() * tilt.cos();
-            let rz = heart_r * a.sin() * tilt.sin();
-            let p = project(camera, [rx, heart_y + ry, rz], frame.w, frame.h);
-            pts.push([p.x, p.y]);
-            dsum += p.depth;
-            if i < segs && i % 6 == 0 {
-                ring_drawings.push(Drawing::Text {
-                    at: [p.x, p.y + 4.0],
-                    text: ring_glyphs[(i / 6) % ring_glyphs.len()].into(),
-                    ink: if ring_idx == 0 { Ink::Violet } else { Ink::Dim },
-                    font: Font::Mono,
-                    size: 11.0,
-                    centered: true,
-                });
-            }
-        }
-        ring_drawings.insert(
-            0,
-            Drawing::Path {
-                points: pts,
-                ink: if ring_idx == 0 { Ink::Violet } else { Ink::Rule },
-                alpha: 0.55,
-                width: 1.0,
-                dash: if ring_idx == 2 { Some([3.0, 4.0]) } else { None },
-            },
-        );
-        items.push(SceneItem {
-            target: None,
-            depth: dsum / (segs + 1) as f32,
-            alpha: if frame.scan.is_some() { 0.22 } else { 0.78 },
-            centre: [frame.w * 0.5, frame.h * 0.5],
-            hit_radius: 0.0,
-            drawings: ring_drawings,
-        });
-    }
+    // 0b. Identify the real gravitational center of the repository: the active module with
+    //     the highest LOC (e.g., `crates/summonr-core`). Zero decorative geometry — every
+    //     structure in the sculpture is real code.
+    let center_id = commit
+        .modules
+        .iter()
+        .filter(|m| m.loc > 0)
+        .max_by_key(|m| (m.kind == ModuleKind::Core, m.loc))
+        .map(|m| m.id);
 
     let max_churn = commit.modules.iter().map(|m| m.churn).max().unwrap_or(1).max(1);
-    let n_mods = commit.modules.len().max(1);
+    let outer_mods: Vec<usize> = commit
+        .modules
+        .iter()
+        .filter(|m| Some(m.id) != center_id)
+        .map(|m| m.id)
+        .collect();
+    let n_outer = outer_mods.len().max(1);
 
-    // 1. Place each module anchor on a sculpted 3D crown (golden-angle elevation + orbital tier).
+    // 1. Place the core module at the origin and fold peripheral domains organically around it.
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
-    for (idx, m) in commit.modules.iter().enumerate() {
-        let ang = (idx as f32 / n_mods as f32) * std::f32::consts::TAU + spin * 0.35;
+    for m in &commit.modules {
+        if Some(m.id) == center_id {
+            let churn_lift = (m.churn as f32 / max_churn as f32) * 140.0;
+            positions.insert(m.id, [0.0, LOOK_Y + 40.0 + churn_lift, 0.0]);
+            continue;
+        }
+        let idx = outer_mods
+            .iter()
+            .position(|&id| id == m.id)
+            .unwrap_or(0);
+        let ang = (idx as f32 / n_outer as f32) * std::f32::consts::TAU + spin * 0.25;
         let orbit_r = match m.kind {
-            ModuleKind::Core => 460.0,
-            ModuleKind::Authority => 650.0,
+            ModuleKind::Core => 520.0,
+            ModuleKind::Authority => 660.0,
             ModuleKind::Ui => 820.0,
             ModuleKind::Tests => 960.0,
             ModuleKind::Docs | ModuleKind::Other => 1100.0,
@@ -433,11 +409,14 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             PLAIN_Y + 18.0
         } else {
             let churn_lift = (m.churn as f32 / max_churn as f32) * 320.0;
-            let wave = 55.0 * (ang * 2.0).sin();
+            let wave = 60.0 * (ang * 2.0).sin();
             LOOK_Y - 70.0 + churn_lift + wave
         };
         positions.insert(m.id, [x, y, z]);
     }
+    let heart_pos = center_id
+        .and_then(|id| positions.get(&id).copied())
+        .unwrap_or([0.0, LOOK_Y + 40.0, 0.0]);
 
     // 2. Vaulted 3D Hierarchical Coupling Arches (curved glowing cathedral ribs through the crown).
     for c in &commit.couplings {
@@ -533,11 +512,14 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             module_ink(m.kind)
         };
 
-        // 3a. Graceful curved tether from central astrolabe heart out to active module anchor.
-        if m.loc > 0 {
-            let heart_p = [0.0, heart_y, 0.0];
-            let mid = [pos[0] * 0.5, (heart_y + pos[1]) * 0.5 - 90.0, pos[2] * 0.5];
-            let p0 = project(camera, heart_p, frame.w, frame.h);
+        // 3a. Graceful curved tether from the real core crate out to each peripheral domain.
+        if m.loc > 0 && Some(m.id) != center_id {
+            let mid = [
+                (heart_pos[0] + pos[0]) * 0.5,
+                (heart_pos[1] + pos[1]) * 0.5 - 90.0,
+                (heart_pos[2] + pos[2]) * 0.5,
+            ];
+            let p0 = project(camera, heart_pos, frame.w, frame.h);
             let pm = project(camera, mid, frame.w, frame.h);
             items.push(SceneItem {
                 target: None,
