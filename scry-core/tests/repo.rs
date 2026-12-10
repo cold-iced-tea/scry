@@ -130,3 +130,93 @@ fn oklch_palette_and_graph_math_match_research_spec() {
     let len = (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
     assert!((len - 14.0).abs() < 2.0, "len={len}");
 }
+
+#[test]
+fn voronoi_power_diagram_converges_on_skewed_codebase() {
+    use scry_core::{polygon_area_centroid, seed_sites_hilbert, solve_voronoi_level};
+    let names: Vec<String> = vec![
+        "crates/core",
+        "crates/authority",
+        "crates/proto",
+        "crates/ritual",
+        "crates/reagents",
+        "crates/backend",
+        "panels/model",
+        "panels/app",
+        "src",
+        "tests",
+        "book",
+        "mod_tiny",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let weights = vec![
+        15_000.0, 4_200.0, 2_100.0, 1_400.0, 320.0, 500.0, 3_600.0, 3_900.0, 6_600.0, 2_000.0,
+        650.0, 80.0,
+    ];
+    let rect = [[-1000.0, -700.0], [1000.0, -700.0], [1000.0, 700.0], [-1000.0, 700.0]];
+    let (parent_area, _) = polygon_area_centroid(&rect);
+    let mut sites = seed_sites_hilbert(&names, &weights, &rect);
+    let cells = solve_voronoi_level(&rect, &mut sites);
+    assert_eq!(cells.len(), names.len());
+
+    let mut l1_err = 0.0;
+    for (c, s) in cells.iter().zip(sites.iter()) {
+        assert!(c.polygon.len() >= 3, "no empty Voronoi cells");
+        assert!(c.area > 0.0);
+        l1_err += (c.area - s.target_area).abs();
+    }
+    let norm_l1 = 0.5 * l1_err / parent_area;
+    assert!(norm_l1 < 0.03, "expected tight convergence, got L1={norm_l1}");
+}
+
+#[test]
+fn boundary_labeling_rail_has_zero_leader_crossings() {
+    use scry_core::{layout_rail_temporally_stable, segments_intersect, RailLabel};
+    let anchors = [
+        [320.0, 520.0],
+        [450.0, 120.0],
+        [290.0, 310.0],
+        [510.0, 480.0],
+        [360.0, 190.0],
+        [410.0, 305.0],
+        [280.0, 600.0],
+        [490.0, 220.0],
+    ];
+    let mut labels: Vec<RailLabel> = anchors
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| RailLabel {
+            id: i as u64,
+            text: format!("mod-{i}"),
+            accent_hex: 0xffffff,
+            fg_hex: 0xffffff,
+            plate_hex: 0x111111,
+            anchor_px: a,
+            y_center: a[1],
+            prev_y: a[1],
+            prev_rank: i,
+            worth: 100.0,
+        })
+        .collect();
+
+    let x_rail = 180.0;
+    layout_rail_temporally_stable(&mut labels, x_rail, 40.0, 760.0, 26.0);
+
+    for i in 0..labels.len() {
+        for j in (i + 1)..labels.len() {
+            assert!(
+                !segments_intersect(
+                    labels[i].anchor_px,
+                    [x_rail, labels[i].y_center],
+                    labels[j].anchor_px,
+                    [x_rail, labels[j].y_center],
+                ),
+                "leader crossing between {} and {}",
+                labels[i].id,
+                labels[j].id
+            );
+        }
+    }
+}

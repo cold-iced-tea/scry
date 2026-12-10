@@ -63,6 +63,15 @@ pub enum Drawing {
         width: f32,
         dash: Option<[f32; 2]>,
     },
+    /// Filled 2D polygon with optional crisp border stroke (used for 2.5D Voronoi basalt prisms).
+    Poly {
+        points: Vec<[f32; 2]>,
+        fill_hex: u32,
+        fill_alpha: f32,
+        stroke_hex: Option<u32>,
+        stroke_alpha: f32,
+        stroke_width: f32,
+    },
     Dot {
         at: [f32; 2],
         radius: f32,

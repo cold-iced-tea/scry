@@ -1,7 +1,8 @@
 use crate::paint::{render_scene, Fonts};
 use gpui::{prelude::*, *};
 use scry_core::{
-    hit_scene, layout_repo_fly, Ink, OrbitCamera, RepoAtlas, RepoFlyFrame, Scene, Target,
+    hit_scene, layout_repo_fly, layout_repo_vitrification, BoundaryState, Ink, OrbitCamera,
+    RepoAtlas, RepoFlyFrame, Scene, Target,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,8 +38,10 @@ pub struct RepoView {
     pub selected: Option<usize>,
     pub focused: Option<usize>,
     pub reduced_motion: bool,
+    pub terrain_mode: bool,
     pub camera: OrbitCamera,
     pub scene: Rc<Scene>,
+    boundary: BoundaryState,
     module_positions: HashMap<usize, [f32; 3]>,
     focus_fly: Option<FocusFly>,
     held_keys: HashSet<String>,
@@ -66,6 +69,11 @@ impl RepoView {
             .get(commit_idx)
             .and_then(|f| f.modules.iter().max_by_key(|m| m.loc))
             .map(|m| m.id);
+        let camera = OrbitCamera {
+            pitch: 0.62,
+            dist: 2450.0,
+            ..OrbitCamera::default()
+        };
         let view = Self {
             atlas,
             commit_idx,
@@ -74,8 +82,10 @@ impl RepoView {
             selected,
             focused: None,
             reduced_motion,
-            camera: OrbitCamera::default(),
+            terrain_mode: true,
+            camera,
             scene: Rc::new(Scene::default()),
+            boundary: BoundaryState::default(),
             module_positions: HashMap::new(),
             focus_fly: None,
             held_keys: HashSet::new(),
@@ -296,7 +306,7 @@ impl RepoView {
                             .font_family(fonts.display.clone())
                             .text_size(px(22.0))
                             .text_color(rgb(Ink::Ink.hex()))
-                            .child(format!("Scry v2 · {}", self.atlas.name)),
+                            .child(format!("Scry v3 · {}", self.atlas.name)),
                     )
                     .child(
                         div()
@@ -310,7 +320,8 @@ impl RepoView {
                             .text_size(px(10.0))
                             .text_color(rgb(Ink::Violet.hex()))
                             .child(format!(
-                                "MAPPER · {:.1}k LOC",
+                                "{} · {:.1}k LOC",
+                                if self.terrain_mode { "VITRIFICATION TERRAIN" } else { "MAPPER CLOUD" },
                                 commit.total_loc as f32 / 1000.0
                             )),
                     ),
@@ -320,8 +331,152 @@ impl RepoView {
                     .font_family(fonts.mono.clone())
                     .text_size(px(11.0))
                     .text_color(rgb(Ink::Faint.hex()))
-                    .child("Click Focus-Fly · Drag orbit · Wheel log-zoom · WASD/QE pan · Space scan · p 4D · H hud · R reset"),
+                    .child("Click Focus-Fly · Drag orbit · Wheel zoom · M mode · Space scan · p 4D · H hud · R reset"),
             )
+    }
+
+    /// 8 px 2-Band Mirrored Horizon Rail (Heer, Kong, & Agrawala, CHI 2009):
+    /// Packs the top 7 most active modules across all commits into simultaneous 8 px strips
+    /// so the eye scans 4D history in one glance ("Eyes Beat Memory").
+    fn render_horizon_rail(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(last) = self.atlas.frames.last() else {
+            return div().into_any_element();
+        };
+        let mut ranked: Vec<(usize, String, u32)> = last
+            .modules
+            .iter()
+            .map(|m| {
+                let short = m.name.rsplit('/').next().unwrap_or(&m.name).to_string();
+                (m.id, short, m.churn)
+            })
+            .collect();
+        ranked.sort_by_key(|a| std::cmp::Reverse(a.2));
+        ranked.truncate(7);
+
+        let total_frames = self.atlas.frames.len().max(1);
+        let cur_idx = self.commit_idx;
+
+        let mut strips: Vec<(usize, String, Vec<i64>)> = Vec::with_capacity(ranked.len());
+        for (mid, short, _) in ranked {
+            let mut series = Vec::with_capacity(total_frames);
+            for f in &self.atlas.frames {
+                let d = f
+                    .modules
+                    .get(mid)
+                    .map(|m| m.delta_in_commit)
+                    .unwrap_or(0);
+                series.push(d);
+            }
+            strips.push((mid, short, series));
+        }
+
+        let mut rail = div()
+            .px_5()
+            .py_1()
+            .border_t_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .bg(rgb(Ink::Paper.hex()))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
+        for (mid, short, series) in strips {
+            let is_sel = self.selected == Some(mid);
+            let label_col = if is_sel { Ink::Apricot } else { Ink::Dim };
+            let strip_data = Rc::new(series);
+            rail = rail.child(
+                div()
+                    .id(SharedString::from(format!("hz-{mid}")))
+                    .cursor_pointer()
+                    .h(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.focus_fly_to(mid);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(118.0))
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(9.0))
+                            .text_color(rgb(label_col.hex()))
+                            .overflow_hidden()
+                            .child(short),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(8.0))
+                            .child(canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    window.paint_quad(fill(bounds, rgb(0x0f130e)));
+                                    let n = strip_data.len().max(1);
+                                    let w = f32::from(bounds.size.width);
+                                    let h = f32::from(bounds.size.height);
+                                    let col_w = (w / n as f32).max(1.5);
+                                    let band_max = 180.0_f32;
+                                    for (i, &delta) in strip_data.iter().enumerate() {
+                                        if delta == 0 {
+                                            continue;
+                                        }
+                                        let x = bounds.origin.x + px(i as f32 * (w / n as f32));
+                                        let mag = (delta.abs() as f32) / band_max;
+                                        let (b1_hex, b2_hex) = if delta > 0 {
+                                            (0x245a3a_u32, 0x4cb872_u32) // 2-band emerald additions
+                                        } else {
+                                            (0x6b2f2c_u32, 0xea8079_u32) // 2-band mirrored coral deletions
+                                        };
+                                        // Band 1
+                                        let h1 = (mag.min(1.0) * h).max(1.0);
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(x, bounds.origin.y + px(h - h1)),
+                                                size(px(col_w), px(h1)),
+                                            ),
+                                            rgb(b1_hex),
+                                        ));
+                                        // Band 2 overflow (layered on top of Band 1)
+                                        if mag > 1.0 {
+                                            let h2 = ((mag - 1.0).min(1.0) * h).max(1.0);
+                                            window.paint_quad(fill(
+                                                Bounds::new(
+                                                    point(x, bounds.origin.y + px(h - h2)),
+                                                    size(px(col_w), px(h2)),
+                                                ),
+                                                rgb(b2_hex),
+                                            ));
+                                        }
+                                        // 1px pre-attentive breach dot for massive >360 LOC spikes
+                                        if mag > 2.0 {
+                                            window.paint_quad(fill(
+                                                Bounds::new(
+                                                    point(x, bounds.origin.y),
+                                                    size(px(col_w.max(2.0)), px(2.0)),
+                                                ),
+                                                rgb(0xf4f7ec),
+                                            ));
+                                        }
+                                    }
+                                    // Vertical playhead cursor at `cur_idx`.
+                                    let px_x = bounds.origin.x
+                                        + px((cur_idx as f32 + 0.5) / n as f32 * w);
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(px_x, bounds.origin.y),
+                                            size(px(1.5), px(h)),
+                                        ),
+                                        rgb(Ink::ApricotBright.hex()),
+                                    ));
+                                },
+                            )),
+                    ),
+            );
+        }
+
+        rail.into_any_element()
     }
 
     fn render_timebar(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
@@ -596,7 +751,7 @@ impl Render for RepoView {
         let fonts = cx.global::<Fonts>().clone();
         let vp = window.viewport_size();
         let rail_w = if self.hud_hidden { 0.0 } else { 390.0 };
-        let chrome_h = if self.hud_hidden { 0.0 } else { 98.0 };
+        let chrome_h = if self.hud_hidden { 0.0 } else { 190.0 };
         let canvas_w = (f32::from(vp.width) - rail_w).max(320.0);
         let canvas_h = (f32::from(vp.height) - chrome_h).max(240.0);
 
@@ -612,7 +767,11 @@ impl Render for RepoView {
             camera_moving,
             scan: self.scan_progress(),
         };
-        let (scene, positions) = layout_repo_fly(&self.atlas, &self.camera, &frame);
+        let (scene, positions) = if self.terrain_mode {
+            layout_repo_vitrification(&self.atlas, &self.camera, &frame, &mut self.boundary)
+        } else {
+            layout_repo_fly(&self.atlas, &self.camera, &frame)
+        };
         self.scene = Rc::new(scene);
         self.module_positions = positions;
         let scene = self.scene.clone();
@@ -666,6 +825,10 @@ impl Render for RepoView {
                     }
                     "h" => {
                         this.hud_hidden = !this.hud_hidden;
+                        cx.notify();
+                    }
+                    "m" => {
+                        this.terrain_mode = !this.terrain_mode;
                         cx.notify();
                     }
                     "r" => {
@@ -726,7 +889,8 @@ impl Render for RepoView {
                                     .child(render_scene(scene, selected, fonts.clone())),
                             )
                             .when(!self.hud_hidden, |el| {
-                                el.child(self.render_timebar(&fonts, cx))
+                                el.child(self.render_horizon_rail(&fonts, cx))
+                                    .child(self.render_timebar(&fonts, cx))
                             }),
                     )
                     .when(!self.hud_hidden, |el| {

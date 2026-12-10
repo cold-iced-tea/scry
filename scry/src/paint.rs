@@ -122,6 +122,49 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                                 };
                                 paint_path(window, origin, points, *width, *dash, col);
                             }
+                            Drawing::Poly {
+                                points,
+                                fill_hex,
+                                fill_alpha,
+                                stroke_hex,
+                                stroke_alpha,
+                                stroke_width,
+                            } => {
+                                if points.len() >= 3 {
+                                    let mut fill_pen = PathBuilder::fill();
+                                    fill_pen.move_to(
+                                        origin + point(px(points[0][0]), px(points[0][1])),
+                                    );
+                                    for &[x, y] in &points[1..] {
+                                        fill_pen.line_to(origin + point(px(x), px(y)));
+                                    }
+                                    fill_pen.close();
+                                    if let Ok(path) = fill_pen.build() {
+                                        window.paint_path(
+                                            path,
+                                            Rgba {
+                                                a: (item.alpha * fill_alpha).clamp(0.0, 1.0),
+                                                ..rgb(*fill_hex)
+                                            },
+                                        );
+                                    }
+                                    if let Some(s_hex) = stroke_hex {
+                                        let mut closed = points.clone();
+                                        closed.push(points[0]);
+                                        paint_path(
+                                            window,
+                                            origin,
+                                            &closed,
+                                            *stroke_width,
+                                            None,
+                                            Rgba {
+                                                a: (item.alpha * stroke_alpha).clamp(0.0, 1.0),
+                                                ..rgb(*s_hex)
+                                            },
+                                        );
+                                    }
+                                }
+                            }
                             Drawing::Keycap {
                                 at: [x, y],
                                 size: [w, h],

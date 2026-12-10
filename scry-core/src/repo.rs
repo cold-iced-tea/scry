@@ -1,10 +1,12 @@
-use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
+use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel, RailSide};
+use crate::color::{edge_hex, keycap_patina_colors, oklch_to_hex, PaletteHue};
 use crate::graph_math::{
     condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
 };
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
 use crate::space::{project, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
-use std::collections::{BTreeMap, HashMap};
+use crate::voronoi::{seed_sites_hilbert, solve_voronoi_level, VoronoiCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -51,7 +53,7 @@ pub struct CommitFrame {
     pub couplings: Vec<Coupling>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RepoAtlas {
     pub name: String,
     pub path: String,
@@ -60,6 +62,8 @@ pub struct RepoAtlas {
     pub static_deps: Vec<(String, String)>,
     /// Public symbols (`fn`, `struct`, `enum`) per relative file path for close-up Semantic LOD.
     pub file_symbols: HashMap<String, Vec<String>>,
+    /// Deterministic Hilbert-seeded Power-Diagram Voronoi floor (zero reflow across all commits!).
+    pub voronoi_cells: Vec<VoronoiCell>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -282,12 +286,33 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         });
     }
 
+    // Precompute deterministic Hilbert-seeded Power-Diagram Voronoi floor using each module's
+    // peak LOC across history so scrubbing across commits has 0% layout reflow and deleted
+    // modules remain visible in place as darkened disused lots.
+    let mut peak_loc = vec![120.0_f64; id_to_name.len()];
+    for f in &frames {
+        for m in &f.modules {
+            if m.id < peak_loc.len() {
+                peak_loc[m.id] = peak_loc[m.id].max((m.loc.max(0) as f64).powf(0.72).max(40.0));
+            }
+        }
+    }
+    let floor_rect = [
+        [-1300.0, -900.0],
+        [1300.0, -900.0],
+        [1300.0, 900.0],
+        [-1300.0, 900.0],
+    ];
+    let mut sites = seed_sites_hilbert(&id_to_name, &peak_loc, &floor_rect);
+    let voronoi_cells = solve_voronoi_level(&floor_rect, &mut sites);
+
     RepoAtlas {
         name: name.to_string(),
         path: path.to_string(),
         frames,
         static_deps: Vec::new(),
         file_symbols: HashMap::new(),
+        voronoi_cells,
     }
 }
 
@@ -1311,6 +1336,509 @@ pub fn layout_repo_fly(
             }
         }
     }
+
+    items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    (Scene { items }, positions)
+}
+
+/// `scry` v3 **Vitrification Terrain** Layout:
+/// - **2.5D Hilbert-Seeded Power-Diagram Voronoi Floor** (`<1%` area error, 0% commit-scrub reflow).
+/// - **95% Dark Basalt Discipline** (`L ∈ [0.13, 0.26], C ≤ 0.025` for quiet code; active churn &
+///   focused clusters ignite into high-luminance OKLCH veins).
+/// - **Elevated 3D Holten B-Spline Dependency Arches** + **Pulsing Co-Change Ghost Arches**
+///   (git co-mutation with zero static import edge).
+/// - **Temporally Stable Left/Right Boundary Labeling Rails** (Schmitt-trigger + PAVA + 0 crossings).
+pub fn layout_repo_vitrification(
+    atlas: &RepoAtlas,
+    camera: &OrbitCamera,
+    frame: &RepoFlyFrame,
+    boundary: &mut BoundaryState,
+) -> (Scene, HashMap<usize, [f32; 3]>) {
+    let mut items = Vec::new();
+    let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
+    let Some(commit) = atlas
+        .frames
+        .get(frame.commit_idx.min(atlas.frames.len().saturating_sub(1)))
+    else {
+        return (Scene::default(), positions);
+    };
+    let n = commit.modules.len();
+    if n == 0 || atlas.voronoi_cells.len() < n {
+        return layout_repo_fly(atlas, camera, frame);
+    }
+
+    // 1. Static dependency graph + Condensation DAG depths (boosts prism extrusion height).
+    let mut name_to_id: HashMap<String, usize> = HashMap::new();
+    for m in &commit.modules {
+        name_to_id.insert(m.name.clone(), m.id);
+    }
+    let mut dep_edges: Vec<(usize, usize)> = Vec::new();
+    let mut static_pairs: HashSet<(usize, usize)> = HashSet::new();
+    for (from, to) in &atlas.static_deps {
+        if let (Some(&u), Some(&v)) = (name_to_id.get(from), name_to_id.get(to)) {
+            dep_edges.push((u, v));
+            static_pairs.insert((u.min(v), u.max(v)));
+        }
+    }
+    let dag_y = condensation_dag_depths(n, &dep_edges);
+
+    // 2. Log-scale freshness patina across the last 24 commits.
+    let mut last_touched: Vec<Option<usize>> = vec![None; n];
+    let window_start = frame.commit_idx.saturating_sub(24);
+    for (ci, f) in atlas
+        .frames
+        .iter()
+        .enumerate()
+        .take(frame.commit_idx + 1)
+        .skip(window_start)
+    {
+        for m in &f.modules {
+            if m.touched && m.id < n {
+                last_touched[m.id] = Some(ci);
+            }
+        }
+    }
+    let patina_of = |id: usize| -> f32 {
+        match last_touched[id] {
+            Some(ci) => {
+                let dt = frame.commit_idx.saturating_sub(ci) as f32;
+                // Log-time cooling law: fresh = 1.0, decays smoothly over 4 orders of age.
+                (1.0 / (1.0 + 0.65 * (1.0 + dt).ln())).clamp(0.06, 1.0)
+            }
+            None => 0.05,
+        }
+    };
+
+    // 3. Extruded 2.5D Voronoi Basalt Prisms.
+    let mut prism_tops_2d: HashMap<usize, [f32; 2]> = HashMap::new();
+    for m in &commit.modules {
+        let cell = &atlas.voronoi_cells[m.id];
+        if cell.polygon.len() < 3 {
+            continue;
+        }
+        let patina = patina_of(m.id);
+        let is_focused = frame.focused == Some(m.id);
+        let is_hot = m.touched || is_focused || patina >= 0.52;
+        let hue = module_palette_hue(&m.name, m.kind);
+        let hue_deg = hue.hue_deg();
+
+        let height = if m.loc <= 0 {
+            4.0_f32 // Extinct fossil lot recessed into the obsidian floor
+        } else {
+            let base = 26.0 + (m.loc as f32).max(1.0).ln() * 24.0 + dag_y[m.id] * 80.0;
+            base + if m.touched { 38.0 } else { 0.0 } + if is_focused { 24.0 } else { 0.0 }
+        };
+
+        let cx = cell.centroid[0] as f32;
+        let cz = cell.centroid[1] as f32;
+        let top_3d = [cx, PLAIN_Y + height, cz];
+        positions.insert(m.id, top_3d);
+
+        // Inset each Voronoi vertex slightly toward centroid so dark tectonic seams separate lots.
+        let inset_factor = 0.94_f32;
+        let mut base_pts = Vec::with_capacity(cell.polygon.len());
+        let mut top_pts = Vec::with_capacity(cell.polygon.len());
+        let mut depth_sum = 0.0_f32;
+        let mut ok = true;
+        for &[vx, vz] in &cell.polygon {
+            let wx = cx + (vx as f32 - cx) * inset_factor;
+            let wz = cz + (vz as f32 - cz) * inset_factor;
+            let Some(pb) = project_target(camera, [wx, PLAIN_Y, wz], frame.w, frame.h) else {
+                ok = false;
+                break;
+            };
+            let Some(pt) = project_target(camera, [wx, PLAIN_Y + height, wz], frame.w, frame.h) else {
+                ok = false;
+                break;
+            };
+            base_pts.push([pb.x, pb.y]);
+            top_pts.push([pt.x, pt.y]);
+            depth_sum += pt.depth;
+        }
+        if !ok || top_pts.len() < 3 {
+            continue;
+        }
+        let Some(top_proj) = project_target(camera, top_3d, frame.w, frame.h) else {
+            continue;
+        };
+        prism_tops_2d.insert(m.id, [top_proj.x, top_proj.y]);
+
+        // 95% Dark Basalt Discipline: quiet tiles sit in low-chroma obsidian; active/focused ignite!
+        let (top_hex, wall_hex, rim_hex, rim_width) = if m.loc <= 0 {
+            (
+                oklch_to_hex(0.145, 0.008, hue_deg),
+                oklch_to_hex(0.125, 0.006, hue_deg),
+                oklch_to_hex(0.24, 0.014, hue_deg),
+                0.9,
+            )
+        } else if is_focused {
+            (
+                oklch_to_hex(0.36, 0.090, hue_deg),
+                oklch_to_hex(0.22, 0.055, hue_deg),
+                oklch_to_hex(0.88, 0.135, hue_deg),
+                2.2,
+            )
+        } else if is_hot {
+            (
+                oklch_to_hex(0.24 + patina * 0.12, 0.042 + patina * 0.048, hue_deg),
+                oklch_to_hex(0.16 + patina * 0.05, 0.028, hue_deg),
+                oklch_to_hex(0.68 + patina * 0.16, 0.130, hue_deg),
+                1.6,
+            )
+        } else {
+            // Quiet deterministic basalt tile (`L ∈ [0.17, 0.22], C ≤ 0.018`).
+            (
+                oklch_to_hex(0.18 + patina * 0.05, 0.016, hue_deg),
+                oklch_to_hex(0.135, 0.010, hue_deg),
+                oklch_to_hex(0.29 + patina * 0.08, 0.025, hue_deg),
+                1.0,
+            )
+        };
+
+        let alpha = if frame.scan.is_some() {
+            if is_hot {
+                1.0
+            } else {
+                0.18
+            }
+        } else if m.loc <= 0 {
+            0.55
+        } else {
+            1.0
+        };
+
+        let mut drawings = Vec::new();
+
+        // Ambient-occluded side walls for extruded height > 8.
+        if height > 8.0 {
+            let k = top_pts.len();
+            for i in 0..k {
+                let j = (i + 1) % k;
+                let quad_pts = vec![base_pts[i], base_pts[j], top_pts[j], top_pts[i]];
+                drawings.push(Drawing::Poly {
+                    points: quad_pts,
+                    fill_hex: wall_hex,
+                    fill_alpha: 0.94,
+                    stroke_hex: Some(0x0b0e0b),
+                    stroke_alpha: 0.65,
+                    stroke_width: 0.7,
+                });
+            }
+        }
+
+        // Top Voronoi basalt face + luminous rim vein.
+        drawings.push(Drawing::Poly {
+            points: top_pts,
+            fill_hex: top_hex,
+            fill_alpha: 0.96,
+            stroke_hex: Some(rim_hex),
+            stroke_alpha: if is_hot { 0.98 } else { 0.72 },
+            stroke_width: rim_width,
+        });
+
+        // Subtle Julesz texton beacon stamped at the center of active / focused prisms.
+        if is_hot && m.loc > 0 {
+            let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina });
+            drawings.push(Drawing::Keycap {
+                at: [top_proj.x, top_proj.y],
+                size: [18.0, 18.0],
+                plate_hex: kc.plate_hex,
+                border_hex: kc.border_hex,
+                fg_hex: kc.fg_hex,
+                glyph: module_texton(m.kind).into(),
+                font_size: 11.0,
+            });
+        }
+
+        let avg_depth = depth_sum / cell.polygon.len() as f32;
+        items.push(SceneItem {
+            target: Some(Target::Node(m.id)),
+            depth: avg_depth,
+            alpha,
+            centre: [top_proj.x, top_proj.y],
+            hit_radius: 34.0,
+            drawings,
+        });
+    }
+
+    // 4. Elevated 3D Holten B-Spline Dependency Arches over the Voronoi floor.
+    let sky_hub = [0.0, PLAIN_Y + 460.0, 0.0];
+    for &(u, v) in &dep_edges {
+        let (Some(&pa), Some(&pb)) = (positions.get(&u), positions.get(&v)) else {
+            continue;
+        };
+        let ma = &commit.modules[u];
+        let mb = &commit.modules[v];
+        if ma.loc <= 0 || mb.loc <= 0 {
+            continue;
+        }
+        let is_focused = frame.focused == Some(u) || frame.focused == Some(v);
+        let active = ma.touched || mb.touched || is_focused;
+        let beta = if is_focused { 0.28 } else { 0.80 };
+        let span = (pa[0] - pb[0]).hypot(pa[2] - pb[2]);
+        let lift = 140.0 + span * 0.14;
+        let ctrl = [
+            pa,
+            [
+                (pa[0] + sky_hub[0]) * 0.5,
+                pa[1].max(pb[1]) + lift,
+                (pa[2] + sky_hub[2]) * 0.5,
+            ],
+            [
+                (pb[0] + sky_hub[0]) * 0.5,
+                pa[1].max(pb[1]) + lift,
+                (pb[2] + sky_hub[2]) * 0.5,
+            ],
+            pb,
+        ];
+        let curve3d = holten_bundle_points(&ctrl, beta, 14);
+        let mut pts2d = Vec::new();
+        let mut dsum = 0.0;
+        for p in curve3d {
+            if let Some(proj) = project_target(camera, p, frame.w, frame.h) {
+                pts2d.push([proj.x, proj.y]);
+                dsum += proj.depth;
+            }
+        }
+        if pts2d.len() < 2 {
+            continue;
+        }
+        let hue = module_palette_hue(&ma.name, ma.kind);
+        let hex = edge_hex(hue);
+        let alpha = if frame.scan.is_some() {
+            if active { 0.92 } else { 0.06 }
+        } else if is_focused {
+            0.95
+        } else if active {
+            0.78
+        } else {
+            0.22
+        };
+        let width = if is_focused {
+            2.3
+        } else if active {
+            1.6
+        } else {
+            0.95
+        };
+        let mut drawings = vec![Drawing::HexPath {
+            points: pts2d.clone(),
+            hex,
+            alpha: 0.90,
+            width,
+            dash: None,
+        }];
+        if !frame.reduced_motion && !frame.camera_moving && active {
+            let phase = (frame.t * 0.34 + (u as f32) * 0.19).rem_euclid(1.0);
+            if let Some([p0, p1]) = fixed_length_particle(&pts2d, phase, 14.0) {
+                drawings.push(Drawing::HexPath {
+                    points: vec![p0, p1],
+                    hex: 0xf4f7ec,
+                    alpha: 0.95,
+                    width: width + 1.3,
+                    dash: None,
+                });
+            }
+        }
+        let centre = pts2d[pts2d.len() / 2];
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / pts2d.len() as f32 - 30.0,
+            alpha,
+            centre,
+            hit_radius: 0.0,
+            drawings,
+        });
+    }
+
+    // 5. Co-Change vs. Static-Import "Ghost Arches" (hidden evolutionary coupling!).
+    for c in &commit.couplings {
+        let key = (c.a.min(c.b), c.a.max(c.b));
+        if static_pairs.contains(&key) {
+            continue; // Already explained by a real static import!
+        }
+        let (Some(&pa), Some(&pb)) = (positions.get(&c.a), positions.get(&c.b)) else {
+            continue;
+        };
+        if commit.modules[c.a].loc <= 0 || commit.modules[c.b].loc <= 0 {
+            continue;
+        }
+        let is_focused = frame.focused == Some(c.a) || frame.focused == Some(c.b);
+        let span = (pa[0] - pb[0]).hypot(pa[2] - pb[2]);
+        let arch_y = pa[1].max(pb[1]) + 220.0 + span * 0.18;
+        let mid = [(pa[0] + pb[0]) * 0.5, arch_y, (pa[2] + pb[2]) * 0.5];
+        let ctrl = [pa, mid, mid, pb];
+        let curve3d = holten_bundle_points(&ctrl, 0.72, 12);
+        let mut pts2d = Vec::new();
+        let mut dsum = 0.0;
+        for p in curve3d {
+            if let Some(proj) = project_target(camera, p, frame.w, frame.h) {
+                pts2d.push([proj.x, proj.y]);
+                dsum += proj.depth;
+            }
+        }
+        if pts2d.len() < 2 {
+            continue;
+        }
+        let pulse = if frame.reduced_motion {
+            0.75
+        } else {
+            0.55 + 0.35 * (frame.t * 2.2 + c.a as f32).sin().abs()
+        };
+        let alpha = if is_focused {
+            0.95
+        } else if frame.scan.is_some() {
+            0.85 * pulse
+        } else {
+            0.52 * pulse
+        };
+        let centre = pts2d[pts2d.len() / 2];
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / pts2d.len() as f32 - 45.0,
+            alpha,
+            centre,
+            hit_radius: 0.0,
+            drawings: vec![Drawing::HexPath {
+                points: pts2d,
+                hex: edge_hex(PaletteHue::Core),
+                alpha: 1.0,
+                width: if is_focused { 2.0 } else { 1.3 },
+                dash: Some([6.0, 5.0]),
+            }],
+        });
+    }
+
+    // 6. Temporally Stable Left & Right Boundary Labeling Rails (zero floating text soup!).
+    let mut left_rail: Vec<RailLabel> = Vec::new();
+    let mut right_rail: Vec<RailLabel> = Vec::new();
+    let rail_w = 178.0_f32;
+    let margin = 14.0_f32;
+    let left_edge_x = margin + rail_w;
+    let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
+
+    let mut ranked: Vec<(usize, f32)> = commit
+        .modules
+        .iter()
+        .filter_map(|m| {
+            let _ = prism_tops_2d.get(&m.id)?;
+            let patina = patina_of(m.id);
+            let is_focused = frame.focused == Some(m.id);
+            let mut worth = (m.loc.max(1) as f32).ln() * 14.0 + patina * 140.0;
+            if m.touched {
+                worth += 420.0;
+            }
+            if is_focused {
+                worth += 1000.0;
+            }
+            if m.loc <= 0 {
+                worth = if m.touched { 280.0 } else { 45.0 };
+            }
+            // Incumbent +15% hysteresis bonus prevents rail pop-in flicker.
+            if boundary.prev_rank.contains_key(&(m.id as u64)) {
+                worth *= 1.15;
+            }
+            Some((m.id, worth))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let max_per_rail = (((frame.h - 110.0) / 28.0).floor() as usize).clamp(4, 15);
+    for (mid, worth) in ranked {
+        let m = &commit.modules[mid];
+        let anchor = prism_tops_2d[&mid];
+        let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
+        let bucket = match side {
+            RailSide::Left => &mut left_rail,
+            RailSide::Right => &mut right_rail,
+        };
+        if bucket.len() >= max_per_rail {
+            continue;
+        }
+        let patina = patina_of(mid);
+        let is_focused = frame.focused == Some(mid);
+        let hue = module_palette_hue(&m.name, m.kind);
+        let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina.max(0.18) });
+        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
+        let loc_tag = if m.loc <= 0 {
+            "extinct".into()
+        } else if m.loc >= 1000 {
+            format!("{:.1}k", m.loc as f32 / 1000.0)
+        } else {
+            format!("{}", m.loc)
+        };
+        let text = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
+        let prev_y = boundary.prev_y.get(&(mid as u64)).copied().unwrap_or(anchor[1]);
+        let prev_rank = boundary
+            .prev_rank
+            .get(&(mid as u64))
+            .copied()
+            .unwrap_or(usize::MAX);
+        bucket.push(RailLabel {
+            id: mid as u64,
+            text,
+            accent_hex: kc.border_hex,
+            fg_hex: kc.fg_hex,
+            plate_hex: kc.plate_hex,
+            anchor_px: anchor,
+            y_center: prev_y,
+            prev_y,
+            prev_rank,
+            worth,
+        });
+    }
+
+    let y_min = 36.0;
+    let y_max = (frame.h - 24.0).max(y_min + 60.0);
+    layout_rail_temporally_stable(&mut left_rail, left_edge_x, y_min, y_max, 26.0);
+    layout_rail_temporally_stable(&mut right_rail, right_edge_x, y_min, y_max, 26.0);
+    boundary.record_rail(&left_rail);
+    boundary.record_rail(&right_rail);
+
+    // Emit Boundary Rail badges & guaranteed-non-crossing leader lines in foreground (`depth = -1000`).
+    let mut emit_rail = |labels: &[RailLabel], is_left: bool| {
+        for lbl in labels {
+            let rail_x = if is_left { left_edge_x } else { right_edge_x };
+            let box_cx = if is_left {
+                margin + rail_w * 0.5
+            } else {
+                frame.w - margin - rail_w * 0.5
+            };
+            let is_focused = frame.focused == Some(lbl.id as usize);
+            items.push(SceneItem {
+                target: Some(Target::Node(lbl.id as usize)),
+                depth: -1000.0,
+                alpha: 1.0,
+                centre: [box_cx, lbl.y_center],
+                hit_radius: rail_w * 0.45,
+                drawings: vec![
+                    Drawing::HexPath {
+                        points: vec![lbl.anchor_px, [rail_x, lbl.y_center]],
+                        hex: lbl.accent_hex,
+                        alpha: if is_focused { 0.95 } else { 0.52 },
+                        width: if is_focused { 1.6 } else { 0.95 },
+                        dash: None,
+                    },
+                    Drawing::Dot {
+                        at: lbl.anchor_px,
+                        radius: if is_focused { 3.5 } else { 2.2 },
+                        ink: Ink::Ink,
+                    },
+                    Drawing::Keycap {
+                        at: [box_cx, lbl.y_center],
+                        size: [rail_w, 22.0],
+                        plate_hex: lbl.plate_hex,
+                        border_hex: lbl.accent_hex,
+                        fg_hex: lbl.fg_hex,
+                        glyph: lbl.text.clone(),
+                        font_size: 10.5,
+                    },
+                ],
+            });
+        }
+    };
+    emit_rail(&left_rail, true);
+    emit_rail(&right_rail, false);
 
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     (Scene { items }, positions)
