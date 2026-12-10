@@ -6,10 +6,11 @@ use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
-    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, generate_siege_active,
+    generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
     layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
     BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, PersistenceLoop,
-    PhaseField, ProofDiff, ProofStrand, Scene, SpineClay, Target,
+    PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -20,12 +21,13 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | FILE] | repo [PATH] [--commits N]>";
+const USAGE: &str = "usage: scry <lean [--demo | FILE] | siege | repo [PATH] [--commits N]>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliMode {
     LeanDemo,
     LeanFile(String),
+    Siege,
     Repo { path: String, commits: usize },
 }
 
@@ -34,6 +36,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
         return Err(USAGE.to_string());
     };
     match first.as_str() {
+        "siege" => Ok(CliMode::Siege),
         "lean" => match rest {
             [] => Ok(CliMode::LeanDemo),
             [flag] if flag == "--demo" => Ok(CliMode::LeanDemo),
@@ -165,7 +168,11 @@ impl ScryView {
         focus.focus(window, cx);
         let selected = proof.nodes.first().map(|n| Target::Node(n.id));
         let beta1_loops = compute_beta1_persistence(&proof);
-        let mut ensemble = demo_constellation_ensemble();
+        let mut ensemble = if proof.theorem.starts_with("siege-of-hall") {
+            generate_siege_ensemble(&SiegeConfig::default())
+        } else {
+            demo_constellation_ensemble()
+        };
         ensemble.push(proof.clone());
         let phase_field = compute_phase_field(&ensemble);
         let view = Self {
@@ -274,9 +281,13 @@ impl ScryView {
         if self.compare.is_some() {
             self.compare = None;
         } else {
-            let human = demo_euclid_human_proof();
-            let diff = diff_proofs(&self.proof, &human);
-            self.compare = Some((human, diff));
+            let base = if self.proof.theorem.starts_with("siege-of-hall") {
+                generate_siege_baseline(&SiegeConfig::default())
+            } else {
+                demo_euclid_human_proof()
+            };
+            let diff = diff_proofs(&self.proof, &base);
+            self.compare = Some((base, diff));
         }
     }
 
@@ -1346,6 +1357,7 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
                 Ok(parse_lean_source(label, &text))
             }
         }
+        CliMode::Siege => Ok(generate_siege_active(&SiegeConfig::default())),
         CliMode::Repo { .. } => unreachable!(),
     }
 }

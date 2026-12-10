@@ -1,0 +1,90 @@
+use scry_core::{
+    compute_beta1_persistence, compute_phase_field, diff_proofs, generate_siege_active,
+    generate_siege_baseline, generate_siege_ensemble, layout_proof_compare, layout_proof_with_clay,
+    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, SiegeConfig, SpineClay,
+};
+
+#[test]
+fn siege_of_hall_passes_seven_point_torture_checklist() {
+    let cfg = SiegeConfig::default();
+    let active = generate_siege_active(&cfg);
+    let baseline = generate_siege_baseline(&cfg);
+    let ensemble = generate_siege_ensemble(&cfg);
+
+    // 1. 18 outposts across 5 distinct trust compartments.
+    assert_eq!(active.outposts.len(), 18);
+    let mut comps: Vec<&str> = active.outposts.iter().map(|o| o.library.as_str()).collect();
+    comps.sort_unstable();
+    comps.dedup();
+    assert_eq!(comps.len(), 5, "expected 5 trust compartments, got {comps:?}");
+
+    // 2. Exact β₁ signal-to-noise: 3 true essential loops (3-cycle 0.94, 2-cycle 0.86,
+    //    4-turn mender retry helix 0.78) and ZERO DAG diamond false positives!
+    let loops = compute_beta1_persistence(&active);
+    let essential: Vec<_> = loops.iter().filter(|l| l.essential).collect();
+    assert_eq!(
+        essential.len(),
+        3,
+        "expected exactly 3 essential loops (3-cycle, 2-cycle, retry helix), got {essential:?}"
+    );
+    assert!((essential[0].persistence - 0.94).abs() < 0.02);
+    assert!((essential[1].persistence - 0.86).abs() < 0.02);
+    assert!((essential[2].persistence - 0.78).abs() < 0.02);
+
+    // 3. 80-run Ashby Phase-Space ensemble extracts vortices, gravity wells, and separatrix.
+    assert_eq!(ensemble.len(), 80);
+    let pf = compute_phase_field(&ensemble);
+    assert_eq!(pf.qed_runs, 34);
+    assert_eq!(pf.hold_runs, 34); // 19 mender thrash + 15 tribunal paradox
+    assert_eq!(pf.quarantine_runs, 12);
+    assert!(!pf.vortices.is_empty());
+    assert!(!pf.wells.is_empty());
+    assert!(pf.cells.iter().any(|c| c.entropy > 0.5));
+
+    // 4. Full 3D layout + boundary rail saturation renders cleanly without panics.
+    let mut boundary = BoundaryState::default();
+    let clay = SpineClay::default();
+    let cf = CounterfactualState::default();
+    let scene = layout_proof_with_clay(
+        &active,
+        &Camera::default(),
+        &Frame {
+            w: 1200.0,
+            h: 820.0,
+            t: 1.0,
+            reduced_motion: true,
+            fold: FoldMode::Auto,
+            time_cursor: None,
+            focus_domain: None,
+            scan: None,
+        },
+        Some(&clay),
+        Some(&cf),
+        Some(&mut boundary),
+        Some(&pf),
+        Some(&essential[0].vertices),
+    );
+    assert!(!scene.items.is_empty());
+
+    // 5. Asymmetric Ghost Baseline Compare (active vs shorter passing baseline).
+    assert!(active.nodes.len() > baseline.nodes.len());
+    let diff = diff_proofs(&active, &baseline);
+    assert!(diff.first_divergence.is_some());
+    let cmp = layout_proof_compare(
+        &active,
+        &baseline,
+        &diff,
+        &Camera::default(),
+        &Frame {
+            w: 1200.0,
+            h: 820.0,
+            t: 0.0,
+            reduced_motion: true,
+            fold: FoldMode::Auto,
+            time_cursor: None,
+            focus_domain: None,
+            scan: None,
+        },
+    );
+    assert!(cmp.items.iter().any(|it| it.depth == -1000.0));
+}

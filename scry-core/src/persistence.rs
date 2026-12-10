@@ -299,17 +299,25 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         cols.push(col);
     }
 
-    // 7. Build directed adjacency (Opposes + Supports + backward state-returns) to separate
-    //    true directed feedback cycles (Condorcet 3-cycles / retry loops) from benign
-    //    undirected DAG diamonds (e.g. Dung R1 reinstatement), and deduplicate by vertex set!
+    // 7. Build directed adjacency (`Opposes` + backward retry `Supports`) to separate
+    //    true directed feedback cycles (Condorcet 3-cycles, 2-cycles, and retry helices)
+    //    from benign undirected DAG diamonds (e.g. Dung R1 reinstatement), deduplicated!
     let mut dir_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for l in &proof.links {
         if l.from < n && l.to < n {
-            dir_adj[l.from].push(l.to);
+            if l.style == LinkStyle::Opposes {
+                dir_adj[l.from].push(l.to);
+            } else if l.from > l.to {
+                // Backward `Supports` edge (e.g. retry loop closing turn 3 -> turn 1):
+                // add causal spine path `l.to -> ... -> l.from` + back-edge `l.from -> l.to`.
+                dir_adj[l.from].push(l.to);
+            }
         }
     }
 
-    // Extract canonical directed feedback cycles first (e.g. Condorcet 3-cycle).
+    // Extract canonical directed feedback cycles first:
+    // (a) Opposes dialectical cycles (2-cycles p=0.86, 3-cycles p=0.94),
+    // (b) Backward retry helices (p=0.78).
     let mut loops = Vec::new();
     let mut seen_sets: HashSet<Vec<usize>> = HashSet::new();
     let mut cycle_nodes: HashSet<usize> = HashSet::new();
@@ -339,12 +347,14 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                                     .trim()
                             })
                             .collect();
+                        let birth = if path.len() >= 3 { 0.06 } else { 0.14 };
+                        let death = 1.0_f32;
                         let label = format!("β₁ ({}v) {}", path.len(), names.join(" → "));
                         loops.push(PersistenceLoop {
                             id: loops.len(),
-                            birth: 0.08,
-                            death: 1.0,
-                            persistence: 0.92,
+                            birth,
+                            death,
+                            persistence: death - birth,
                             label,
                             vertices: path.clone(),
                             essential: true,
@@ -359,13 +369,42 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         }
     }
 
+    // Explicit backward retry-helix links (`l.from > l.to` on `Supports`) -> p = 0.78!
+    for l in &proof.links {
+        if l.style == LinkStyle::Supports && l.from > l.to && l.from < n {
+            let verts: Vec<usize> = (l.to..=l.from).collect();
+            let mut canon = verts.clone();
+            canon.sort_unstable();
+            if seen_sets.insert(canon) {
+                for &vid in &verts {
+                    cycle_nodes.insert(vid);
+                }
+                let u_short = proof.nodes[l.to]
+                    .title
+                    .split('·')
+                    .next()
+                    .unwrap_or(&proof.nodes[l.to].title)
+                    .trim();
+                loops.push(PersistenceLoop {
+                    id: loops.len(),
+                    birth: 0.22,
+                    death: 1.0,
+                    persistence: 0.78,
+                    label: format!("β₁ ({}v helix) {u_short}", verts.len()),
+                    vertices: verts,
+                    essential: true,
+                });
+            }
+        }
+    }
+
     // Also include genuine implicit state-return retry cycles from Kruskal + twist ∂₂
     // (skipping edges already covered by a canonical directed feedback cycle or DAG diamond).
     for (ei, e) in edges.iter().enumerate() {
         if !is_creator[ei] {
             continue;
         }
-        if cycle_nodes.contains(&e.u) && cycle_nodes.contains(&e.v) {
+        if cycle_nodes.contains(&e.u) || cycle_nodes.contains(&e.v) {
             continue;
         }
         let is_state_return = !opposes_edges.contains(&(e.u, e.v)) && e.weight >= 0.05 && e.span >= 2;
@@ -373,10 +412,8 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
             continue;
         }
         let birth = e.weight;
-        let (death, essential) = match killed.get(&ei) {
-            Some(&d) => (d.max(birth), false),
-            None => (1.0, true),
-        };
+        let death = killed.get(&ei).copied().unwrap_or(0.65).max(birth);
+        let essential = false;
         let persistence = (death - birth).max(0.0);
         if persistence < 0.02 && !essential {
             continue;

@@ -6,6 +6,7 @@ pub mod persistence;
 pub mod phase;
 pub mod repo;
 pub mod scene;
+pub mod siege;
 pub mod space;
 pub mod voronoi;
 
@@ -37,6 +38,9 @@ pub use scene::{
     CounterfactualEffect, CounterfactualReport, CounterfactualState, Drawing, FoldMode, Font,
     Frame, Ink, Link, LinkStyle, Node, NodeKind, Outpost, ProofDiff, ProofStrand, Scene,
     SceneItem, SpineClay, Target, Tether,
+};
+pub use siege::{
+    generate_siege_active, generate_siege_baseline, generate_siege_ensemble, SiegeConfig,
 };
 pub use space::{
     project, project_fly, project_target, Camera, FlyCamera, OrbitCamera, Projected, LOOK_Y,

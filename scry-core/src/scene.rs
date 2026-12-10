@@ -1067,12 +1067,12 @@ fn layout_shifted(
     for nexts in opp_adj.values_mut() {
         nexts.sort_unstable();
     }
-    let mut cycle_ring: Vec<usize> = Vec::new();
+    let mut cycle_rings: Vec<Vec<usize>> = Vec::new();
+    let mut placed_cycle_nodes: HashSet<usize> = HashSet::new();
     for start in opp_starts {
-        if cycle_ring.contains(&start) {
+        if placed_cycle_nodes.contains(&start) {
             continue;
         }
-        // Simple DFS for shortest directed cycle starting & ending at `start`.
         let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
         let mut found: Option<Vec<usize>> = None;
         while let Some((cur, path)) = stack.pop() {
@@ -1084,7 +1084,7 @@ fn layout_shifted(
                     if nxt == start && path.len() >= 2 {
                         found = Some(path.clone());
                         break;
-                    } else if !path.contains(&nxt) {
+                    } else if !path.contains(&nxt) && !placed_cycle_nodes.contains(&nxt) {
                         let mut p2 = path.clone();
                         p2.push(nxt);
                         stack.push((nxt, p2));
@@ -1096,38 +1096,37 @@ fn layout_shifted(
             }
         }
         if let Some(cyc) = found {
-            if cyc.len() > cycle_ring.len() {
-                cycle_ring = cyc;
+            for &id in &cyc {
+                placed_cycle_nodes.insert(id);
             }
+            cycle_rings.push(cyc);
         }
     }
-    if cycle_ring.len() >= 2 {
-        // Orbit around the nearest open Hole (or centroid of the cycle nodes).
-        let hub = visible_nodes
+    let cycle_ring: Vec<usize> = cycle_rings.iter().flatten().copied().collect();
+    if !cycle_rings.is_empty() {
+        let base_hub = visible_nodes
             .iter()
             .rev()
             .find(|n| n.open_hole)
             .and_then(|h| positions.get(&h.id).copied())
-            .unwrap_or_else(|| {
-                let mut c = [0.0_f32; 3];
-                for &id in &cycle_ring {
-                    let p = positions[&id];
-                    c[0] += p[0];
-                    c[1] += p[1];
-                    c[2] += p[2];
-                }
-                let inv = 1.0 / cycle_ring.len() as f32;
-                [c[0] * inv, c[1] * inv, c[2] * inv]
-            });
-        let r = if cycle_ring.len() >= 3 { 245.0_f32 } else { 190.0_f32 };
-        let k = cycle_ring.len() as f32;
-        for (i, &cid) in cycle_ring.iter().enumerate() {
-            let ang = std::f32::consts::TAU * (i as f32 / k) - std::f32::consts::FRAC_PI_2;
-            // Tilted equilateral orbital ring facing the camera so all 3 vertices open wide.
-            let lx = r * ang.cos();
-            let ly = r * 0.86 * ang.sin();
-            let lz = r * 0.52 * ang.sin() + 60.0;
-            positions.insert(cid, [hub[0] + lx, hub[1] + ly + 40.0, hub[2] + lz]);
+            .unwrap_or([0.0, LOOK_Y, 0.0]);
+        let n_rings = cycle_rings.len();
+        for (ri, ring) in cycle_rings.iter().enumerate() {
+            let flank = if n_rings == 1 {
+                0.0_f32
+            } else {
+                ((ri as f32) - (n_rings as f32 - 1.0) * 0.5) * 420.0
+            };
+            let hub = [base_hub[0] + flank, base_hub[1] + 50.0, base_hub[2]];
+            let r = if ring.len() >= 3 { 235.0_f32 } else { 155.0_f32 };
+            let k = ring.len() as f32;
+            for (i, &cid) in ring.iter().enumerate() {
+                let ang = std::f32::consts::TAU * (i as f32 / k) - std::f32::consts::FRAC_PI_2;
+                let lx = r * ang.cos();
+                let ly = r * 0.86 * ang.sin();
+                let lz = r * 0.52 * ang.sin() + 60.0;
+                positions.insert(cid, [hub[0] + lx, hub[1] + ly, hub[2] + lz]);
+            }
         }
     }
 
@@ -1676,7 +1675,15 @@ fn layout_shifted(
         };
         let is_frontier = frame.time_cursor.is_some() && Some(node.id) == frontier_id;
         let hue = node_hue(node);
-        let mut kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
+        // Log-scale Oklch afterlife cooling across long traces: recent steps glow at peak
+        // dual-polarity contrast while early Act I steps cool into warm readable embers.
+        let age = cutoff.saturating_sub(node.id) as f32;
+        let cool = if proof.nodes.len() > 25 {
+            (1.0 / (1.0 + 0.45 * (1.0 + age * 0.14).ln())).clamp(0.32, 1.0)
+        } else {
+            1.0
+        };
+        let mut kc = keycap_patina_colors(hue, (node_patina(node, is_frontier) * cool).clamp(0.18, 1.0));
         if in_focused_loop && cf_eff == CounterfactualEffect::Unaffected {
             // Focused β₁ persistence loop lights up in high-contrast orchid/white!
             kc.plate_hex = 0xca85eb;
