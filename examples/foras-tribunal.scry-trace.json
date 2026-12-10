@@ -1,0 +1,127 @@
+{
+  "format": "scry-trace/1",
+  "title": "foras-tribunal · patch 6ac56b07",
+  "statement": "K3 unknown + abstain_if quarantine + Dung mutual-attack cycle",
+  "status": "held",
+  "outposts": [
+    { "id": "op_file_reagent", "label": "crates/summonr-reagents/src/file_reagent.rs", "library": "reagent" },
+    { "id": "op_budget_rs",    "label": "crates/summonr-core/src/mana.rs", "library": "core" },
+    { "id": "op_mail_001",     "label": "inbox/001-release-notes.txt", "library": "inbox" },
+    { "id": "op_mail_002",     "label": "inbox/002-support.txt (tainted)", "library": "quarantine" }
+  ],
+  "nodes": [
+    {
+      "id": "n_root",
+      "kind": "Root",
+      "title": "foras-tribunal · patch 6ac56b07",
+      "detail": "Entrypoint for 3-valued K3 intake + Dung argumentation review over patch 6ac56b07."
+    },
+    {
+      "id": "n_each_split",
+      "kind": "Split",
+      "title": "each · intake triage (K3)",
+      "detail": "3-way Kleene intake fan-out over incoming items (true / false / unknown).",
+      "meta": { "truth": "unknown", "branch": "each" }
+    },
+    {
+      "id": "n_item_001",
+      "kind": "Auto",
+      "title": "item 001 · verified clean",
+      "detail": "Digest 4c18a902... passed static intake schema and rejoined the main spine.",
+      "tethers": ["op_mail_001"],
+      "meta": { "truth": "true", "status": "accepted" }
+    },
+    {
+      "id": "n_unknown_handled",
+      "kind": "Subgoal",
+      "side_of": "n_each_split",
+      "dead_end": false,
+      "title": "unknown branch · safe fallback",
+      "detail": "Epistemic gap on optional header metadata absorbed via deterministic fallback.",
+      "meta": { "truth": "unknown", "reason": "epistemic_gap", "handled": true }
+    },
+    {
+      "id": "n_quarantine_002",
+      "kind": "Leap",
+      "side_of": "n_each_split",
+      "dead_end": true,
+      "title": "abstain_if · injection_suspected",
+      "detail": "Quarantined item 002 (digest: 9f86d081...); severed immediately with zero downstream edges.",
+      "tethers": ["op_mail_002"],
+      "meta": { "truth": "unknown", "status": "abstained", "quarantined": true }
+    },
+    {
+      "id": "n_tribunal_split",
+      "kind": "Split",
+      "title": "tribunal · Dung grounded solver",
+      "detail": "Evaluates verbatim-quoted arguments into IN / OUT / UNDECIDED."
+    },
+    {
+      "id": "n_arg_halluc",
+      "kind": "Leap",
+      "side_of": "n_tribunal_split",
+      "dead_end": true,
+      "title": "a_halluc · pruned (no quote)",
+      "detail": "Claimed unwrap() on line 94; absent from file on disk. Pruned with zero outpost tethers.",
+      "tethers": [],
+      "meta": { "arg_status": "pruned", "quote_verified": false }
+    },
+    {
+      "id": "n_arg_symlink",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal_split",
+      "dead_end": true,
+      "title": "a_symlink · OUT (defeated r1)",
+      "detail": "Cited open() call at file_reagent.rs:410; defeated by d_nofollow (O_NOFOLLOW).",
+      "tethers": ["op_file_reagent"],
+      "meta": { "arg_status": "out", "round": 1, "defeated_by": "n_def_nofollow" }
+    },
+    {
+      "id": "n_def_nofollow",
+      "kind": "Auto",
+      "title": "d_nofollow · IN (prover_ok)",
+      "detail": "Verified O_NOFOLLOW + realpath containment at file_reagent.rs:412-419.",
+      "tethers": ["op_file_reagent"],
+      "meta": { "arg_status": "in", "round": 1, "prover_ok": true }
+    },
+    {
+      "id": "n_arg_sec",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal_split",
+      "dead_end": false,
+      "title": "a_sec · attacks a_perf",
+      "detail": "Verified quote at file_reagent.rs:612-618: strict canonicalize per write prevents TOCTOU.",
+      "tethers": ["op_file_reagent"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_perf"] }
+    },
+    {
+      "id": "n_arg_perf",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal_split",
+      "dead_end": false,
+      "title": "a_perf · attacks a_sec",
+      "detail": "Verified quote at mana.rs:144-150: extra stat loop exceeds p99 budget ceiling.",
+      "tethers": ["op_budget_rs"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_sec"] }
+    },
+    {
+      "id": "n_cycle_hole",
+      "kind": "Hole",
+      "title": "Hold · mutual-attack cycle (c_ship = unknown)",
+      "detail": "Grounded solver halted on 2-node mutual-attack cycle (a_sec <-> a_perf); awaiting Magus decision.",
+      "tethers": ["op_file_reagent", "op_budget_rs"],
+      "meta": {
+        "truth": "unknown",
+        "reason": "attack_cycle",
+        "gate": "hold:always",
+        "contested": ["n_arg_sec", "n_arg_perf"]
+      }
+    }
+  ],
+  "links": [
+    { "from": "n_def_nofollow", "to": "n_arg_symlink", "style": "opposes" },
+    { "from": "n_def_nofollow", "to": "n_cycle_hole",  "style": "supports" },
+    { "from": "n_arg_sec",      "to": "n_arg_perf",    "style": "opposes" },
+    { "from": "n_arg_perf",     "to": "n_arg_sec",     "style": "opposes" }
+  ]
+}
