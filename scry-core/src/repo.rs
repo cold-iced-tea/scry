@@ -1,5 +1,9 @@
+use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
+use crate::graph_math::{
+    condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
+};
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
-use crate::space::{project, project_fly, Camera, FlyCamera, LOOK_Y, PLAIN_Y};
+use crate::space::{project, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -75,6 +79,9 @@ pub struct RepoFlyFrame {
     pub t: f32,
     pub reduced_motion: bool,
     pub commit_idx: usize,
+    pub focused: Option<usize>,
+    /// Pause edge particles during camera transitions (Time-Slicing Rule #3).
+    pub camera_moving: bool,
     pub scan: Option<f32>,
 }
 
@@ -790,15 +797,46 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
     Scene { items }
 }
 
-/// First-person free-fly 3D/4D layout with Semantic Level-of-Detail (LOD):
-/// - Far (`dist > 1450`): clean architectural crate beacons & dependency zip-lines.
-/// - Mid (`dist <= 1450`): real source files bloom around the crate with filenames.
-/// - Close (`dist <= 750`): real `pub fn` / `struct` symbols materialize around nearby files.
-///
-/// Returns `(Scene, module_world_positions)` so the viewer can smoothly zip-line to any module.
+fn module_palette_hue(name: &str, kind: ModuleKind) -> PaletteHue {
+    let low = name.to_ascii_lowercase();
+    if low.contains("authority") || low.contains("auth") {
+        PaletteHue::Authority
+    } else if low.contains("panel") || low.contains("desktop") || low == "src" || low.starts_with("src/cli") {
+        PaletteHue::Mutating
+    } else if low.contains("proto") || low.contains("ritual") || low.contains("backend") {
+        PaletteHue::Foundations
+    } else if low.contains("reagent") {
+        PaletteHue::External
+    } else if low.contains("test") {
+        PaletteHue::Verified
+    } else if kind == ModuleKind::Core {
+        PaletteHue::Core
+    } else {
+        PaletteHue::Neutral
+    }
+}
+
+fn module_texton(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::Core => "■",
+        ModuleKind::Authority => "◆",
+        ModuleKind::Ui => "▲",
+        ModuleKind::Tests => "✚",
+        ModuleKind::Docs => "○",
+        ModuleKind::Other => "●",
+    }
+}
+
+/// `scry` v2 Research-Grounded 3D/4D Repository Layout:
+/// - **X:** Normalized Graph Laplacian Fiedler vector (`v2`, TF-IDF hub damped).
+/// - **Y:** Condensation DAG topological depth (Tarjan SCC, `0.0` leaves -> `1.0` clients).
+/// - **Dim 4 + 5:** 6 isoluminant OKLCH hues + dual-polarity opaque Lit-Keycap freshness patina.
+/// - **Dim 6 + 7:** Damped screen-space Stevens-corrected (`N=0.70`) keycaps + Julesz textons.
+/// - **Dim 8 + 9:** Holten B-spline bundles (`beta = 0.85 -> 0.25`) + fixed-length laminar particles.
+/// - **3-Tier Semantic LOD:** `r < 18px` texton only -> `18..56px` pill + files -> `>= 56px` symbols.
 pub fn layout_repo_fly(
     atlas: &RepoAtlas,
-    camera: &FlyCamera,
+    camera: &OrbitCamera,
     frame: &RepoFlyFrame,
 ) -> (Scene, HashMap<usize, [f32; 3]>) {
     let mut items = Vec::new();
@@ -809,325 +847,310 @@ pub fn layout_repo_fly(
     else {
         return (Scene::default(), positions);
     };
-
-    // 0. Horizon terrain grid below (`PLAIN_Y`) so flying has strong speed & altitude cues.
-    let mut grid_drawings = Vec::new();
-    let step = 400.0_f32;
-    let extent = 2400.0_f32;
-    let mut gx = -extent;
-    while gx <= extent {
-        let mut pts = Vec::new();
-        let mut gz = -extent;
-        while gz <= extent {
-            if let Some(p) = project_fly(camera, [gx, PLAIN_Y, gz], frame.w, frame.h) {
-                pts.push([p.x, p.y]);
-            } else if pts.len() >= 2 {
-                grid_drawings.push(Drawing::Path {
-                    points: std::mem::take(&mut pts),
-                    ink: Ink::Rule,
-                    alpha: 0.45,
-                    width: 0.85,
-                    dash: None,
-                });
-            } else {
-                pts.clear();
-            }
-            gz += step;
-        }
-        if pts.len() >= 2 {
-            grid_drawings.push(Drawing::Path {
-                points: pts,
-                ink: Ink::Rule,
-                alpha: 0.45,
-                width: 0.85,
-                dash: None,
-            });
-        }
-        gx += step;
+    let n = commit.modules.len();
+    if n == 0 {
+        return (Scene::default(), positions);
     }
-    let mut gz = -extent;
-    while gz <= extent {
-        let mut pts = Vec::new();
-        let mut gx2 = -extent;
-        while gx2 <= extent {
-            if let Some(p) = project_fly(camera, [gx2, PLAIN_Y, gz], frame.w, frame.h) {
-                pts.push([p.x, p.y]);
-            } else if pts.len() >= 2 {
-                grid_drawings.push(Drawing::Path {
-                    points: std::mem::take(&mut pts),
-                    ink: Ink::Rule,
-                    alpha: 0.45,
-                    width: 0.85,
-                    dash: None,
-                });
-            } else {
-                pts.clear();
+
+    // 0. Subtle ground reference grid at `PLAIN_Y` (cuts 3D disorientation on 2D monitors).
+    let mut grid_drawings = Vec::new();
+    let step = 450.0_f32;
+    let extent = 1800.0_f32;
+    let mut g = -extent;
+    while g <= extent {
+        let mut pts_x = Vec::new();
+        let mut pts_z = Vec::new();
+        let mut k = -extent;
+        while k <= extent {
+            if let Some(p) = project_target(camera, [g, PLAIN_Y, k], frame.w, frame.h) {
+                pts_x.push([p.x, p.y]);
             }
-            gx2 += step;
+            if let Some(p) = project_target(camera, [k, PLAIN_Y, g], frame.w, frame.h) {
+                pts_z.push([p.x, p.y]);
+            }
+            k += step;
         }
-        if pts.len() >= 2 {
+        if pts_x.len() >= 2 {
             grid_drawings.push(Drawing::Path {
-                points: pts,
+                points: pts_x,
                 ink: Ink::Rule,
-                alpha: 0.45,
+                alpha: 0.35,
                 width: 0.85,
                 dash: None,
             });
         }
-        gz += step;
+        if pts_z.len() >= 2 {
+            grid_drawings.push(Drawing::Path {
+                points: pts_z,
+                ink: Ink::Rule,
+                alpha: 0.35,
+                width: 0.85,
+                dash: None,
+            });
+        }
+        g += step;
     }
     items.push(SceneItem {
         target: None,
         depth: 50_000.0,
-        alpha: if frame.scan.is_some() { 0.10 } else { 0.28 },
+        alpha: if frame.scan.is_some() { 0.08 } else { 0.24 },
         centre: [frame.w * 0.5, frame.h * 0.85],
         hit_radius: 0.0,
         drawings: grid_drawings,
     });
 
-    // 1. Place crates in spacious 3D architectural zones (generous room to fly between & inside them!).
-    let layer_ys = [
-        PLAIN_Y + 180.0, // Horizon · docs & tests
-        LOOK_Y - 140.0,  // Foundations
-        LOOK_Y + 180.0,  // Core & authority
-        LOOK_Y + 500.0,  // Clients & UI
-    ];
-    let mut layers: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    // 1. Compute real Tarjan Condensation-DAG depths (Y) and Fiedler vector (X).
     let mut name_to_id: HashMap<String, usize> = HashMap::new();
     for m in &commit.modules {
-        layers[architectural_layer(&m.name, m.kind)].push(m.id);
         name_to_id.insert(m.name.clone(), m.id);
     }
-
-    let max_churn = commit.modules.iter().map(|m| m.churn).max().unwrap_or(1).max(1);
-    for (layer_idx, mod_ids) in layers.iter().enumerate() {
-        let base_y = layer_ys[layer_idx];
-        let count = mod_ids.len().max(1);
-        for (i, &mid) in mod_ids.iter().enumerate() {
-            let m = &commit.modules[mid];
-            let frac = if count == 1 {
-                0.5
-            } else {
-                i as f32 / (count - 1) as f32
-            };
-            let x = (frac - 0.5) * 2600.0;
-            let z = ((frac - 0.5).powi(2) - 0.15) * 1400.0
-                + if layer_idx.is_multiple_of(2) { -320.0 } else { 320.0 };
-            let y = if m.loc <= 0 {
-                PLAIN_Y + 45.0
-            } else {
-                base_y + ((m.churn as f32 / max_churn as f32) - 0.5) * 90.0
-            };
-            positions.insert(mid, [x, y, z]);
+    let mut dep_edges: Vec<(usize, usize)> = Vec::new();
+    let mut weighted_edges: Vec<(usize, usize, f32)> = Vec::new();
+    for (from, to) in &atlas.static_deps {
+        if let (Some(&u), Some(&v)) = (name_to_id.get(from), name_to_id.get(to)) {
+            dep_edges.push((u, v));
+            weighted_edges.push((u, v, 3.0));
         }
     }
+    for c in &commit.couplings {
+        weighted_edges.push((c.a, c.b, (c.weight as f32).ln().max(0.5)));
+    }
 
-    // 2. Real Cargo.toml dependency zip-line cables between crates.
-    for (from_name, to_name) in &atlas.static_deps {
-        let (Some(&a_id), Some(&b_id)) = (name_to_id.get(from_name), name_to_id.get(to_name)) else {
+    let dag_y = condensation_dag_depths(n, &dep_edges);
+    let fiedler_x = fiedler_vector(n, &weighted_edges, None);
+
+    // Deterministic spread along Z so nodes with similar (Fiedler, Depth) separate cleanly in 3D.
+    for m in &commit.modules {
+        let fx = fiedler_x[m.id];
+        let dy = dag_y[m.id];
+        // Use architectural fallback if a module has zero static Cargo edges (e.g. `book`, `examples`).
+        let y_norm = if dep_edges.iter().any(|&(u, v)| u == m.id || v == m.id) {
+            0.22 + dy * 0.78
+        } else {
+            architectural_layer(&m.name, m.kind) as f32 * 0.25
+        };
+        let x = fx * 1250.0 + ((m.id as f32 * 1.618).sin()) * 140.0;
+        let y = if m.loc <= 0 {
+            PLAIN_Y + 30.0
+        } else {
+            (PLAIN_Y + 210.0) + y_norm * 920.0
+        };
+        let z = ((m.id as f32 * 2.399).cos()) * 520.0;
+        positions.insert(m.id, [x, y, z]);
+    }
+
+    // Compute per-module freshness patina `p in [0, 1]` from how recently it was touched in 4D history.
+    let mut last_touched: Vec<Option<usize>> = vec![None; n];
+    let window_start = frame.commit_idx.saturating_sub(24);
+    for (ci, f) in atlas
+        .frames
+        .iter()
+        .enumerate()
+        .take(frame.commit_idx + 1)
+        .skip(window_start)
+    {
+        for m in &f.modules {
+            if m.touched && m.id < n {
+                last_touched[m.id] = Some(ci);
+            }
+        }
+    }
+    let patina_of = |id: usize| -> f32 {
+        match last_touched[id] {
+            Some(ci) => {
+                let age = frame.commit_idx.saturating_sub(ci) as f32;
+                (1.0 - age / 24.0).clamp(0.08, 1.0)
+            }
+            None => 0.06,
+        }
+    };
+
+    // 2. Holten B-Spline Dependency Bundles (`beta = 0.85` macro, `0.25` when focused)
+    //    + Fixed-Length Laminar Flow Particles (paused when camera is moving!).
+    let hub_centroid = [0.0, LOOK_Y + 80.0, 0.0];
+    for &(u, v) in &dep_edges {
+        let (Some(&pa), Some(&pb)) = (positions.get(&u), positions.get(&v)) else {
             continue;
         };
-        let (Some(&pa), Some(&pb)) = (positions.get(&a_id), positions.get(&b_id)) else {
-            continue;
-        };
-        let ma = &commit.modules[a_id];
-        let mb = &commit.modules[b_id];
+        let ma = &commit.modules[u];
+        let mb = &commit.modules[v];
         if ma.loc <= 0 || mb.loc <= 0 {
             continue;
         }
-        let active = ma.touched || mb.touched;
+        let is_focused = frame.focused == Some(u) || frame.focused == Some(v);
+        let active = ma.touched || mb.touched || is_focused;
+        let beta = if is_focused { 0.25 } else { 0.82 };
         let ctrl = [
-            (pa[0] + pb[0]) * 0.5,
-            (pa[1] + pb[1]) * 0.5 + 110.0,
-            (pa[2] + pb[2]) * 0.5 - 120.0,
+            pa,
+            [
+                (pa[0] + hub_centroid[0]) * 0.5,
+                (pa[1] + hub_centroid[1]) * 0.5 + 80.0,
+                (pa[2] + hub_centroid[2]) * 0.5,
+            ],
+            [
+                (pb[0] + hub_centroid[0]) * 0.5,
+                (pb[1] + hub_centroid[1]) * 0.5 + 80.0,
+                (pb[2] + hub_centroid[2]) * 0.5,
+            ],
+            pb,
         ];
-        let steps = 16;
-        let mut pts = Vec::new();
+        let curve3d = holten_bundle_points(&ctrl, beta, 14);
+        let mut pts2d = Vec::new();
         let mut dsum = 0.0;
-        for i in 0..=steps {
-            let s = i as f32 / steps as f32;
-            let inv = 1.0 - s;
-            let p = [
-                inv * inv * pa[0] + 2.0 * inv * s * ctrl[0] + s * s * pb[0],
-                inv * inv * pa[1] + 2.0 * inv * s * ctrl[1] + s * s * pb[1],
-                inv * inv * pa[2] + 2.0 * inv * s * ctrl[2] + s * s * pb[2],
-            ];
-            if let Some(proj) = project_fly(camera, p, frame.w, frame.h) {
-                pts.push([proj.x, proj.y]);
+        for p in curve3d {
+            if let Some(proj) = project_target(camera, p, frame.w, frame.h) {
+                pts2d.push([proj.x, proj.y]);
                 dsum += proj.depth;
             }
         }
-        if pts.len() < 2 {
+        if pts2d.len() < 2 {
             continue;
         }
+        let hue = module_palette_hue(&ma.name, ma.kind);
+        let hex = edge_hex(hue);
         let alpha = if frame.scan.is_some() {
-            if active { 0.9 } else { 0.12 }
+            if active { 0.90 } else { 0.08 }
         } else if active {
             0.85
         } else {
-            0.35
+            0.30
         };
-        let centre = pts[pts.len() / 2];
-        items.push(SceneItem {
-            target: None,
-            depth: dsum / pts.len() as f32,
-            alpha,
-            centre,
-            hit_radius: 0.0,
-            drawings: vec![Drawing::Path {
-                points: pts,
-                ink: if active { Ink::ApricotBright } else { Ink::Violet },
-                alpha: 0.85,
-                width: if active { 2.0 } else { 1.1 },
-                dash: if active { None } else { Some([5.0, 5.0]) },
-            }],
-        });
-    }
-
-    // 3. Render each module with distance-driven Semantic LOD!
-    let golden_angle = 2.399_963_2_f32;
-    for m in &commit.modules {
-        let pos = positions[&m.id];
-        let dist = camera.distance_to(pos);
-        let is_hot = m.touched || (m.churn as f32 / max_churn as f32) > 0.60;
-        let alpha = if frame.scan.is_some() {
-            if is_hot { 1.0 } else { 0.15 }
-        } else if m.loc <= 0 {
-            0.26
+        let width = if is_focused {
+            2.2
+        } else if active {
+            1.7
         } else {
-            0.96
+            1.05
         };
-        let spectral = if m.loc <= 0 {
-            Ink::Faint
-        } else if m.touched {
-            if m.delta_in_commit < 0 { Ink::Rubric } else { Ink::ApricotBright }
-        } else {
-            module_ink(m.kind)
-        };
+        let mut drawings = vec![Drawing::HexPath {
+            points: pts2d.clone(),
+            hex,
+            alpha: 0.85,
+            width,
+            dash: None,
+        }];
 
-        // 3a. Semantic LOD Tier 2 & 3: As you fly inside `dist <= 1650`, real files materialize around you!
-        if m.loc > 0 && dist <= 1650.0 {
-            let lod_alpha = ((1650.0 - dist) / 500.0).clamp(0.15, 1.0) * alpha;
-            let show_file_names = dist <= 1250.0;
-            let show_symbols = dist <= 780.0;
-
-            for (fi, (rel_path, floc)) in m.top_files.iter().take(16).enumerate() {
-                let a = fi as f32 * golden_angle + (m.id as f32) * 0.7;
-                let r = 95.0 + (fi as f32).sqrt() * 88.0;
-                let elev = ((fi as f32 * 1.1).sin()) * 110.0;
-                let fpos = [pos[0] + r * a.cos(), pos[1] + elev, pos[2] + r * a.sin()];
-                let Some(fp) = project_fly(camera, fpos, frame.w, frame.h) else {
-                    continue;
-                };
-                let mut fdraw = Vec::new();
-                if let Some(hub_p) = project_fly(camera, pos, frame.w, frame.h) {
-                    fdraw.push(Drawing::Path {
-                        points: vec![[hub_p.x, hub_p.y], [fp.x, fp.y]],
-                        ink: Ink::Rule,
-                        alpha: 0.6,
-                        width: 0.9,
-                        dash: None,
-                    });
-                }
-                let star_sz = ((10.0 + (*floc as f32).max(1.0).ln() * 1.1) * (fp.scale / 0.85))
-                    .clamp(8.0, 22.0);
-                fdraw.push(Drawing::Text {
-                    at: [fp.x, fp.y + star_sz * 0.35],
-                    text: if *floc >= 1200 { "✦" } else { "✧" }.into(),
-                    ink: if *floc >= 1500 { Ink::Violet } else { spectral },
-                    font: Font::Mono,
-                    size: star_sz,
-                    centered: true,
-                });
-                if show_file_names {
-                    let short = rel_path.rsplit('/').next().unwrap_or(rel_path);
-                    fdraw.push(Drawing::Text {
-                        at: [fp.x, fp.y - star_sz * 0.65],
-                        text: format!("{short} ({floc})"),
-                        ink: Ink::Ink,
-                        font: Font::Mono,
-                        size: 11.0,
-                        centered: true,
-                    });
-                }
-                // Semantic LOD Tier 3: Close-up real Rust `pub fn` / `struct` landmarks!
-                if show_symbols {
-                    if let Some(syms) = atlas.file_symbols.get(rel_path) {
-                        for (si, sym) in syms.iter().take(4).enumerate() {
-                            fdraw.push(Drawing::Text {
-                                at: [fp.x, fp.y + 16.0 + (si as f32) * 13.0],
-                                text: sym.clone(),
-                                ink: Ink::Dim,
-                                font: Font::Mono,
-                                size: 10.0,
-                                centered: true,
-                            });
-                        }
-                    }
-                }
-                items.push(SceneItem {
-                    target: None,
-                    depth: fp.depth,
-                    alpha: lod_alpha,
-                    centre: [fp.x, fp.y],
-                    hit_radius: 0.0,
-                    drawings: fdraw,
+        // Fixed-length laminar particle (strictly 14px!) — paused during camera movement (Rule #3).
+        if !frame.reduced_motion && !frame.camera_moving && active {
+            let phase = (frame.t * 0.35 + (u as f32) * 0.17).rem_euclid(1.0);
+            if let Some([p0, p1]) = fixed_length_particle(&pts2d, phase, 14.0) {
+                drawings.push(Drawing::HexPath {
+                    points: vec![p0, p1],
+                    hex: 0xf4f7ec,
+                    alpha: 0.95,
+                    width: width + 1.4,
+                    dash: None,
                 });
             }
         }
 
-        // 3b. Module beacon (always visible in front of camera).
-        let Some(proj) = project_fly(camera, pos, frame.w, frame.h) else {
+        let centre = pts2d[pts2d.len() / 2];
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / pts2d.len() as f32,
+            alpha,
+            centre,
+            hit_radius: 0.0,
+            drawings,
+        });
+    }
+
+    // 3. Render each module as an Opaque Lit-Keycap with 3-Tier Hysteretic Semantic LOD!
+    let golden_angle = 2.399_963_2_f32;
+    let max_loc = commit.modules.iter().map(|m| m.loc).max().unwrap_or(1).max(1) as f32;
+
+    for m in &commit.modules {
+        let pos = positions[&m.id];
+        let Some(proj) = project_target(camera, pos, frame.w, frame.h) else {
             continue;
         };
-        let mag_r = (6.5 + (m.loc as f32).max(1.0).ln() * 1.4).clamp(6.0, 22.0);
-        let pulse = if m.touched && !frame.reduced_motion {
-            4.5 * (frame.t * 3.0).sin().abs()
+        let patina = patina_of(m.id);
+        let is_focused = frame.focused == Some(m.id);
+        let hue = module_palette_hue(&m.name, m.kind);
+        let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina });
+
+        let alpha = if frame.scan.is_some() {
+            if m.touched || patina > 0.65 || is_focused {
+                1.0
+            } else {
+                0.16
+            }
+        } else if m.loc <= 0 {
+            0.25
+        } else {
+            1.0
+        };
+
+        // Stevens' inverse area correction (`N = 0.70`) + damped screen-space billboarding so 1/Z
+        // perspective never lies about module magnitude!
+        let loc_frac = (m.loc.max(1) as f32 / max_loc).clamp(0.02, 1.0);
+        let stevens_r = 12.0 + loc_frac.powf(0.45) * 18.0;
+        let persp_damped = (proj.scale / 0.42).clamp(0.65, 2.2);
+        let r_px = (stevens_r * persp_damped).clamp(11.0, 44.0);
+
+        // 3-Tier Semantic LOD thresholds (LOD 0 < 18px, LOD 1 18..34px, LOD 2 >= 34px or focused).
+        let lod = if is_focused || r_px >= 34.0 {
+            2
+        } else if r_px >= 18.0 {
+            1
+        } else {
+            0
+        };
+
+        // Floor drop-shadow anchor on `PLAIN_Y` (Piringer et al. 2004).
+        let mut drawings = Vec::new();
+        if m.loc > 0 {
+            if let Some(floor_p) =
+                project_target(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h)
+            {
+                drawings.push(Drawing::Path {
+                    points: vec![[proj.x, proj.y], [floor_p.x, floor_p.y]],
+                    ink: Ink::Faint,
+                    alpha: 0.30,
+                    width: 0.85,
+                    dash: Some([2.0, 5.0]),
+                });
+                drawings.push(Drawing::Dot {
+                    at: [floor_p.x, floor_p.y],
+                    radius: 2.2,
+                    ink: Ink::Faint,
+                });
+            }
+        }
+
+        // Transient 3 Hz, low-amplitude oscillation for active commit alert!
+        let jiggle_y = if m.touched && !frame.reduced_motion && !frame.camera_moving {
+            2.2 * (frame.t * std::f32::consts::TAU * 3.0).sin()
         } else {
             0.0
         };
-        let mut drawings = Vec::new();
-        if let Some(floor_p) = project_fly(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h) {
-            drawings.push(Drawing::Path {
-                points: vec![[proj.x, proj.y], [floor_p.x, floor_p.y]],
-                ink: Ink::Faint,
-                alpha: 0.35,
-                width: 0.9,
-                dash: Some([2.0, 5.0]),
-            });
-        }
-        drawings.push(Drawing::Dot {
-            at: [proj.x, proj.y],
-            radius: mag_r + 5.0 + pulse,
-            ink: if m.touched {
-                if m.delta_in_commit < 0 { Ink::Rubric } else { Ink::Apricot }
-            } else {
-                Ink::VioletDeep
-            },
-        });
-        drawings.push(Drawing::Text {
-            at: [proj.x, proj.y + 7.0],
-            text: if m.loc <= 0 { "·" } else { "✦" }.into(),
-            ink: spectral,
-            font: Font::Mono,
-            size: (mag_r * 1.5).clamp(14.0, 26.0),
-            centered: true,
-        });
+
         let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
-        let label = if m.loc <= 0 {
-            format!("{short_name} (extinct)")
-        } else if m.loc >= 1000 {
-            format!("{short_name} · {:.1}k", m.loc as f32 / 1000.0)
+        let (cap_w, cap_h, cap_text, font_sz) = if lod == 0 {
+            // LOD 0: Compact Julesz texton keycap — zero text clutter!
+            (r_px * 1.45, r_px * 1.45, module_texton(m.kind).to_string(), (r_px * 0.8).clamp(11.0, 18.0))
         } else {
-            format!("{short_name} · {}", m.loc)
+            // LOD 1 & 2: Lit keycap pill badge (`■ summonr-core · 42.1k`).
+            let loc_tag = if m.loc <= 0 {
+                "extinct".into()
+            } else if m.loc >= 1000 {
+                format!("{:.1}k", m.loc as f32 / 1000.0)
+            } else {
+                format!("{}", m.loc)
+            };
+            let label = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
+            let w = (label.len() as f32 * 7.4 + 18.0).clamp(64.0, 230.0);
+            (w, 26.0, label, 11.5)
         };
-        drawings.push(Drawing::Text {
-            at: [proj.x, proj.y - mag_r - 12.0],
-            text: label,
-            ink: if m.touched { Ink::Ink } else { Ink::Ink2 },
-            font: Font::SmallCaps,
-            size: 13.0,
-            centered: true,
+
+        drawings.push(Drawing::Keycap {
+            at: [proj.x, proj.y + jiggle_y],
+            size: [cap_w, cap_h],
+            plate_hex: kc.plate_hex,
+            border_hex: kc.border_hex,
+            fg_hex: kc.fg_hex,
+            glyph: cap_text,
+            font_size: font_sz,
         });
 
         items.push(SceneItem {
@@ -1135,9 +1158,79 @@ pub fn layout_repo_fly(
             depth: proj.depth,
             alpha,
             centre: [proj.x, proj.y],
-            hit_radius: (mag_r + 12.0).max(24.0),
+            hit_radius: (cap_w * 0.5).max(22.0),
             drawings,
         });
+
+        // LOD 1 & 2: Unfold internal files (and at LOD 2, real Rust symbols!) around this cluster.
+        if lod >= 1 && m.loc > 0 {
+            let max_files = if lod == 2 { 10 } else { 5 };
+            for (fi, (rel_path, floc)) in m.top_files.iter().take(max_files).enumerate() {
+                let a = fi as f32 * golden_angle + (m.id as f32) * 0.5;
+                let r = if lod == 2 {
+                    120.0 + (fi as f32).sqrt() * 105.0
+                } else {
+                    85.0 + (fi as f32).sqrt() * 65.0
+                };
+                let elev = ((fi as f32 * 1.2).sin()) * 85.0;
+                let fpos = [pos[0] + r * a.cos(), pos[1] + elev, pos[2] + r * a.sin()];
+                let Some(fp) = project_target(camera, fpos, frame.w, frame.h) else {
+                    continue;
+                };
+                let f_kc = keycap_patina_colors(hue, (patina * 0.85).max(0.18));
+                let short = rel_path.rsplit('/').next().unwrap_or(rel_path);
+                let mut fdraw = vec![Drawing::Path {
+                    points: vec![[proj.x, proj.y], [fp.x, fp.y]],
+                    ink: Ink::Rule,
+                    alpha: 0.55,
+                    width: 0.9,
+                    dash: None,
+                }];
+                if lod == 2 {
+                    let pill = format!("{short} ({floc})");
+                    let pw = (pill.len() as f32 * 6.6 + 14.0).clamp(56.0, 190.0);
+                    fdraw.push(Drawing::Keycap {
+                        at: [fp.x, fp.y],
+                        size: [pw, 20.0],
+                        plate_hex: f_kc.plate_hex,
+                        border_hex: f_kc.border_hex,
+                        fg_hex: f_kc.fg_hex,
+                        glyph: pill,
+                        font_size: 10.0,
+                    });
+                    if let Some(syms) = atlas.file_symbols.get(rel_path) {
+                        for (si, sym) in syms.iter().take(3).enumerate() {
+                            fdraw.push(Drawing::Text {
+                                at: [fp.x, fp.y + 22.0 + (si as f32) * 12.0],
+                                text: sym.clone(),
+                                ink: Ink::Dim,
+                                font: Font::Mono,
+                                size: 9.5,
+                                centered: true,
+                            });
+                        }
+                    }
+                } else {
+                    fdraw.push(Drawing::Keycap {
+                        at: [fp.x, fp.y],
+                        size: [14.0, 14.0],
+                        plate_hex: f_kc.plate_hex,
+                        border_hex: f_kc.border_hex,
+                        fg_hex: f_kc.fg_hex,
+                        glyph: "·".into(),
+                        font_size: 10.0,
+                    });
+                }
+                items.push(SceneItem {
+                    target: None,
+                    depth: fp.depth,
+                    alpha: alpha * 0.92,
+                    centre: [fp.x, fp.y],
+                    hit_radius: 0.0,
+                    drawings: fdraw,
+                });
+            }
+        }
     }
 
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));

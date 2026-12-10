@@ -1,7 +1,7 @@
 use crate::paint::{render_scene, Fonts};
 use gpui::{prelude::*, *};
 use scry_core::{
-    hit_scene, layout_repo_fly, FlyCamera, Ink, RepoAtlas, RepoFlyFrame, Scene, Target,
+    hit_scene, layout_repo_fly, Ink, OrbitCamera, RepoAtlas, RepoFlyFrame, Scene, Target,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -10,6 +10,16 @@ use std::time::{Duration, Instant};
 struct Drag {
     last: Point<Pixels>,
     distance: f32,
+}
+
+/// Smooth parabolic POI Focus-Fly transition (van Wijk & Nuij 2003, ~500 ms).
+struct FocusFly {
+    from_target: [f32; 3],
+    to_target: [f32; 3],
+    from_dist: f32,
+    to_dist: f32,
+    started: Instant,
+    duration_s: f32,
 }
 
 fn ink_rgba(ink: Ink, alpha: f32) -> Rgba {
@@ -25,11 +35,12 @@ pub struct RepoView {
     pub playing_4d: bool,
     pub hud_hidden: bool,
     pub selected: Option<usize>,
+    pub focused: Option<usize>,
     pub reduced_motion: bool,
-    pub camera: FlyCamera,
+    pub camera: OrbitCamera,
     pub scene: Rc<Scene>,
     module_positions: HashMap<usize, [f32; 3]>,
-    fly_target: Option<[f32; 3]>,
+    focus_fly: Option<FocusFly>,
     held_keys: HashSet<String>,
     boost: bool,
     drag: Option<Drag>,
@@ -61,11 +72,12 @@ impl RepoView {
             playing_4d: false,
             hud_hidden: false,
             selected,
+            focused: None,
             reduced_motion,
-            camera: FlyCamera::default(),
+            camera: OrbitCamera::default(),
             scene: Rc::new(Scene::default()),
             module_positions: HashMap::new(),
-            fly_target: None,
+            focus_fly: None,
             held_keys: HashSet::new(),
             boost: false,
             drag: None,
@@ -80,6 +92,13 @@ impl RepoView {
         view
     }
 
+    fn nearest_module_dist(&self) -> f32 {
+        self.module_positions
+            .values()
+            .map(|&p| self.camera.distance_to(p))
+            .fold(2400.0_f32, f32::min)
+    }
+
     fn start_loop(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -88,8 +107,11 @@ impl RepoView {
             let ok = this.update(cx, |v, cx| {
                 let mut changed = false;
 
-                // 60fps smooth WASD + Q/E free-flight!
-                let speed = if v.boost { 46.0 } else { 20.0 };
+                // 1. Distance-field speed-scaled WASD + Q/E translation (fast across open space,
+                //    automatically micro-precise inside dense module clusters).
+                let d_near = v.nearest_module_dist();
+                let base_speed = (d_near * 0.018).clamp(4.0, 44.0);
+                let speed = if v.boost { base_speed * 2.1 } else { base_speed };
                 let mut fwd = 0.0_f32;
                 let mut right = 0.0_f32;
                 let mut up = 0.0_f32;
@@ -106,36 +128,42 @@ impl RepoView {
                     right -= speed;
                 }
                 if v.held_keys.contains("e") {
-                    up += speed * 0.85;
+                    up += speed * 0.8;
                 }
                 if v.held_keys.contains("q") {
-                    up -= speed * 0.85;
+                    up -= speed * 0.8;
                 }
                 if fwd != 0.0 || right != 0.0 || up != 0.0 {
-                    v.fly_target = None;
-                    v.camera.move_local(fwd, right, up);
+                    v.focus_fly = None;
+                    v.camera.pan_local(fwd, right, up);
                     changed = true;
                 }
 
-                // Smooth zip-line glide toward selected module (`G` or click-to-fly).
-                if let Some(target) = v.fly_target {
-                    let dx = target[0] - v.camera.pos[0];
-                    let dy = target[1] - v.camera.pos[1];
-                    let dz = target[2] - v.camera.pos[2];
-                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    if dist < 18.0 {
-                        v.camera.pos = target;
-                        v.fly_target = None;
-                    } else {
-                        v.camera.pos[0] += dx * 0.10;
-                        v.camera.pos[1] += dy * 0.10;
-                        v.camera.pos[2] += dz * 0.10;
+                // 2. Smooth parabolic POI Focus-Fly transition (~520 ms).
+                if let Some(ref anim) = v.focus_fly {
+                    let u = (anim.started.elapsed().as_secs_f32() / anim.duration_s).clamp(0.0, 1.0);
+                    // Smoothstep easing + subtle parabolic arc pull-out in the middle.
+                    let s = u * u * (3.0 - 2.0 * u);
+                    let arc_lift = 180.0 * (4.0 * u * (1.0 - u));
+                    v.camera.target = [
+                        anim.from_target[0] + (anim.to_target[0] - anim.from_target[0]) * s,
+                        anim.from_target[1] + (anim.to_target[1] - anim.from_target[1]) * s,
+                        anim.from_target[2] + (anim.to_target[2] - anim.from_target[2]) * s,
+                    ];
+                    v.camera.dist = anim.from_dist + (anim.to_dist - anim.from_dist) * s + arc_lift;
+                    if u >= 1.0 {
+                        v.camera.target = anim.to_target;
+                        v.camera.dist = anim.to_dist;
+                        v.focus_fly = None;
                     }
                     changed = true;
                 }
 
-                // 4D commit playback.
-                if v.playing_4d && v.last_step_at.elapsed() >= Duration::from_millis(400) {
+                // 3. 4D commit playback (pauses during camera transitions per Time-Slicing Rule #3).
+                if v.playing_4d
+                    && v.focus_fly.is_none()
+                    && v.last_step_at.elapsed() >= Duration::from_millis(420)
+                {
                     v.last_step_at = Instant::now();
                     let max_idx = v.atlas.frames.len().saturating_sub(1);
                     if v.commit_idx >= max_idx {
@@ -189,17 +217,31 @@ impl RepoView {
         self.commit_idx = (self.commit_idx as isize + delta).clamp(0, max_idx) as usize;
     }
 
-    pub fn fly_to_module(&mut self, id: usize) {
+    /// van Wijk & Nuij POI Logarithmic Focus-Fly into an orbit anchor around module `id` (LOD 2).
+    pub fn focus_fly_to(&mut self, id: usize) {
         let Some(&pos) = self.module_positions.get(&id) else {
             return;
         };
-        // Stand ~460 units in front of the module so its files & Rust symbols bloom right around you!
-        self.fly_target = Some([pos[0], pos[1] + 55.0, pos[2] + 480.0]);
-        self.camera.yaw = 0.0;
-        self.camera.pitch = -0.08;
+        self.selected = Some(id);
+        self.focused = Some(id);
+        if self.reduced_motion {
+            self.camera.target = pos;
+            self.camera.dist = 620.0;
+            self.focus_fly = None;
+        } else {
+            self.focus_fly = Some(FocusFly {
+                from_target: self.camera.target,
+                to_target: pos,
+                from_dist: self.camera.dist,
+                to_dist: 620.0,
+                started: Instant::now(),
+                duration_s: 0.52,
+            });
+        }
     }
 
     fn begin_drag(&mut self, pos: Point<Pixels>) {
+        self.focus_fly = None;
         self.drag = Some(Drag {
             last: pos,
             distance: 0.0,
@@ -214,7 +256,8 @@ impl RepoView {
         let dy: f32 = (ev.position.y - drag.last.y).into();
         drag.last = ev.position;
         drag.distance += dx.hypot(dy);
-        self.camera.look(-dx * 0.0045, -dy * 0.0045);
+        // Turntable orbit (Roll = 0° strictly enforced).
+        self.camera.turn(-dx * 0.0055, dy * 0.0055);
         cx.notify();
     }
 
@@ -227,11 +270,7 @@ impl RepoView {
             let y: f32 = pos.y.into();
             let top_off = if self.hud_hidden { 0.0 } else { 52.0 };
             if let Some(Target::Node(id)) = hit_scene(&self.scene, x, y - top_off) {
-                let already = self.selected == Some(id);
-                self.selected = Some(id);
-                if already {
-                    self.fly_to_module(id);
-                }
+                self.focus_fly_to(id);
                 cx.notify();
             }
         }
@@ -257,21 +296,21 @@ impl RepoView {
                             .font_family(fonts.display.clone())
                             .text_size(px(22.0))
                             .text_color(rgb(Ink::Ink.hex()))
-                            .child(format!("Scry Fly · {}", self.atlas.name)),
+                            .child(format!("Scry v2 · {}", self.atlas.name)),
                     )
                     .child(
                         div()
                             .px_2()
                             .py(px(2.0))
                             .rounded_sm()
-                            .bg(ink_rgba(Ink::Apricot, 0.14))
+                            .bg(ink_rgba(Ink::Violet, 0.14))
                             .border_1()
-                            .border_color(rgb(Ink::Apricot.hex()))
+                            .border_color(rgb(Ink::Violet.hex()))
                             .font_family(fonts.mono.clone())
                             .text_size(px(10.0))
-                            .text_color(rgb(Ink::Apricot.hex()))
+                            .text_color(rgb(Ink::Violet.hex()))
                             .child(format!(
-                                "POV · {:.1}k LOC",
+                                "MAPPER · {:.1}k LOC",
                                 commit.total_loc as f32 / 1000.0
                             )),
                     ),
@@ -281,7 +320,7 @@ impl RepoView {
                     .font_family(fonts.mono.clone())
                     .text_size(px(11.0))
                     .text_color(rgb(Ink::Faint.hex()))
-                    .child("WASD fly · Q/E alt · Shift boost · Drag look · G zip-line · Space scan · H hud · Esc quit"),
+                    .child("Click Focus-Fly · Drag orbit · Wheel log-zoom · WASD/QE pan · Space scan · p 4D · H hud · R reset"),
             )
     }
 
@@ -372,7 +411,7 @@ impl RepoView {
             .py_5()
             .gap_5();
 
-        // 1. Selected Module + Zip-line button
+        // 1. Selected / Focused Module
         let mut mod_box = div()
             .flex()
             .flex_col()
@@ -385,15 +424,10 @@ impl RepoView {
                     .font_family(fonts.small_caps.clone())
                     .text_size(px(12.0))
                     .text_color(rgb(Ink::Violet.hex()))
-                    .child("TARGET ZONE"),
+                    .child("FOCUSED CLUSTER"),
             );
         if let Some(m) = self.selected.and_then(|id| commit.modules.get(id)) {
             let mid = m.id;
-            let dist = self
-                .module_positions
-                .get(&mid)
-                .map(|&p| self.camera.distance_to(p) as i32)
-                .unwrap_or(0);
             mod_box = mod_box
                 .child(
                     div()
@@ -408,13 +442,13 @@ impl RepoView {
                         .text_size(px(11.0))
                         .text_color(rgb(Ink::Dim.hex()))
                         .child(format!(
-                            "{} lines · {} files · {}m away",
-                            m.loc, m.files, dist
+                            "{} lines · {} files · {} commits touched",
+                            m.loc, m.files, m.churn
                         )),
                 )
                 .child(
                     div()
-                        .id("btn-zipline")
+                        .id("btn-focus-fly")
                         .cursor_pointer()
                         .px_3()
                         .py_1()
@@ -426,10 +460,10 @@ impl RepoView {
                         .text_size(px(12.0))
                         .text_color(rgb(Ink::ApricotBright.hex()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fly_to_module(mid);
+                            this.focus_fly_to(mid);
                             cx.notify();
                         }))
-                        .child("Zip-Line Here (G)"),
+                        .child("Focus-Fly Here (G)"),
                 );
             if !m.top_files.is_empty() {
                 let mut files_el = div()
@@ -457,7 +491,7 @@ impl RepoView {
         }
         col = col.child(mod_box);
 
-        // 2. Outgoing dependencies (clickable zip-line jumps!)
+        // 2. Clickable Cargo.toml dependency jumps
         if let Some(m) = self.selected.and_then(|id| commit.modules.get(id)) {
             let mut deps_box = div()
                 .flex()
@@ -471,7 +505,7 @@ impl RepoView {
                         .font_family(fonts.small_caps.clone())
                         .text_size(px(12.0))
                         .text_color(rgb(Ink::Apricot.hex()))
-                        .child("ZIP-LINE CONNECTIONS"),
+                        .child("DEPENDENCY EDGES (CLICK TO FLY)"),
                 );
             let mut found = 0usize;
             for (from, to) in &self.atlas.static_deps {
@@ -501,8 +535,7 @@ impl RepoView {
                                 .text_size(px(11.0))
                                 .text_color(rgb(Ink::Ink2.hex()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selected = Some(target_id);
-                                    this.fly_to_module(target_id);
+                                    this.focus_fly_to(target_id);
                                     cx.notify();
                                 }))
                                 .child(format!("{arrow} {}", nm.name)),
@@ -522,7 +555,7 @@ impl RepoView {
             col = col.child(deps_box);
         }
 
-        // 3. Active 4D Commit
+        // 3. Active 4D Commit + Axis legend
         col = col.child(
             div()
                 .flex()
@@ -533,7 +566,7 @@ impl RepoView {
                         .font_family(fonts.small_caps.clone())
                         .text_size(px(12.0))
                         .text_color(rgb(Ink::Dim.hex()))
-                        .child("4D COMMIT"),
+                        .child("AXES · X=FIEDLER · Y=DAG DEPTH"),
                 )
                 .child(
                     div()
@@ -567,12 +600,16 @@ impl Render for RepoView {
         let canvas_w = (f32::from(vp.width) - rail_w).max(320.0);
         let canvas_h = (f32::from(vp.height) - chrome_h).max(240.0);
 
+        let camera_moving =
+            self.focus_fly.is_some() || self.drag.is_some() || !self.held_keys.is_empty();
         let frame = RepoFlyFrame {
             w: canvas_w,
             h: canvas_h,
             t: self.started_at.elapsed().as_secs_f32(),
             reduced_motion: self.reduced_motion,
             commit_idx: self.commit_idx,
+            focused: self.focused,
+            camera_moving,
             scan: self.scan_progress(),
         };
         let (scene, positions) = layout_repo_fly(&self.atlas, &self.camera, &frame);
@@ -592,7 +629,16 @@ impl Render for RepoView {
                 this.boost = ev.keystroke.modifiers.shift;
                 let k = ev.keystroke.key.as_str();
                 match k {
-                    "escape" => window.remove_window(),
+                    "escape" => {
+                        if this.focused.is_some() {
+                            this.focused = None;
+                            this.focus_fly = None;
+                            this.camera.reset();
+                            cx.notify();
+                        } else {
+                            window.remove_window();
+                        }
+                    }
                     "w" | "a" | "s" | "d" | "q" | "e" | "up" | "down" | "left" | "right" => {
                         this.held_keys.insert(k.to_string());
                     }
@@ -602,7 +648,7 @@ impl Render for RepoView {
                     }
                     "g" => {
                         if let Some(id) = this.selected {
-                            this.fly_to_module(id);
+                            this.focus_fly_to(id);
                             cx.notify();
                         }
                     }
@@ -623,7 +669,8 @@ impl Render for RepoView {
                         cx.notify();
                     }
                     "r" => {
-                        this.fly_target = None;
+                        this.focused = None;
+                        this.focus_fly = None;
                         this.camera.reset();
                         cx.notify();
                     }
@@ -667,30 +714,16 @@ impl Render for RepoView {
                                     )
                                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                                         let dy = match ev.delta {
-                                            ScrollDelta::Lines(p) => p.y * 85.0,
-                                            ScrollDelta::Pixels(p) => f32::from(p.y) * 1.6,
+                                            ScrollDelta::Lines(p) => p.y,
+                                            ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
                                         };
-                                        this.fly_target = None;
-                                        this.camera.move_local(dy, 0.0, 0.0);
+                                        this.focus_fly = None;
+                                        // Logarithmic POI zoom (Mackinlay et al. 1990).
+                                        let factor = if dy > 0.0 { 0.88 } else { 1.14 };
+                                        this.camera.zoom_log(factor);
                                         cx.notify();
                                     }))
-                                    .child(render_scene(scene, selected, fonts.clone()))
-                                    // Minimalist center reticle for first-person flight orientation
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .font_family(fonts.mono.clone())
-                                                    .text_size(px(14.0))
-                                                    .text_color(ink_rgba(Ink::Faint, 0.45))
-                                                    .child("+"),
-                                            ),
-                                    ),
+                                    .child(render_scene(scene, selected, fonts.clone())),
                             )
                             .when(!self.hud_hidden, |el| {
                                 el.child(self.render_timebar(&fonts, cx))

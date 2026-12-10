@@ -109,6 +109,86 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                                     color(*ink, item.alpha * alpha),
                                 );
                             }
+                            Drawing::HexPath {
+                                points,
+                                hex,
+                                alpha,
+                                width,
+                                dash,
+                            } => {
+                                let col = Rgba {
+                                    a: item.alpha * alpha,
+                                    ..rgb(*hex)
+                                };
+                                paint_path(window, origin, points, *width, *dash, col);
+                            }
+                            Drawing::Keycap {
+                                at: [x, y],
+                                size: [w, h],
+                                plate_hex,
+                                border_hex,
+                                fg_hex,
+                                glyph,
+                                font_size,
+                            } => {
+                                let rect = Bounds::new(
+                                    origin + point(px(x - w * 0.5), px(y - h * 0.5)),
+                                    size(px(*w), px(*h)),
+                                );
+                                // Strictly opaque shield (`alpha >= 0.96` scaled by item_alpha) so
+                                // background splines never contaminate OKLCH hue/patina!
+                                let plate_col = Rgba {
+                                    a: (0.96 * item.alpha).clamp(0.0, 1.0),
+                                    ..rgb(*plate_hex)
+                                };
+                                let border_col = Rgba {
+                                    a: item.alpha.clamp(0.0, 1.0),
+                                    ..rgb(*border_hex)
+                                };
+                                window.paint_quad(
+                                    quad(
+                                        rect,
+                                        Corners::all(px(4.0)),
+                                        plate_col,
+                                        Edges::all(px(1.2)),
+                                        border_col,
+                                        BorderStyle::Solid,
+                                    ),
+                                );
+                                if !glyph.is_empty() {
+                                    let text = glyph.replace(['\n', '\r'], " ");
+                                    let run = TextRun {
+                                        len: text.len(),
+                                        font: font(fonts.font_for(Font::Mono)),
+                                        color: Rgba {
+                                            a: item.alpha.clamp(0.0, 1.0),
+                                            ..rgb(*fg_hex)
+                                        }
+                                        .into(),
+                                        background_color: None,
+                                        underline: None,
+                                        strikethrough: None,
+                                    };
+                                    let line = window.text_system().shape_line(
+                                        text.into(),
+                                        px(*font_size),
+                                        &[run],
+                                        None,
+                                    );
+                                    let _ = line.paint(
+                                        origin
+                                            + point(
+                                                px(*x) - line.width / 2.0,
+                                                px(*y - font_size * 0.65),
+                                            ),
+                                        px(*font_size),
+                                        TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
                             Drawing::Dot {
                                 at: [x, y],
                                 radius,

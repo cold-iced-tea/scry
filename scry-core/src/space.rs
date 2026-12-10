@@ -147,3 +147,81 @@ pub fn project_fly(cam: &FlyCamera, p: [f32; 3], w: f32, h: f32) -> Option<Proje
         depth,
     })
 }
+
+/// Hybrid Anchor-Orbit + POI Focus-Fly + Distance-Scaled WASD camera (`Roll = 0°` strictly enforced).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitCamera {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            target: [0.0, LOOK_Y + 60.0, 0.0],
+            yaw: -0.22,
+            pitch: 0.28,
+            dist: 2450.0,
+        }
+    }
+}
+
+impl OrbitCamera {
+    pub fn eye(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [
+            self.target[0] + self.dist * sy * cp,
+            self.target[1] + self.dist * sp,
+            self.target[2] + self.dist * cy * cp,
+        ]
+    }
+
+    pub fn turn(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw += dyaw;
+        self.pitch = (self.pitch + dpitch).clamp(-1.45, 1.45);
+    }
+
+    /// Logarithmic POI zoom: step proportional to current distance (Mackinlay et al. 1990).
+    pub fn zoom_log(&mut self, factor: f32) {
+        self.dist = (self.dist * factor).clamp(240.0, 5600.0);
+    }
+
+    /// Camera-relative horizontal/vertical pan with soft bounding-sphere tether (`2.5x`).
+    pub fn pan_local(&mut self, forward: f32, right: f32, up: f32) {
+        let (sy, cy) = self.yaw.sin_cos();
+        // Forward on XZ plane is (-sy, -cy); right on XZ plane is (cy, -sy).
+        self.target[0] += -sy * forward + cy * right;
+        self.target[1] += up;
+        self.target[2] += -cy * forward - sy * right;
+        // Soft bounding sphere tether so user never gets lost in empty void.
+        let r = (self.target[0].powi(2) + (self.target[1] - LOOK_Y).powi(2) + self.target[2].powi(2))
+            .sqrt();
+        if r > 2600.0 {
+            let s = 2600.0 / r;
+            self.target[0] *= s;
+            self.target[1] = LOOK_Y + (self.target[1] - LOOK_Y) * s;
+            self.target[2] *= s;
+        }
+    }
+
+    pub fn distance_to(&self, p: [f32; 3]) -> f32 {
+        let e = self.eye();
+        ((p[0] - e[0]).powi(2) + (p[1] - e[1]).powi(2) + (p[2] - e[2]).powi(2)).sqrt()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+pub fn project_target(cam: &OrbitCamera, p: [f32; 3], w: f32, h: f32) -> Option<Projected> {
+    let fly = FlyCamera {
+        pos: cam.eye(),
+        yaw: cam.yaw,
+        pitch: -cam.pitch,
+    };
+    project_fly(&fly, p, w, h)
+}

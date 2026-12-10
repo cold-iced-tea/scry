@@ -54,10 +54,27 @@ pub enum Drawing {
         width: f32,
         dash: Option<[f32; 2]>,
     },
+    HexPath {
+        points: Vec<[f32; 2]>,
+        hex: u32,
+        alpha: f32,
+        width: f32,
+        dash: Option<[f32; 2]>,
+    },
     Dot {
         at: [f32; 2],
         radius: f32,
         ink: Ink,
+    },
+    /// Opaque filled character-cell keycap (OKLCH patina shield + 1px border + dual-polarity glyph).
+    Keycap {
+        at: [f32; 2],
+        size: [f32; 2],
+        plate_hex: u32,
+        border_hex: u32,
+        fg_hex: u32,
+        glyph: String,
+        font_size: f32,
     },
     Text {
         at: [f32; 2],

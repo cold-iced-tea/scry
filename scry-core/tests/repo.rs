@@ -70,7 +70,7 @@ fn indexes_real_scry_repo_itself() {
 #[test]
 fn fly_camera_forward_and_right_match_screen_axes_at_every_yaw() {
     use scry_core::{project_fly, FlyCamera};
-    for &yaw in &[0.0_f32, 0.9, 1.57, -1.57, 3.14] {
+    for &yaw in &[0.0_f32, 0.9, 1.57, -1.57, std::f32::consts::PI] {
         let cam = FlyCamera {
             pos: [100.0, 200.0, 300.0],
             yaw,
@@ -95,4 +95,38 @@ fn fly_camera_forward_and_right_match_screen_axes_at_every_yaw() {
         let p_right = project_fly(&cam, ahead_right, 1000.0, 800.0).expect("ahead right");
         assert!(p_right.x > 550.0, "yaw={yaw} right projected to x={}", p_right.x);
     }
+}
+
+#[test]
+fn oklch_palette_and_graph_math_match_research_spec() {
+    use scry_core::{
+        condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
+        keycap_patina_colors, PaletteHue,
+    };
+    // Fresh keycap flips foreground to dark `#090b09`-like ink; stale keeps tinted bright ink.
+    let fresh = keycap_patina_colors(PaletteHue::Authority, 1.0);
+    let stale = keycap_patina_colors(PaletteHue::Authority, 0.0);
+    assert_ne!(fresh.plate_hex, stale.plate_hex);
+    assert!(fresh.fg_hex < 0x202020, "fresh plate must stamp dark ink");
+    assert!(stale.fg_hex > 0x606060, "stale plate must keep bright tinted ink");
+
+    // Condensation DAG: 2 -> 1 -> 0 (0 is leaf 0.0, 2 is top client 1.0).
+    let depths = condensation_dag_depths(3, &[(2, 1), (1, 0)]);
+    assert!((depths[0] - 0.0).abs() < 1e-4);
+    assert!((depths[1] - 0.5).abs() < 1e-4);
+    assert!((depths[2] - 1.0).abs() < 1e-4);
+
+    // Fiedler vector separates two loosely coupled cliques {0,1} and {2,3}.
+    let fv = fiedler_vector(4, &[(0, 1, 5.0), (2, 3, 5.0), (1, 2, 0.2)], None);
+    assert!(fv[0].signum() == fv[1].signum());
+    assert!(fv[2].signum() == fv[3].signum());
+    assert_ne!(fv[0].signum(), fv[2].signum());
+
+    // Holten bundling + fixed-length particle preserves exact segment length.
+    let pts3 = holten_bundle_points(&[[0.0, 0.0, 0.0], [50.0, 100.0, 0.0], [100.0, 0.0, 0.0]], 0.85, 10);
+    assert_eq!(pts3.len(), 11);
+    let pts2: Vec<[f32; 2]> = pts3.iter().map(|p| [p[0], p[1]]).collect();
+    let seg = fixed_length_particle(&pts2, 0.3, 14.0).expect("particle");
+    let len = (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+    assert!((len - 14.0).abs() < 2.0, "len={len}");
 }
