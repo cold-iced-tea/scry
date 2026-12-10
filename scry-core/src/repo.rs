@@ -62,6 +62,8 @@ pub struct RepoAtlas {
     pub static_deps: Vec<(String, String)>,
     /// Public symbols (`fn`, `struct`, `enum`) per relative file path for close-up Semantic LOD.
     pub file_symbols: HashMap<String, Vec<String>>,
+    /// Top file-to-file co-change pairs `(file_a, file_b, co_commits)` folded across git renames.
+    pub file_co_changes: Vec<(String, String, u32)>,
     /// Deterministic Hilbert-seeded Power-Diagram Voronoi floor (zero reflow across all commits!).
     pub voronoi_cells: Vec<VoronoiCell>,
 }
@@ -141,13 +143,38 @@ fn module_ink(kind: ModuleKind) -> Ink {
     }
 }
 
-/// Parse `git log --numstat --reverse --format="COMMIT|%h|%at|%s"` output into a 4D `RepoAtlas`.
+/// Parse git `--numstat -M` path specs:
+/// - `old/path.rs => new/path.rs`
+/// - `prefix/{old => new}/suffix.rs` (including empty side `{ => crates/x}/src/a.rs`)
+/// - plain `path/to/file.rs`
+fn parse_numstat_rename(raw: &str) -> (Option<String>, String) {
+    if let (Some(lbrace), Some(rbrace)) = (raw.find('{'), raw.rfind('}')) {
+        if lbrace < rbrace {
+            let inside = &raw[lbrace + 1..rbrace];
+            if let Some((old_mid, new_mid)) = inside.split_once(" => ") {
+                let prefix = &raw[..lbrace];
+                let suffix = &raw[rbrace + 1..];
+                let join = |mid: &str| {
+                    let s = format!("{prefix}{mid}{suffix}");
+                    s.replace("//", "/").trim_start_matches('/').to_string()
+                };
+                return (Some(join(old_mid)), join(new_mid));
+            }
+        }
+    }
+    if let Some((old_p, new_p)) = raw.split_once(" => ") {
+        return (Some(old_p.trim().to_string()), new_p.trim().to_string());
+    }
+    (None, raw.to_string())
+}
+
+/// Parse `git log --numstat -M --reverse --format="COMMIT|%h|%at|%s"` output into a 4D `RepoAtlas`.
 pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     struct RawCommit {
         hash: String,
         timestamp: i64,
         subject: String,
-        changes: Vec<(String, i64, i64)>,
+        changes: Vec<(Option<String>, String, i64, i64)>,
     }
 
     let mut raw_commits: Vec<RawCommit> = Vec::new();
@@ -172,19 +199,42 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
             let (Ok(added), Ok(deleted)) = (a.parse::<i64>(), d.parse::<i64>()) else {
                 continue;
             };
+            let (old_opt, new_path) = parse_numstat_rename(file);
             // Skip lockfiles so LOC reflects real source/docs.
-            if file.ends_with("Cargo.lock") || file.ends_with("package-lock.json") {
+            if new_path.ends_with("Cargo.lock") || new_path.ends_with("package-lock.json") {
                 continue;
             }
-            cur.changes.push((file.to_string(), added, deleted));
+            cur.changes.push((old_opt, new_path, added, deleted));
         }
     }
 
-    // Assign stable IDs to every module encountered across history.
+    // Build transitive rename map `old_path -> final_head_path` so pre-split churn
+    // (e.g. `src/core/*` -> `crates/summonr-core/src/core/*`) folds into the current module.
+    let mut rename_map: HashMap<String, String> = HashMap::new();
+    for c in &raw_commits {
+        for (old_opt, new_path, _, _) in &c.changes {
+            if let Some(old_p) = old_opt {
+                if old_p != new_path {
+                    for target in rename_map.values_mut() {
+                        if target == old_p {
+                            *target = new_path.clone();
+                        }
+                    }
+                    rename_map.insert(old_p.clone(), new_path.clone());
+                }
+            }
+        }
+    }
+    let resolve_path = |p: &str| -> String {
+        rename_map.get(p).cloned().unwrap_or_else(|| p.to_string())
+    };
+
+    // Assign stable IDs to every canonical module encountered across history.
     let mut mod_ids: BTreeMap<String, usize> = BTreeMap::new();
     for c in &raw_commits {
-        for (file, _, _) in &c.changes {
-            let m = module_for_path(file);
+        for (_, file, _, _) in &c.changes {
+            let canonical = resolve_path(file);
+            let m = module_for_path(&canonical);
             if !mod_ids.contains_key(&m) {
                 let id = mod_ids.len();
                 mod_ids.insert(m, id);
@@ -202,20 +252,35 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     let mut file_loc: HashMap<String, i64> = HashMap::new();
     let mut mod_churn: Vec<u32> = vec![0; id_to_name.len()];
     let mut pair_weights: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut file_pair_weights: HashMap<(String, String), u32> = HashMap::new();
     let mut frames: Vec<CommitFrame> = Vec::with_capacity(raw_commits.len());
 
     for (idx, c) in raw_commits.into_iter().enumerate() {
         let mut commit_added = 0_i64;
         let mut commit_deleted = 0_i64;
         let mut mod_delta: HashMap<usize, i64> = HashMap::new();
+        let mut touched_files: Vec<String> = Vec::new();
 
-        for (file, added, deleted) in c.changes {
+        for (_, file, added, deleted) in c.changes {
+            let canonical = resolve_path(&file);
             commit_added += added;
             commit_deleted += deleted;
-            let entry = file_loc.entry(file.clone()).or_insert(0);
+            let entry = file_loc.entry(canonical.clone()).or_insert(0);
             *entry = (*entry + added - deleted).max(0);
-            let mid = mod_ids[&module_for_path(&file)];
+            let mid = mod_ids[&module_for_path(&canonical)];
             *mod_delta.entry(mid).or_insert(0) += added - deleted;
+            touched_files.push(canonical);
+        }
+        touched_files.sort();
+        touched_files.dedup();
+        // Skip mega-commits (>40 files, e.g. repo-wide renames/format passes) for file-level co-change signal.
+        if touched_files.len() <= 40 {
+            for i in 0..touched_files.len() {
+                for j in (i + 1)..touched_files.len() {
+                    let key = (touched_files[i].clone(), touched_files[j].clone());
+                    *file_pair_weights.entry(key).or_insert(0) += 1;
+                }
+            }
         }
 
         let mut touched_ids: Vec<usize> = mod_delta.keys().copied().collect();
@@ -311,12 +376,21 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     let mut sites = seed_sites_hilbert(&id_to_name, &peak_loc, &floor_rect);
     let voronoi_cells = solve_voronoi_level(&floor_rect, &mut sites);
 
+    let mut file_co_changes: Vec<(String, String, u32)> = file_pair_weights
+        .into_iter()
+        .filter(|(_, w)| *w >= 2)
+        .map(|((a, b), w)| (a, b, w))
+        .collect();
+    file_co_changes.sort_by_key(|x| std::cmp::Reverse(x.2));
+    file_co_changes.truncate(500);
+
     RepoAtlas {
         name: name.to_string(),
         path: path.to_string(),
         frames,
         static_deps: Vec::new(),
         file_symbols: HashMap::new(),
+        file_co_changes,
         voronoi_cells,
     }
 }
@@ -505,6 +579,7 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
             "log",
             &limit,
             "--numstat",
+            "-M",
             "--reverse",
             "--format=COMMIT|%h|%at|%s",
         ])
@@ -529,6 +604,60 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         return Err("no commits found in repository".into());
     }
     atlas.static_deps = discover_cargo_deps(repo_path);
+    // Hard invariant: only files present in HEAD may contribute to the latest frame's
+    // active `top_modules` / `top_files`. Deleted paths belong strictly in `extinct_lots`.
+    if let Ok(ls_out) = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["ls-tree", "-r", "--name-only", "HEAD"])
+        .output()
+    {
+        if ls_out.status.success() {
+            let head_files: HashSet<String> = String::from_utf8_lossy(&ls_out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if let Some(latest) = atlas.frames.last_mut() {
+                let mut total_loc = 0_i64;
+                for m in &mut latest.modules {
+                    m.top_files.retain(|(p, _)| head_files.contains(p));
+                    // Recompute actual HEAD LOC/file count for modules present in HEAD.
+                    let head_mod_files: Vec<(String, i64)> = head_files
+                        .iter()
+                        .filter(|p| module_for_path(p) == m.name)
+                        .filter(|p| !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json"))
+                        .filter_map(|p| {
+                            let bytes = std::fs::read(repo_path.join(p)).ok()?;
+                            if bytes.contains(&0) {
+                                return None;
+                            }
+                            let lines = bytes.iter().filter(|&&b| b == b'\n').count() as i64;
+                            Some((p.clone(), lines.max(1)))
+                        })
+                        .collect();
+                    if head_mod_files.is_empty() {
+                        m.loc = 0;
+                        m.files = 0;
+                        m.top_files.clear();
+                    } else {
+                        let mut sorted = head_mod_files;
+                        sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
+                        m.files = sorted.len() as u32;
+                        m.loc = sorted.iter().map(|(_, l)| *l).sum();
+                        sorted.truncate(24);
+                        m.top_files = sorted;
+                    }
+                    total_loc += m.loc;
+                }
+                latest.total_loc = total_loc;
+            }
+            atlas
+                .file_co_changes
+                .retain(|(a, b, _)| head_files.contains(a) && head_files.contains(b));
+        }
+    }
     if let Some(latest) = atlas.frames.last() {
         atlas.file_symbols = scan_file_symbols(repo_path, latest);
     }

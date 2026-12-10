@@ -182,6 +182,14 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
                 json!({ "peer": peer, "co_commits": c.weight })
             })
             .collect();
+        let focused_file_set: HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        let file_co_changes: Vec<Value> = atlas
+            .file_co_changes
+            .iter()
+            .filter(|(a, b, _)| focused_file_set.contains(a.as_str()) || focused_file_set.contains(b.as_str()))
+            .take(18)
+            .map(|(a, b, w)| json!({ "a": a, "b": b, "co_commits": w }))
+            .collect();
         Some(json!({
             "module": m.name,
             "loc": m.loc,
@@ -191,6 +199,7 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
             "co_change_ghosts": focused_ghosts,
             "top_files": top_files,
             "intra_crate_uses": intra,
+            "file_co_changes": file_co_changes,
         }))
     });
 
