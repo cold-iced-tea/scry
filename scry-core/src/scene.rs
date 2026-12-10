@@ -1764,7 +1764,11 @@ fn layout_shifted(
         let mut ward_closed = ward_pts.clone();
         ward_closed.push(ward_pts[0]);
 
-        let short_name = outpost.name.rsplit('/').next().unwrap_or(&outpost.name);
+        let short_name = if outpost.name.len() <= 28 {
+            outpost.name.as_str()
+        } else {
+            outpost.name.rsplit('/').next().unwrap_or(&outpost.name)
+        };
         let label_text = if is_poisoned_outpost {
             format!("☠ POISONED [{}] {short_name}", outpost.library)
         } else if !dense_outposts || full_label_outposts.contains(&outpost.id) {
@@ -1878,7 +1882,7 @@ fn layout_shifted(
             .copied()
             .unwrap_or(CounterfactualEffect::Unaffected);
         let in_focused_loop = focused_loop.is_some_and(|lp| lp.contains(&node.id));
-        let alpha = if in_focused_loop {
+        let alpha = if in_focused_loop || node.open_hole {
             1.0
         } else {
             match cf_eff {
@@ -1979,7 +1983,9 @@ fn layout_shifted(
             } else {
                 format!("{cf_prefix}{} {}", node_glyph(node), node.title)
             };
-            let worth = if node.open_hole || is_frontier {
+            let worth = if node.open_hole {
+                10_000.0 // Open human obligations NEVER disappear from Boundary Rails!
+            } else if is_frontier {
                 1000.0
             } else if cycle_ring.contains(&node.id) || node.dead_end {
                 700.0

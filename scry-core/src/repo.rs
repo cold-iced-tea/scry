@@ -289,12 +289,17 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     // Precompute deterministic Hilbert-seeded Power-Diagram Voronoi floor using each module's
     // peak LOC across history so scrubbing across commits has 0% layout reflow and deleted
     // modules remain visible in place as darkened disused lots.
-    let mut peak_loc = vec![120.0_f64; id_to_name.len()];
+    let mut peak_loc = vec![0.0_f64; id_to_name.len()];
     for f in &frames {
         for m in &f.modules {
             if m.id < peak_loc.len() {
-                peak_loc[m.id] = peak_loc[m.id].max((m.loc.max(0) as f64).powf(0.72).max(40.0));
+                peak_loc[m.id] = peak_loc[m.id].max((m.loc.max(0) as f64).powf(0.82));
             }
+        }
+    }
+    for w in &mut peak_loc {
+        if *w < 12.0 {
+            *w = 12.0;
         }
     }
     let floor_rect = [
@@ -363,12 +368,34 @@ fn scan_file_symbols(repo_path: &Path, latest: &CommitFrame) -> HashMap<String, 
     map
 }
 
-/// Scan `Cargo.toml` manifests in a workspace to extract real crate-to-crate dependency edges.
+/// Scan `Cargo.toml` manifests in a workspace to extract real crate-to-crate dependency edges,
+/// resolving both `[package] name = "..."` and relative `{ path = "../..." }` dependencies
+/// as well as root `[[bin]] path = "crates/<dir>/..."` targets (e.g. `ripgrep`).
 fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
     let mut manifests: Vec<(String, std::path::PathBuf)> = Vec::new();
     let root_toml = repo_path.join("Cargo.toml");
     if root_toml.is_file() {
-        manifests.push(("src".into(), root_toml));
+        let mut root_owner = "src".to_string();
+        if let Ok(text) = std::fs::read_to_string(&root_toml) {
+            let mut in_bin = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with("[[bin]]") {
+                    in_bin = true;
+                } else if t.starts_with('[') {
+                    in_bin = false;
+                } else if in_bin && t.starts_with("path") && t.contains('=') {
+                    if let Some(val) = extract_quoted_value(t) {
+                        let m = module_for_path(val);
+                        if m != "(root)" {
+                            root_owner = m;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        manifests.push((root_owner, root_toml));
     }
     for parent in ["crates", "panels"] {
         let dir = repo_path.join(parent);
@@ -383,33 +410,89 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
         }
     }
 
-    // Build lookup from crate package name -> module key (e.g., "summonr-core" -> "crates/summonr-core").
+    // Build lookup from crate package name (both dir name and `[package] name = "..."`) -> module key.
     let mut pkg_to_mod: HashMap<String, String> = HashMap::new();
-    for (mod_key, _) in &manifests {
+    for (mod_key, toml_path) in &manifests {
         if let Some(pkg) = mod_key.rsplit('/').next() {
             pkg_to_mod.insert(pkg.to_string(), mod_key.clone());
         }
+        if let Ok(text) = std::fs::read_to_string(toml_path) {
+            let mut in_pkg = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if t == "[package]" {
+                    in_pkg = true;
+                } else if t.starts_with('[') {
+                    in_pkg = false;
+                } else if in_pkg && t.starts_with("name") && t.contains('=') {
+                    if let Some(pkg_name) = extract_quoted_value(t) {
+                        pkg_to_mod.insert(pkg_name.to_string(), mod_key.clone());
+                    }
+                    break;
+                }
+            }
+        }
     }
 
+    let canon_root = repo_path.canonicalize().ok();
     let mut edges = Vec::new();
     for (from_mod, toml_path) in &manifests {
         let Ok(text) = std::fs::read_to_string(toml_path) else {
             continue;
         };
+        let toml_dir = toml_path.parent().unwrap_or(repo_path);
+        let mut in_deps = false;
         for line in text.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with('#') || !trimmed.contains('=') {
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                in_deps = trimmed.contains("dependencies");
+                continue;
+            }
+            if !in_deps || !trimmed.contains('=') {
                 continue;
             }
             let dep_key = trimmed.split('=').next().unwrap_or("").trim();
-            if let Some(target_mod) = pkg_to_mod.get(dep_key) {
-                if target_mod != from_mod && !edges.iter().any(|e| e == &(from_mod.clone(), target_mod.clone())) {
-                    edges.push((from_mod.clone(), target_mod.clone()));
+            // 1. Resolve explicit `{ path = "..." }` relative to this Cargo.toml.
+            let mut resolved_target: Option<String> = None;
+            if let Some(path_pos) = trimmed.find("path") {
+                if let Some(rel) = extract_quoted_value(&trimmed[path_pos..]) {
+                    let joined = toml_dir.join(rel);
+                    if let (Some(ref root_c), Ok(target_c)) = (&canon_root, joined.canonicalize()) {
+                        if let Ok(stripped) = target_c.strip_prefix(root_c) {
+                            let s = stripped.to_string_lossy().replace('\\', "/");
+                            let candidate = module_for_path(&format!("{s}/lib.rs"));
+                            if candidate != "(root)" {
+                                resolved_target = Some(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+            // 2. Fallback to `[package] name` / directory name lookup.
+            if resolved_target.is_none() {
+                resolved_target = pkg_to_mod.get(dep_key).cloned();
+            }
+            if let Some(target_mod) = resolved_target {
+                if &target_mod != from_mod
+                    && !edges.iter().any(|e| e == &(from_mod.clone(), target_mod.clone()))
+                {
+                    edges.push((from_mod.clone(), target_mod));
                 }
             }
         }
     }
     edges
+}
+
+fn extract_quoted_value(s: &str) -> Option<&str> {
+    let (_, rhs) = s.split_once('=')?;
+    let q1 = rhs.find('"')?;
+    let rest = &rhs[q1 + 1..];
+    let q2 = rest.find('"')?;
+    Some(&rest[..q2])
 }
 
 /// Index a real local Git repository into a 4D `RepoAtlas` (last `max_commits` commits).

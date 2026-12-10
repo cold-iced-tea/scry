@@ -78,7 +78,7 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                 let origin = bounds.origin;
                 for item in &scene.items {
                     let is_sel = selected.is_some() && selected == item.target;
-                    if is_sel {
+                    if is_sel && item.depth > -500.0 {
                         let r = (item.hit_radius + 4.0).max(16.0);
                         window.paint_quad(
                             fill(

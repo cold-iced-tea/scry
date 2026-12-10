@@ -622,7 +622,15 @@ impl ScryView {
                         this.toggle_compare();
                         cx.notify();
                     }))
-                    .child("Compare Human vs AI (C)"),
+                    .child(if self.proof.theorem.starts_with("raft") {
+                        "Compare Jitter Baseline (C)"
+                    } else if self.proof.theorem.starts_with("siege-of-hall") {
+                        "Compare Passing Baseline (C)"
+                    } else if self.proof.theorem.starts_with("Nat.") {
+                        "Compare Human vs AI (C)"
+                    } else {
+                        "Compare Ghost Baseline (C)"
+                    }),
             )
     }
 
