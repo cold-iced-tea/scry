@@ -1055,15 +1055,44 @@ pub fn layout_repo_fly(
         });
     }
 
-    // 3. Render each module as an Opaque Lit-Keycap with 3-Tier Hysteretic Semantic LOD!
+    // 3. Render each module as an Opaque Lit-Keycap with 3-Tier Semantic LOD
+    //    and 2D screen-space AABB collision culling so file cards never pile up!
     let golden_angle = 2.399_963_2_f32;
     let max_loc = commit.modules.iter().map(|m| m.loc).max().unwrap_or(1).max(1) as f32;
 
-    for m in &commit.modules {
+    // Determine which single cluster (if any) earns LOD 2 full file+symbol unfold:
+    // either the explicitly focused cluster, or the single closest cluster when zoomed in tightly.
+    let nearest_close = commit
+        .modules
+        .iter()
+        .filter(|m| m.loc > 0)
+        .filter_map(|m| {
+            let p = project_target(camera, positions[&m.id], frame.w, frame.h)?;
+            (p.depth < 820.0).then_some((m.id, p.depth))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id);
+    let unfold_id = frame.focused.or(nearest_close);
+
+    // Track occupied 2D screen rects `[x0, y0, x1, y1]` (nearest-first) to cull overlapping labels.
+    let mut placed_boxes: Vec<[f32; 4]> = Vec::new();
+    let overlaps_any = |boxes: &[[f32; 4]], b: [f32; 4]| -> bool {
+        boxes
+            .iter()
+            .any(|o| b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])
+    };
+
+    // Sort module indices near-to-far so closer keycaps win screen-space real estate.
+    let mut projected_mods: Vec<(usize, crate::space::Projected)> = commit
+        .modules
+        .iter()
+        .filter_map(|m| Some((m.id, project_target(camera, positions[&m.id], frame.w, frame.h)?)))
+        .collect();
+    projected_mods.sort_by(|a, b| a.1.depth.total_cmp(&b.1.depth));
+
+    for (mid, proj) in &projected_mods {
+        let m = &commit.modules[*mid];
         let pos = positions[&m.id];
-        let Some(proj) = project_target(camera, pos, frame.w, frame.h) else {
-            continue;
-        };
         let patina = patina_of(m.id);
         let is_focused = frame.focused == Some(m.id);
         let hue = module_palette_hue(&m.name, m.kind);
@@ -1082,16 +1111,16 @@ pub fn layout_repo_fly(
         };
 
         // Stevens' inverse area correction (`N = 0.70`) + damped screen-space billboarding so 1/Z
-        // perspective never lies about module magnitude!
+        // perspective never lies about module magnitude.
         let loc_frac = (m.loc.max(1) as f32 / max_loc).clamp(0.02, 1.0);
         let stevens_r = 12.0 + loc_frac.powf(0.45) * 18.0;
         let persp_damped = (proj.scale / 0.42).clamp(0.65, 2.2);
         let r_px = (stevens_r * persp_damped).clamp(11.0, 44.0);
 
-        // 3-Tier Semantic LOD thresholds (LOD 0 < 18px, LOD 1 18..34px, LOD 2 >= 34px or focused).
-        let lod = if is_focused || r_px >= 34.0 {
+        // LOD 2 = focused (or zoomed-in nearest) cluster; LOD 1 = pill badge; LOD 0 = texton only.
+        let lod = if unfold_id == Some(m.id) {
             2
-        } else if r_px >= 18.0 {
+        } else if r_px >= 16.0 {
             1
         } else {
             0
@@ -1106,7 +1135,7 @@ pub fn layout_repo_fly(
                 drawings.push(Drawing::Path {
                     points: vec![[proj.x, proj.y], [floor_p.x, floor_p.y]],
                     ink: Ink::Faint,
-                    alpha: 0.30,
+                    alpha: 0.28,
                     width: 0.85,
                     dash: Some([2.0, 5.0]),
                 });
@@ -1118,7 +1147,7 @@ pub fn layout_repo_fly(
             }
         }
 
-        // Transient 3 Hz, low-amplitude oscillation for active commit alert!
+        // Transient 3 Hz, low-amplitude oscillation for active commit alert.
         let jiggle_y = if m.touched && !frame.reduced_motion && !frame.camera_moving {
             2.2 * (frame.t * std::f32::consts::TAU * 3.0).sin()
         } else {
@@ -1127,10 +1156,13 @@ pub fn layout_repo_fly(
 
         let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
         let (cap_w, cap_h, cap_text, font_sz) = if lod == 0 {
-            // LOD 0: Compact Julesz texton keycap — zero text clutter!
-            (r_px * 1.45, r_px * 1.45, module_texton(m.kind).to_string(), (r_px * 0.8).clamp(11.0, 18.0))
+            (
+                r_px * 1.45,
+                r_px * 1.45,
+                module_texton(m.kind).to_string(),
+                (r_px * 0.8).clamp(11.0, 18.0),
+            )
         } else {
-            // LOD 1 & 2: Lit keycap pill badge (`■ summonr-core · 42.1k`).
             let loc_tag = if m.loc <= 0 {
                 "extinct".into()
             } else if m.loc >= 1000 {
@@ -1142,6 +1174,15 @@ pub fn layout_repo_fly(
             let w = (label.len() as f32 * 7.4 + 18.0).clamp(64.0, 230.0);
             (w, 26.0, label, 11.5)
         };
+
+        // Reserve this module keycap's screen rect (with 4px margin) so child cards never paint over it.
+        let pad = 4.0;
+        placed_boxes.push([
+            proj.x - cap_w * 0.5 - pad,
+            proj.y + jiggle_y - cap_h * 0.5 - pad,
+            proj.x + cap_w * 0.5 + pad,
+            proj.y + jiggle_y + cap_h * 0.5 + pad,
+        ]);
 
         drawings.push(Drawing::Keycap {
             at: [proj.x, proj.y + jiggle_y],
@@ -1161,74 +1202,112 @@ pub fn layout_repo_fly(
             hit_radius: (cap_w * 0.5).max(22.0),
             drawings,
         });
+    }
 
-        // LOD 1 & 2: Unfold internal files (and at LOD 2, real Rust symbols!) around this cluster.
-        if lod >= 1 && m.loc > 0 {
-            let max_files = if lod == 2 { 10 } else { 5 };
-            for (fi, (rel_path, floc)) in m.top_files.iter().take(max_files).enumerate() {
-                let a = fi as f32 * golden_angle + (m.id as f32) * 0.5;
-                let r = if lod == 2 {
-                    120.0 + (fi as f32).sqrt() * 105.0
-                } else {
-                    85.0 + (fi as f32).sqrt() * 65.0
-                };
-                let elev = ((fi as f32 * 1.2).sin()) * 85.0;
-                let fpos = [pos[0] + r * a.cos(), pos[1] + elev, pos[2] + r * a.sin()];
-                let Some(fp) = project_target(camera, fpos, frame.w, frame.h) else {
-                    continue;
-                };
-                let f_kc = keycap_patina_colors(hue, (patina * 0.85).max(0.18));
-                let short = rel_path.rsplit('/').next().unwrap_or(rel_path);
-                let mut fdraw = vec![Drawing::Path {
-                    points: vec![[proj.x, proj.y], [fp.x, fp.y]],
-                    ink: Ink::Rule,
-                    alpha: 0.55,
-                    width: 0.9,
-                    dash: None,
-                }];
-                if lod == 2 {
+    // 4. Unfold internal files + symbols ONLY for the single focused / zoomed-in cluster,
+    //    with 2D screen-space collision culling so cards and signatures never overlap!
+    if let Some(uid) = unfold_id {
+        if let Some((_, proj)) = projected_mods.iter().find(|(id, _)| *id == uid) {
+            let m = &commit.modules[uid];
+            if m.loc > 0 {
+                let pos = positions[&m.id];
+                let patina = patina_of(m.id);
+                let hue = module_palette_hue(&m.name, m.kind);
+                let f_kc = keycap_patina_colors(hue, (patina * 0.88).max(0.28));
+                let alpha = if frame.scan.is_some() { 1.0 } else { 0.96 };
+
+                for (fi, (rel_path, floc)) in m.top_files.iter().take(10).enumerate() {
+                    let a = fi as f32 * golden_angle + (m.id as f32) * 0.5;
+                    let r = 155.0 + (fi as f32).sqrt() * 135.0;
+                    let elev = ((fi as f32 * 1.2).sin()) * 110.0;
+                    let fpos = [pos[0] + r * a.cos(), pos[1] + elev, pos[2] + r * a.sin()];
+                    let Some(fp) = project_target(camera, fpos, frame.w, frame.h) else {
+                        continue;
+                    };
+                    let short = rel_path.rsplit('/').next().unwrap_or(rel_path);
                     let pill = format!("{short} ({floc})");
-                    let pw = (pill.len() as f32 * 6.6 + 14.0).clamp(56.0, 190.0);
-                    fdraw.push(Drawing::Keycap {
-                        at: [fp.x, fp.y],
-                        size: [pw, 20.0],
-                        plate_hex: f_kc.plate_hex,
-                        border_hex: f_kc.border_hex,
-                        fg_hex: f_kc.fg_hex,
-                        glyph: pill,
-                        font_size: 10.0,
-                    });
-                    if let Some(syms) = atlas.file_symbols.get(rel_path) {
-                        for (si, sym) in syms.iter().take(3).enumerate() {
-                            fdraw.push(Drawing::Text {
-                                at: [fp.x, fp.y + 22.0 + (si as f32) * 12.0],
-                                text: sym.clone(),
-                                ink: Ink::Dim,
-                                font: Font::Mono,
-                                size: 9.5,
-                                centered: true,
-                            });
+                    let pw = (pill.len() as f32 * 6.6 + 14.0).clamp(56.0, 195.0);
+                    let syms = atlas.file_symbols.get(rel_path);
+                    let sym_count = syms.map(|s| s.len().min(3)).unwrap_or(0);
+                    let card_h = 22.0 + sym_count as f32 * 12.5;
+
+                    let card_box = [
+                        fp.x - pw * 0.5 - 6.0,
+                        fp.y - 12.0 - 4.0,
+                        fp.x + pw * 0.5 + 6.0,
+                        fp.y - 12.0 + card_h + 4.0,
+                    ];
+                    let pill_only_box = [
+                        fp.x - pw * 0.5 - 5.0,
+                        fp.y - 14.0,
+                        fp.x + pw * 0.5 + 5.0,
+                        fp.y + 14.0,
+                    ];
+
+                    let mut fdraw = vec![Drawing::Path {
+                        points: vec![[proj.x, proj.y], [fp.x, fp.y]],
+                        ink: Ink::Rule,
+                        alpha: 0.62,
+                        width: 0.95,
+                        dash: None,
+                    }];
+
+                    if !overlaps_any(&placed_boxes, card_box) {
+                        placed_boxes.push(card_box);
+                        fdraw.push(Drawing::Keycap {
+                            at: [fp.x, fp.y],
+                            size: [pw, 20.0],
+                            plate_hex: f_kc.plate_hex,
+                            border_hex: f_kc.border_hex,
+                            fg_hex: f_kc.fg_hex,
+                            glyph: pill,
+                            font_size: 10.0,
+                        });
+                        if let Some(syms) = syms {
+                            for (si, sym) in syms.iter().take(3).enumerate() {
+                                fdraw.push(Drawing::Text {
+                                    at: [fp.x, fp.y + 22.0 + (si as f32) * 12.0],
+                                    text: sym.clone(),
+                                    ink: Ink::Dim,
+                                    font: Font::Mono,
+                                    size: 9.5,
+                                    centered: true,
+                                });
+                            }
                         }
+                    } else if !overlaps_any(&placed_boxes, pill_only_box) {
+                        placed_boxes.push(pill_only_box);
+                        fdraw.push(Drawing::Keycap {
+                            at: [fp.x, fp.y],
+                            size: [pw, 20.0],
+                            plate_hex: f_kc.plate_hex,
+                            border_hex: f_kc.border_hex,
+                            fg_hex: f_kc.fg_hex,
+                            glyph: pill,
+                            font_size: 10.0,
+                        });
+                    } else {
+                        // Crowded spot: demote to a crisp non-overlapping satellite dot.
+                        fdraw.push(Drawing::Keycap {
+                            at: [fp.x, fp.y],
+                            size: [12.0, 12.0],
+                            plate_hex: f_kc.plate_hex,
+                            border_hex: f_kc.border_hex,
+                            fg_hex: f_kc.fg_hex,
+                            glyph: "·".into(),
+                            font_size: 9.0,
+                        });
                     }
-                } else {
-                    fdraw.push(Drawing::Keycap {
-                        at: [fp.x, fp.y],
-                        size: [14.0, 14.0],
-                        plate_hex: f_kc.plate_hex,
-                        border_hex: f_kc.border_hex,
-                        fg_hex: f_kc.fg_hex,
-                        glyph: "·".into(),
-                        font_size: 10.0,
+
+                    items.push(SceneItem {
+                        target: None,
+                        depth: fp.depth,
+                        alpha,
+                        centre: [fp.x, fp.y],
+                        hit_radius: 0.0,
+                        drawings: fdraw,
                     });
                 }
-                items.push(SceneItem {
-                    target: None,
-                    depth: fp.depth,
-                    alpha: alpha * 0.92,
-                    centre: [fp.x, fp.y],
-                    hit_radius: 0.0,
-                    drawings: fdraw,
-                });
             }
         }
     }
