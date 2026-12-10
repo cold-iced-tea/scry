@@ -55,14 +55,14 @@ impl RepoView {
             atlas,
             commit_idx,
             playing_4d: false,
-            orbit_cinema: !reduced_motion,
+            orbit_cinema: false,
             hud_hidden: false,
             selected,
             reduced_motion,
             camera: Camera {
-                yaw: -0.5,
-                pitch: 0.42,
-                dist: 3050.0,
+                yaw: -0.18,
+                pitch: 0.22,
+                dist: 2750.0,
             },
             scene: Rc::new(Scene::default()),
             drag: None,
@@ -538,9 +538,9 @@ impl Render for RepoView {
                     }
                     "r" => {
                         this.camera = Camera {
-                            yaw: -0.5,
-                            pitch: 0.42,
-                            dist: 3050.0,
+                            yaw: -0.18,
+                            pitch: 0.22,
+                            dist: 2750.0,
                         };
                         cx.notify();
                     }
