@@ -226,7 +226,7 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
             let mut top = std::mem::take(&mut mod_files[mid]);
             top.sort_by_key(|a| std::cmp::Reverse(a.1));
             let files = top.len() as u32;
-            top.truncate(6);
+            top.truncate(24);
             modules.push(ModuleSnapshot {
                 id: mid,
                 name: mname.clone(),
@@ -304,7 +304,11 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
     Ok(atlas)
 }
 
-/// 3D/4D Constellation layout for a `RepoAtlas` at `frame.commit_idx`.
+/// 3D/4D Intricate Code Sculpture layout for a `RepoAtlas` at `frame.commit_idx`.
+///
+/// Renders a polar astrolabe shore plain, a central spinning character-cell core,
+/// each crate/module as a 3D golden-angle phyllotaxis crystal bloom of its real files,
+/// and vaulted hierarchical coupling arches weaving through the canopy.
 pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) -> Scene {
     let mut items = Vec::new();
     let Some(commit) = atlas
@@ -314,31 +318,41 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
         return Scene::default();
     };
 
-    // 0. 3D reference shore grid (deleted/zero-LOC modules rest here as graveyard embers).
-    let shore_alpha = if frame.scan.is_some() { 0.12 } else { 0.24 };
-    let grid_x = [-1200.0_f32, -800.0, -400.0, 0.0, 400.0, 800.0, 1200.0];
-    let grid_z = [-900.0_f32, -600.0, -300.0, 0.0, 300.0, 600.0, 900.0];
+    let spin = if frame.reduced_motion {
+        0.0
+    } else {
+        frame.t * 0.06
+    };
+
+    // 0. Polar astrolabe shore plain below the sculpture (concentric rings + 12 azimuth spokes).
+    let shore_alpha = if frame.scan.is_some() { 0.10 } else { 0.28 };
     let mut shore = Vec::new();
-    for &gx in &grid_x {
-        let p0 = project(camera, [gx, PLAIN_Y, -900.0], frame.w, frame.h);
-        let p1 = project(camera, [gx, PLAIN_Y, 900.0], frame.w, frame.h);
+    for &ring_r in &[360.0_f32, 720.0, 1080.0, 1440.0] {
+        let segs = 64;
+        let mut pts = Vec::with_capacity(segs + 1);
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let p = project(camera, [ring_r * a.cos(), PLAIN_Y, ring_r * a.sin()], frame.w, frame.h);
+            pts.push([p.x, p.y]);
+        }
         shore.push(Drawing::Path {
-            points: vec![[p0.x, p0.y], [p1.x, p1.y]],
+            points: pts,
             ink: Ink::Rule,
-            alpha: 0.75,
+            alpha: 0.72,
             width: 0.9,
-            dash: None,
+            dash: if ring_r > 1100.0 { Some([3.0, 5.0]) } else { None },
         });
     }
-    for &gz in &grid_z {
-        let p0 = project(camera, [-1200.0, PLAIN_Y, gz], frame.w, frame.h);
-        let p1 = project(camera, [1200.0, PLAIN_Y, gz], frame.w, frame.h);
+    for i in 0..12 {
+        let a = (i as f32 / 12.0) * std::f32::consts::TAU;
+        let p0 = project(camera, [180.0 * a.cos(), PLAIN_Y, 180.0 * a.sin()], frame.w, frame.h);
+        let p1 = project(camera, [1440.0 * a.cos(), PLAIN_Y, 1440.0 * a.sin()], frame.w, frame.h);
         shore.push(Drawing::Path {
             points: vec![[p0.x, p0.y], [p1.x, p1.y]],
             ink: Ink::Rule,
-            alpha: 0.75,
-            width: 0.9,
-            dash: None,
+            alpha: 0.45,
+            width: 0.8,
+            dash: Some([2.0, 6.0]),
         });
     }
     items.push(SceneItem {
@@ -350,38 +364,82 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
         drawings: shore,
     });
 
+    // 0b. Central spinning character-cell astrolabe heart (3 orthogonal meridian rings).
+    let heart_y = LOOK_Y + 40.0;
+    let heart_r = 175.0_f32;
+    let ring_glyphs = ["·", ":", "∘", "◇", "·", ":"];
+    for ring_idx in 0..3 {
+        let tilt = (ring_idx as f32) * (std::f32::consts::PI / 3.0) + spin * 1.4;
+        let segs = 36;
+        let mut pts = Vec::with_capacity(segs + 1);
+        let mut dsum = 0.0;
+        let mut ring_drawings = Vec::new();
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU + spin * (if ring_idx == 1 { -1.2 } else { 0.9 });
+            let rx = heart_r * a.cos();
+            let ry = heart_r * a.sin() * tilt.cos();
+            let rz = heart_r * a.sin() * tilt.sin();
+            let p = project(camera, [rx, heart_y + ry, rz], frame.w, frame.h);
+            pts.push([p.x, p.y]);
+            dsum += p.depth;
+            if i < segs && i % 6 == 0 {
+                ring_drawings.push(Drawing::Text {
+                    at: [p.x, p.y + 4.0],
+                    text: ring_glyphs[(i / 6) % ring_glyphs.len()].into(),
+                    ink: if ring_idx == 0 { Ink::Violet } else { Ink::Dim },
+                    font: Font::Mono,
+                    size: 11.0,
+                    centered: true,
+                });
+            }
+        }
+        ring_drawings.insert(
+            0,
+            Drawing::Path {
+                points: pts,
+                ink: if ring_idx == 0 { Ink::Violet } else { Ink::Rule },
+                alpha: 0.55,
+                width: 1.0,
+                dash: if ring_idx == 2 { Some([3.0, 4.0]) } else { None },
+            },
+        );
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / (segs + 1) as f32,
+            alpha: if frame.scan.is_some() { 0.22 } else { 0.78 },
+            centre: [frame.w * 0.5, frame.h * 0.5],
+            hit_radius: 0.0,
+            drawings: ring_drawings,
+        });
+    }
+
     let max_churn = commit.modules.iter().map(|m| m.churn).max().unwrap_or(1).max(1);
     let n_mods = commit.modules.len().max(1);
 
-    // 1. Place each module on a 3D orbital constellation (core inward, docs/other outward,
-    //    height lifted by churn, deleted/empty modules resting on PLAIN_Y).
+    // 1. Place each module anchor on a sculpted 3D crown (golden-angle elevation + orbital tier).
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
     for (idx, m) in commit.modules.iter().enumerate() {
-        let ang = (idx as f32 / n_mods as f32) * std::f32::consts::TAU
-            + if frame.reduced_motion {
-                0.0
-            } else {
-                frame.t * 0.04
-            };
+        let ang = (idx as f32 / n_mods as f32) * std::f32::consts::TAU + spin * 0.35;
         let orbit_r = match m.kind {
-            ModuleKind::Core => 420.0,
-            ModuleKind::Authority => 620.0,
-            ModuleKind::Ui => 780.0,
-            ModuleKind::Tests => 920.0,
-            ModuleKind::Docs | ModuleKind::Other => 1060.0,
+            ModuleKind::Core => 460.0,
+            ModuleKind::Authority => 650.0,
+            ModuleKind::Ui => 820.0,
+            ModuleKind::Tests => 960.0,
+            ModuleKind::Docs | ModuleKind::Other => 1100.0,
         };
         let x = orbit_r * ang.cos();
         let z = orbit_r * ang.sin();
         let y = if m.loc <= 0 {
-            PLAIN_Y + 12.0 // Removed/empty module rests on the graveyard shore!
+            PLAIN_Y + 18.0
         } else {
-            let churn_lift = (m.churn as f32 / max_churn as f32) * 340.0;
-            LOOK_Y - 80.0 + churn_lift
+            let churn_lift = (m.churn as f32 / max_churn as f32) * 320.0;
+            let wave = 55.0 * (ang * 2.0).sin();
+            LOOK_Y - 70.0 + churn_lift + wave
         };
         positions.insert(m.id, [x, y, z]);
     }
 
-    // 2. Draw co-change coupling tethers between modules.
+    // 2. Vaulted 3D Hierarchical Coupling Arches (curved glowing cathedral ribs through the crown).
     for c in &commit.couplings {
         let (Some(&pa), Some(&pb)) = (positions.get(&c.a), positions.get(&c.b)) else {
             continue;
@@ -392,52 +450,78 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             continue;
         }
         let active_edge = ma.touched && mb.touched;
-        let p_a = project(camera, pa, frame.w, frame.h);
-        let p_b = project(camera, pb, frame.w, frame.h);
-        let width = (0.9 + (c.weight as f32).ln().max(0.0) * 0.9).clamp(0.9, 3.6);
+        let ctrl = [
+            (pa[0] + pb[0]) * 0.18,
+            ((pa[1] + pb[1]) * 0.5) + 260.0 + (c.weight as f32).min(12.0) * 14.0,
+            (pa[2] + pb[2]) * 0.18,
+        ];
+        let steps = 14;
+        let mut pts = Vec::with_capacity(steps + 1);
+        let mut dsum = 0.0;
+        for i in 0..=steps {
+            let s = i as f32 / steps as f32;
+            let inv = 1.0 - s;
+            let p = [
+                inv * inv * pa[0] + 2.0 * inv * s * ctrl[0] + s * s * pb[0],
+                inv * inv * pa[1] + 2.0 * inv * s * ctrl[1] + s * s * pb[1],
+                inv * inv * pa[2] + 2.0 * inv * s * ctrl[2] + s * s * pb[2],
+            ];
+            let proj = project(camera, p, frame.w, frame.h);
+            pts.push([proj.x, proj.y]);
+            dsum += proj.depth;
+        }
+        let width = (0.85 + (c.weight as f32).ln().max(0.0) * 0.85).clamp(0.85, 3.2);
         let alpha = if frame.scan.is_some() {
-            if active_edge { 0.9 } else { 0.14 }
+            if active_edge { 0.92 } else { 0.10 }
         } else if active_edge {
-            0.9
+            0.90
         } else {
-            0.35
+            0.34
         };
+        let ink = if active_edge { Ink::ApricotBright } else { Ink::Violet };
+        let centre = pts[pts.len() / 2];
+        let glow_pts = pts.clone();
         items.push(SceneItem {
             target: None,
-            depth: (p_a.depth + p_b.depth) * 0.5,
+            depth: dsum / (steps + 1) as f32,
             alpha,
-            centre: [(p_a.x + p_b.x) * 0.5, (p_a.y + p_b.y) * 0.5],
+            centre,
             hit_radius: 0.0,
-            drawings: vec![Drawing::Path {
-                points: vec![[p_a.x, p_a.y], [p_b.x, p_b.y]],
-                ink: if active_edge { Ink::ApricotBright } else { Ink::Violet },
-                alpha: 0.85,
-                width,
-                dash: if active_edge { None } else { Some([4.0, 4.0]) },
-            }],
+            drawings: vec![
+                Drawing::Path {
+                    points: glow_pts,
+                    ink,
+                    alpha: 0.18,
+                    width: width + 5.0,
+                    dash: None,
+                },
+                Drawing::Path {
+                    points: pts,
+                    ink,
+                    alpha: 0.85,
+                    width,
+                    dash: if active_edge { None } else { Some([4.0, 4.0]) },
+                },
+            ],
         });
     }
 
-    // 3. Draw each module body (drop-tether to shore, LOC-scaled halo, glyph, label, commit diff).
+    // 3. Sculpt each module as a 3D Golden-Angle Phyllotaxis Crystal Bloom of its real files!
+    let golden_angle = 2.399_963_2_f32; // ~137.508 degrees
     for m in &commit.modules {
         let pos = positions[&m.id];
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
-        let is_hot = m.touched || (m.churn as f32 / max_churn as f32) > 0.65;
+        let is_hot = m.touched || (m.churn as f32 / max_churn as f32) > 0.60;
         let alpha = if frame.scan.is_some() {
-            if is_hot { 1.0 } else { 0.18 }
+            if is_hot { 1.0 } else { 0.14 }
         } else if m.loc <= 0 {
-            0.38
+            0.35
         } else {
-            0.94
+            0.95
         };
 
-        let loc_radius = if m.loc <= 0 {
-            5.0
-        } else {
-            (5.5 + ((m.loc as f32).max(1.0).ln() * 2.1)).clamp(6.0, 26.0)
-        };
-        let ink = if m.loc <= 0 {
+        let base_ink = if m.loc <= 0 {
             Ink::Faint
         } else if m.touched {
             if m.delta_in_commit < 0 {
@@ -449,13 +533,100 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             module_ink(m.kind)
         };
 
+        // 3a. Graceful curved tether from central astrolabe heart out to active module anchor.
+        if m.loc > 0 {
+            let heart_p = [0.0, heart_y, 0.0];
+            let mid = [pos[0] * 0.5, (heart_y + pos[1]) * 0.5 - 90.0, pos[2] * 0.5];
+            let p0 = project(camera, heart_p, frame.w, frame.h);
+            let pm = project(camera, mid, frame.w, frame.h);
+            items.push(SceneItem {
+                target: None,
+                depth: pm.depth,
+                alpha: alpha * 0.40,
+                centre: [pm.x, pm.y],
+                hit_radius: 0.0,
+                drawings: vec![Drawing::Path {
+                    points: vec![[p0.x, p0.y], [pm.x, pm.y], [proj.x, proj.y]],
+                    ink: base_ink,
+                    alpha: 0.65,
+                    width: if m.touched { 1.5 } else { 0.9 },
+                    dash: if m.touched { None } else { Some([2.0, 5.0]) },
+                }],
+            });
+        }
+
+        // 3b. Individual real file crystals blooming in a 3D Fibonacci spiral around this module!
+        if m.loc > 0 {
+            for (fi, &(_, floc)) in m.top_files.iter().enumerate() {
+                let f_ang = fi as f32 * golden_angle + spin * 0.7;
+                let radial = 48.0 + (fi as f32).sqrt() * 44.0;
+                let spire_h = (22.0 + (floc as f32).max(1.0).ln() * 22.0).clamp(24.0, 185.0);
+                let base_3d = [
+                    pos[0] + radial * f_ang.cos(),
+                    pos[1] - 25.0 + (fi as f32) * 3.5,
+                    pos[2] + radial * f_ang.sin(),
+                ];
+                let tip_3d = [base_3d[0], base_3d[1] + spire_h, base_3d[2]];
+                let pb = project(camera, base_3d, frame.w, frame.h);
+                let pt = project(camera, tip_3d, frame.w, frame.h);
+                let f_ink = if m.touched && fi < 3 {
+                    if m.delta_in_commit < 0 {
+                        Ink::Rubric
+                    } else {
+                        Ink::ApricotBright
+                    }
+                } else if floc > 1500 {
+                    Ink::Violet
+                } else {
+                    base_ink
+                };
+                let tip_r = (1.6 + (floc as f32).max(1.0).ln() * 0.35).clamp(1.8, 4.4);
+                items.push(SceneItem {
+                    target: None,
+                    depth: (pb.depth + pt.depth) * 0.5,
+                    alpha: alpha * 0.85,
+                    centre: [pt.x, pt.y],
+                    hit_radius: 0.0,
+                    drawings: vec![
+                        // Fine root filament connecting file crystal to module hub.
+                        Drawing::Path {
+                            points: vec![[proj.x, proj.y], [pb.x, pb.y]],
+                            ink: Ink::Rule,
+                            alpha: 0.55,
+                            width: 0.75,
+                            dash: None,
+                        },
+                        // Vertical luminous crystal spire scaled by file LOC.
+                        Drawing::Path {
+                            points: vec![[pb.x, pb.y], [pt.x, pt.y]],
+                            ink: f_ink,
+                            alpha: 0.82,
+                            width: if floc > 1200 { 1.8 } else { 1.1 },
+                            dash: None,
+                        },
+                        Drawing::Dot {
+                            at: [pt.x, pt.y],
+                            radius: tip_r,
+                            ink: f_ink,
+                        },
+                    ],
+                });
+            }
+        }
+
+        // 3c. Module hub crystal + shore drop-plumb + clean label.
+        let hub_r = if m.loc <= 0 {
+            4.5
+        } else {
+            (5.5 + (m.loc as f32).max(1.0).ln() * 1.45).clamp(6.0, 18.0)
+        };
         let mut drawings = Vec::new();
         if m.loc > 0 {
             drawings.push(Drawing::Path {
                 points: vec![[proj.x, proj.y], [floor.x, floor.y]],
                 ink: Ink::Faint,
-                alpha: 0.4,
-                width: 1.0,
+                alpha: 0.38,
+                width: 0.9,
                 dash: Some([2.0, 4.0]),
             });
             drawings.push(Drawing::Dot {
@@ -465,15 +636,14 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             });
         }
 
-        // Soft halo scaled by log(LOC), pulsing when touched in the current 4D commit.
         let pulse = if m.touched && !frame.reduced_motion {
-            4.0 * (frame.t * 3.0).sin().abs()
+            4.5 * (frame.t * 3.0).sin().abs()
         } else {
             0.0
         };
         drawings.push(Drawing::Dot {
             at: [proj.x, proj.y],
-            radius: loc_radius + 5.0 + pulse,
+            radius: hub_r + 5.0 + pulse,
             ink: if m.touched {
                 if m.delta_in_commit < 0 {
                     Ink::Rubric
@@ -484,31 +654,37 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
                 Ink::VioletDeep
             },
         });
-        drawings.push(Drawing::Dot {
-            at: [proj.x, proj.y],
-            radius: loc_radius * 0.52,
-            ink,
-        });
-
-        let label = if m.loc <= 0 {
-            format!("{} (0)", m.name)
-        } else if m.loc >= 1000 {
-            format!("{} · {:.1}k", m.name, m.loc as f32 / 1000.0)
-        } else {
-            format!("{} · {}", m.name, m.loc)
-        };
         drawings.push(Drawing::Text {
-            at: [proj.x, proj.y - loc_radius - 8.0],
-            text: label,
-            ink: if m.touched { Ink::Ink } else { Ink::Ink2 },
+            at: [proj.x, proj.y + 6.0],
+            text: if m.loc <= 0 { "·" } else { "◈" }.into(),
+            ink: base_ink,
             font: Font::Mono,
-            size: 11.0,
+            size: (hub_r * 1.35).clamp(12.0, 22.0),
             centered: true,
         });
 
+        let show_label = m.touched || m.loc >= 2500 || commit.modules.len() <= 14;
+        if show_label {
+            let label = if m.loc <= 0 {
+                format!("{} (removed)", m.name)
+            } else if m.loc >= 1000 {
+                format!("{} · {:.1}k", m.name, m.loc as f32 / 1000.0)
+            } else {
+                format!("{} · {}", m.name, m.loc)
+            };
+            drawings.push(Drawing::Text {
+                at: [proj.x, proj.y - hub_r - 10.0],
+                text: label,
+                ink: if m.touched { Ink::Ink } else { Ink::Dim },
+                font: Font::Mono,
+                size: 11.0,
+                centered: true,
+            });
+        }
+
         if m.touched && m.delta_in_commit != 0 {
             drawings.push(Drawing::Text {
-                at: [proj.x, proj.y + loc_radius + 14.0],
+                at: [proj.x, proj.y + hub_r + 16.0],
                 text: format!("{:+}", m.delta_in_commit),
                 ink: if m.delta_in_commit < 0 {
                     Ink::Rubric
@@ -526,7 +702,7 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
             depth: proj.depth,
             alpha,
             centre: [proj.x, proj.y],
-            hit_radius: (loc_radius + 8.0).max(20.0),
+            hit_radius: (hub_r + 10.0).max(22.0),
             drawings,
         });
     }

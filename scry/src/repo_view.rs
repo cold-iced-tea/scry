@@ -22,6 +22,8 @@ pub struct RepoView {
     pub atlas: RepoAtlas,
     pub commit_idx: usize,
     pub playing_4d: bool,
+    pub orbit_cinema: bool,
+    pub hud_hidden: bool,
     pub selected: Option<usize>,
     pub reduced_motion: bool,
     pub camera: Camera,
@@ -53,12 +55,14 @@ impl RepoView {
             atlas,
             commit_idx,
             playing_4d: false,
+            orbit_cinema: !reduced_motion,
+            hud_hidden: false,
             selected,
             reduced_motion,
             camera: Camera {
                 yaw: -0.5,
-                pitch: 0.45,
-                dist: 2950.0,
+                pitch: 0.42,
+                dist: 3050.0,
             },
             scene: Rc::new(Scene::default()),
             drag: None,
@@ -79,6 +83,9 @@ impl RepoView {
                 .timer(Duration::from_millis(33))
                 .await;
             let ok = this.update(cx, |v, cx| {
+                if v.orbit_cinema && v.drag.is_none() && !v.reduced_motion {
+                    v.camera.turn(0.0045, 0.0);
+                }
                 if v.playing_4d && v.last_step_at.elapsed() >= Duration::from_millis(380) {
                     v.last_step_at = Instant::now();
                     let max_idx = v.atlas.frames.len().saturating_sub(1);
@@ -220,7 +227,7 @@ impl RepoView {
                     .font_family(fonts.mono.clone())
                     .text_size(px(11.0))
                     .text_color(rgb(Ink::Faint.hex()))
-                    .child("p play 4D · [/] scrub commits · Space hotspot scan · R reset · q quit"),
+                    .child("p play 4D · [/] scrub · O orbit · H pure art · Space scan · R reset · q quit"),
             )
     }
 
@@ -453,8 +460,10 @@ impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fonts = cx.global::<Fonts>().clone();
         let vp = window.viewport_size();
-        let canvas_w = (f32::from(vp.width) - 400.0).max(320.0);
-        let canvas_h = (f32::from(vp.height) - 98.0).max(240.0);
+        let rail_w = if self.hud_hidden { 0.0 } else { 400.0 };
+        let chrome_h = if self.hud_hidden { 0.0 } else { 98.0 };
+        let canvas_w = (f32::from(vp.width) - rail_w).max(320.0);
+        let canvas_h = (f32::from(vp.height) - chrome_h).max(240.0);
 
         let frame = RepoFrame {
             w: canvas_w,
@@ -519,18 +528,26 @@ impl Render for RepoView {
                         this.camera.turn(0.0, -0.08);
                         cx.notify();
                     }
+                    "o" => {
+                        this.orbit_cinema = !this.orbit_cinema;
+                        cx.notify();
+                    }
+                    "h" => {
+                        this.hud_hidden = !this.hud_hidden;
+                        cx.notify();
+                    }
                     "r" => {
                         this.camera = Camera {
                             yaw: -0.5,
-                            pitch: 0.45,
-                            dist: 2950.0,
+                            pitch: 0.42,
+                            dist: 3050.0,
                         };
                         cx.notify();
                     }
                     _ => {}
                 }
             }))
-            .child(self.render_header(&fonts))
+            .when(!self.hud_hidden, |el| el.child(self.render_header(&fonts)))
             .child(
                 div()
                     .flex_1()
@@ -571,9 +588,13 @@ impl Render for RepoView {
                                     }))
                                     .child(render_scene(scene, selected, fonts.clone())),
                             )
-                            .child(self.render_timebar(&fonts, cx)),
+                            .when(!self.hud_hidden, |el| {
+                                el.child(self.render_timebar(&fonts, cx))
+                            }),
                     )
-                    .child(self.render_right_rail(&fonts)),
+                    .when(!self.hud_hidden, |el| {
+                        el.child(self.render_right_rail(&fonts))
+                    }),
             )
     }
 }
