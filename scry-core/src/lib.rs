@@ -5,6 +5,7 @@ pub mod graph_math;
 pub mod lean;
 pub mod persistence;
 pub mod phase;
+pub mod raft;
 pub mod repo;
 pub mod scene;
 pub mod siege;
@@ -30,6 +31,7 @@ pub use lean::{
     demo_euclid_ai_search, demo_euclid_human_proof, parse_lean_search_json, parse_lean_source,
     parse_scry_trace_json,
 };
+pub use raft::{generate_raft_ensemble, generate_raft_jitter_baseline, generate_raft_livelock};
 pub use repo::{
     index_git_repo, layout_repo_atlas, layout_repo_fly, layout_repo_vitrification,
     parse_git_numstat, CommitFrame, Coupling, ModuleKind, ModuleSnapshot, RepoAtlas, RepoFlyFrame,

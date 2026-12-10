@@ -88,3 +88,31 @@ fn siege_of_hall_passes_seven_point_torture_checklist() {
     );
     assert!(cmp.items.iter().any(|it| it.depth == -1000.0));
 }
+
+#[test]
+fn raft_split_vote_demo_detects_livelock_cycle_and_timeout_helix() {
+    use scry_core::{
+        compute_beta1_persistence, compute_phase_field, generate_raft_ensemble,
+        generate_raft_jitter_baseline, generate_raft_livelock,
+    };
+    let active = generate_raft_livelock();
+    let baseline = generate_raft_jitter_baseline();
+    let ensemble = generate_raft_ensemble();
+
+    assert_eq!(active.outposts.len(), 5);
+    assert!(active.nodes.len() > baseline.nodes.len());
+
+    let loops = compute_beta1_persistence(&active);
+    let essential: Vec<_> = loops.iter().filter(|l| l.essential).collect();
+    assert_eq!(essential.len(), 2, "expected 3-node split-vote cycle + T4..T6 helix, got {essential:?}");
+    assert!((essential[0].persistence - 0.94).abs() < 0.02);
+    assert!((essential[1].persistence - 0.78).abs() < 0.02);
+
+    let pf = compute_phase_field(&ensemble);
+    assert_eq!(pf.runs_count, 80);
+    assert_eq!(pf.qed_runs, 48);
+    assert_eq!(pf.hold_runs, 22);
+    assert_eq!(pf.quarantine_runs, 10);
+    assert!(!pf.vortices.is_empty());
+    assert!(!pf.wells.is_empty());
+}
