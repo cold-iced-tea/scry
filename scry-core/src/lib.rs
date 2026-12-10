@@ -1,4 +1,5 @@
 pub mod boundary;
+pub mod chassis;
 pub mod color;
 pub mod graph_math;
 pub mod lean;
@@ -11,6 +12,7 @@ pub mod space;
 pub mod voronoi;
 
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
+pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
 pub use persistence::{compute_beta1_persistence, PersistenceLoop};
 pub use phase::{

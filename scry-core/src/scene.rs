@@ -1,4 +1,5 @@
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel};
+use crate::chassis::{build_meta_chassis, ControlStratum};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
 use crate::graph_math::{fixed_length_particle, holten_bundle_points};
 use crate::phase::PhaseField;
@@ -964,90 +965,152 @@ fn layout_shifted(
         Some((pos.saturating_sub(4), (pos + 4).min(n_main.saturating_sub(1))))
     });
 
-    // 1. Position main nodes (keeping coordinates stable across 4D time playback using total_main).
+    // 1. Position nodes:
+    //    - Multi-act traces (`> 20` nodes in Auto/Folded mode): Stratified Quaternary Meta-Chassis
+    //      (Disjoint Epoch Bays along X + 4 Cybernetic Control Strata along Y + local α-helices/β-fans).
+    //    - Short traces (`<= 20` nodes) or Domain Unfold / Extended: Open catenary / local focus arc.
+    let use_chassis = use_fold && focus_range.is_none() && proof.nodes.len() > 20;
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
-    for (idx, &node_id) in main_ids.iter().enumerate() {
-        let u = if total_main <= 1 {
-            0.5
-        } else {
-            idx as f32 / (total_main - 1) as f32
-        };
-        let node = &proof.nodes[node_id];
-        let sway = if frame.reduced_motion {
-            0.0
-        } else {
-            10.0 * (frame.t * 1.4 + idx as f32 * 0.7).sin()
-        };
 
-        let raw = if let Some((fs, fe)) = focus_range {
-            if idx >= fs && idx <= fe {
-                let span = (fe - fs).max(1) as f32;
-                let fu = (idx - fs) as f32 / span;
-                [
-                    (fu - 0.5) * 1500.0,
-                    LOOK_Y + 90.0 - 140.0 * (1.0 - (2.0 * fu - 1.0).powi(2)) + sway,
-                    260.0 - (fu - 0.5).abs() * 140.0,
-                ]
-            } else {
-                [
-                    (u - 0.5) * 1420.0,
-                    LOOK_Y + 140.0 - u * 220.0,
-                    -480.0 + (0.5 - u) * 320.0,
-                ]
-            }
-        } else if use_fold {
-            let bx = (u - 0.5) * 1420.0 + 180.0 * (u * std::f32::consts::TAU).sin();
-            let by = LOOK_Y + 210.0 - u * 300.0 + 70.0 * (u * std::f32::consts::PI).sin();
-            let bz = (0.5 - u) * 760.0 + 190.0 * (u * std::f32::consts::TAU).cos();
-            let theta = idx as f32 * (std::f32::consts::TAU / 6.5);
-            let is_surface = node.dead_end
-                || node.open_hole
-                || matches!(
-                    node.kind,
-                    NodeKind::Leap | NodeKind::Split | NodeKind::Hole | NodeKind::Subgoal
+    if use_chassis {
+        let visible_set: HashSet<usize> = visible_nodes.iter().map(|n| n.id).collect();
+        let (bays, chassis_pos) = build_meta_chassis(proof, &visible_set, shift);
+        positions = chassis_pos;
+
+        // Render subtle Bay Floor Plates on `PLAIN_Y` + faint Stratum horizon rails!
+        if draw_shore && !bays.is_empty() {
+            let mut chassis_guides = Vec::new();
+            let min_bx = bays.first().map(|b| b.center_x - b.half_width).unwrap_or(-1200.0);
+            let max_bx = bays.last().map(|b| b.center_x + b.half_width).unwrap_or(1200.0);
+            for (stratum, tag) in [
+                (ControlStratum::Tribunal, "S3 · CROWN"),
+                (ControlStratum::Regulator, "S2 · CANOPY"),
+                (ControlStratum::Worker, "S1 · DECK"),
+            ] {
+                let sy = stratum.world_y() + shift[1];
+                let (pts, _) = project_polyline_clipped(
+                    camera,
+                    &[[min_bx, sy, -260.0], [max_bx, sy, -260.0]],
+                    frame.w,
+                    frame.h,
                 );
-            let r = if matches!(node.kind, NodeKind::Root | NodeKind::Qed) {
-                60.0
-            } else if is_surface {
-                315.0
+                if pts.len() >= 2 {
+                    chassis_guides.push(Drawing::HexPath {
+                        points: pts.clone(),
+                        hex: 0x333b2a,
+                        alpha: 0.35,
+                        width: 0.85,
+                        dash: Some([4.0, 6.0]),
+                    });
+                    chassis_guides.push(Drawing::Text {
+                        at: [pts[0][0] + 44.0, pts[0][1] - 5.0],
+                        text: tag.into(),
+                        ink: Ink::Faint,
+                        font: Font::Mono,
+                        size: 9.0,
+                        centered: false,
+                    });
+                }
+            }
+            for bay in &bays {
+                let x0 = bay.center_x - bay.half_width;
+                let x1 = bay.center_x + bay.half_width;
+                let z0 = -220.0 + shift[2];
+                let z1 = 220.0 + shift[2];
+                let corners = [
+                    project(camera, [x0, PLAIN_Y, z0], frame.w, frame.h),
+                    project(camera, [x1, PLAIN_Y, z0], frame.w, frame.h),
+                    project(camera, [x1, PLAIN_Y, z1], frame.w, frame.h),
+                    project(camera, [x0, PLAIN_Y, z1], frame.w, frame.h),
+                ];
+                let poly: Vec<[f32; 2]> = corners.iter().map(|p| [p.x, p.y]).collect();
+                chassis_guides.push(Drawing::Poly {
+                    points: poly,
+                    fill_hex: if bay.is_settled { 0x0d120e } else { 0x161210 },
+                    fill_alpha: 0.55,
+                    stroke_hex: Some(if bay.is_settled { 0x262e22 } else { 0x5c4734 }),
+                    stroke_alpha: 0.65,
+                    stroke_width: 0.9,
+                });
+                let lbl_p = project(camera, [bay.center_x, PLAIN_Y, z1 + 36.0], frame.w, frame.h);
+                chassis_guides.push(Drawing::Text {
+                    at: [lbl_p.x, lbl_p.y],
+                    text: bay.label.clone(),
+                    ink: if bay.is_settled { Ink::Faint } else { Ink::Apricot },
+                    font: Font::Mono,
+                    size: 9.5,
+                    centered: true,
+                });
+            }
+            items.push(SceneItem {
+                target: None,
+                depth: 9_800.0,
+                alpha: if frame.scan.is_some() { 0.25 } else { 0.78 } * alpha_scale,
+                centre: [frame.w * 0.5, frame.h * 0.5],
+                hit_radius: 0.0,
+                drawings: chassis_guides,
+            });
+        }
+    } else {
+        for (idx, &node_id) in main_ids.iter().enumerate() {
+            let u = if total_main <= 1 {
+                0.5
             } else {
-                160.0
+                idx as f32 / (total_main - 1) as f32
             };
-            let hole_sag = if node.open_hole { -110.0 } else { 0.0 };
-            [
-                bx + r * 0.35 * theta.cos(),
-                by + r * theta.sin() + hole_sag + sway,
-                bz + r * theta.cos(),
-            ]
-        } else {
-            let catenary = -210.0 * (1.0 - (2.0 * u - 1.0).powi(2));
-            let hole_sag = if node.open_hole { -120.0 } else { 0.0 };
-            [
-                (u - 0.5) * 1780.0,
-                LOOK_Y + 80.0 + catenary + hole_sag + sway,
-                (0.5 - u) * 880.0,
-            ]
-        };
-        positions.insert(node_id, [raw[0] + shift[0], raw[1] + shift[1], raw[2] + shift[2]]);
-    }
+            let node = &proof.nodes[node_id];
+            let sway = if frame.reduced_motion {
+                0.0
+            } else {
+                10.0 * (frame.t * 1.4 + idx as f32 * 0.7).sin()
+            };
 
-    // 1b. Side-strands (subgoals & dead-end exploratory branches).
-    let mut side_counts: HashMap<usize, usize> = HashMap::new();
-    for node in &visible_nodes {
-        if let Some(parent_id) = node.side_of {
-            let pp = positions.get(&parent_id).copied().unwrap_or([0.0, LOOK_Y, 0.0]);
-            let k = side_counts.entry(parent_id).or_insert(0);
-            let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
-            let step = (*k / 2 + 1) as f32;
-            *k += 1;
-            positions.insert(
-                node.id,
+            let raw = if let Some((fs, fe)) = focus_range {
+                if idx >= fs && idx <= fe {
+                    let span = (fe - fs).max(1) as f32;
+                    let fu = (idx - fs) as f32 / span;
+                    [
+                        (fu - 0.5) * 1500.0,
+                        LOOK_Y + 90.0 - 140.0 * (1.0 - (2.0 * fu - 1.0).powi(2)) + sway,
+                        260.0 - (fu - 0.5).abs() * 140.0,
+                    ]
+                } else {
+                    [
+                        (u - 0.5) * 1420.0,
+                        LOOK_Y + 140.0 - u * 220.0,
+                        -480.0 + (0.5 - u) * 320.0,
+                    ]
+                }
+            } else {
+                let catenary = -210.0 * (1.0 - (2.0 * u - 1.0).powi(2));
+                let hole_sag = if node.open_hole { -120.0 } else { 0.0 };
                 [
-                    pp[0] + 150.0 * step,
-                    pp[1] + 240.0 * sign * step,
-                    pp[2] + 200.0 * sign,
-                ],
-            );
+                    (u - 0.5) * 1780.0,
+                    LOOK_Y + 80.0 + catenary + hole_sag + sway,
+                    (0.5 - u) * 880.0,
+                ]
+            };
+            positions.insert(node_id, [raw[0] + shift[0], raw[1] + shift[1], raw[2] + shift[2]]);
+        }
+
+        // 1b. Side-strands (subgoals & dead-end exploratory branches).
+        let mut side_counts: HashMap<usize, usize> = HashMap::new();
+        for node in &visible_nodes {
+            if let Some(parent_id) = node.side_of {
+                let pp = positions.get(&parent_id).copied().unwrap_or([0.0, LOOK_Y, 0.0]);
+                let k = side_counts.entry(parent_id).or_insert(0);
+                let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
+                let step = (*k / 2 + 1) as f32;
+                *k += 1;
+                positions.insert(
+                    node.id,
+                    [
+                        pp[0] + 150.0 * step,
+                        pp[1] + 240.0 * sign * step,
+                        pp[2] + 200.0 * sign,
+                    ],
+                );
+            }
         }
     }
 
