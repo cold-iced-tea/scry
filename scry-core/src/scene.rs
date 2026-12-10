@@ -977,23 +977,20 @@ fn layout_shifted(
         let (bays, chassis_pos) = build_meta_chassis(proof, &visible_set, shift);
         positions = chassis_pos;
 
-        // Render subtle Bay Floor Plates on `PLAIN_Y` + faint Stratum horizon rails!
+        // Render curved amphitheater Bay Floor Plates on `PLAIN_Y` + curved Stratum horizon arcs!
         if draw_shore && !bays.is_empty() {
             let mut chassis_guides = Vec::new();
-            let min_bx = bays.first().map(|b| b.center_x - b.half_width).unwrap_or(-1200.0);
-            let max_bx = bays.last().map(|b| b.center_x + b.half_width).unwrap_or(1200.0);
             for (stratum, tag) in [
                 (ControlStratum::Tribunal, "S3 · CROWN"),
                 (ControlStratum::Regulator, "S2 · CANOPY"),
                 (ControlStratum::Worker, "S1 · DECK"),
             ] {
                 let sy = stratum.world_y() + shift[1];
-                let (pts, _) = project_polyline_clipped(
-                    camera,
-                    &[[min_bx, sy, -260.0], [max_bx, sy, -260.0]],
-                    frame.w,
-                    frame.h,
-                );
+                let arc3d: Vec<[f32; 3]> = bays
+                    .iter()
+                    .map(|b| [b.center_x - b.normal[0] * 190.0, sy, b.center_z - b.normal[1] * 190.0])
+                    .collect();
+                let (pts, _) = project_polyline_clipped(camera, &arc3d, frame.w, frame.h);
                 if pts.len() >= 2 {
                     chassis_guides.push(Drawing::HexPath {
                         points: pts.clone(),
@@ -1013,15 +1010,22 @@ fn layout_shifted(
                 }
             }
             for bay in &bays {
-                let x0 = bay.center_x - bay.half_width;
-                let x1 = bay.center_x + bay.half_width;
-                let z0 = -220.0 + shift[2];
-                let z1 = 220.0 + shift[2];
+                let hw = bay.half_width * 0.92;
+                let hd = 195.0_f32;
+                let t = bay.tangent;
+                let n = bay.normal;
+                let corner3d = |s_t: f32, s_n: f32| -> [f32; 3] {
+                    [
+                        bay.center_x + t[0] * s_t * hw + n[0] * s_n * hd,
+                        PLAIN_Y,
+                        bay.center_z + t[1] * s_t * hw + n[1] * s_n * hd,
+                    ]
+                };
                 let corners = [
-                    project(camera, [x0, PLAIN_Y, z0], frame.w, frame.h),
-                    project(camera, [x1, PLAIN_Y, z0], frame.w, frame.h),
-                    project(camera, [x1, PLAIN_Y, z1], frame.w, frame.h),
-                    project(camera, [x0, PLAIN_Y, z1], frame.w, frame.h),
+                    project(camera, corner3d(-1.0, -1.0), frame.w, frame.h),
+                    project(camera, corner3d(1.0, -1.0), frame.w, frame.h),
+                    project(camera, corner3d(1.0, 1.0), frame.w, frame.h),
+                    project(camera, corner3d(-1.0, 1.0), frame.w, frame.h),
                 ];
                 let poly: Vec<[f32; 2]> = corners.iter().map(|p| [p.x, p.y]).collect();
                 chassis_guides.push(Drawing::Poly {
@@ -1032,7 +1036,8 @@ fn layout_shifted(
                     stroke_alpha: 0.65,
                     stroke_width: 0.9,
                 });
-                let lbl_p = project(camera, [bay.center_x, PLAIN_Y, z1 + 36.0], frame.w, frame.h);
+                let lbl_3d = corner3d(0.0, 1.22);
+                let lbl_p = project(camera, lbl_3d, frame.w, frame.h);
                 chassis_guides.push(Drawing::Text {
                     at: [lbl_p.x, lbl_p.y],
                     text: bay.label.clone(),
@@ -1180,15 +1185,24 @@ fn layout_shifted(
             } else {
                 ((ri as f32) - (n_rings as f32 - 1.0) * 0.5) * 420.0
             };
-            let hub = [base_hub[0] + flank, base_hub[1] + 50.0, base_hub[2]];
-            let r = if ring.len() >= 3 { 235.0_f32 } else { 155.0_f32 };
+            let hub = [
+                base_hub[0] + flank,
+                if use_chassis {
+                    ControlStratum::Tribunal.world_y() + shift[1]
+                } else {
+                    base_hub[1] + 40.0
+                },
+                base_hub[2],
+            ];
+            let r = if ring.len() >= 3 { 225.0_f32 } else { 150.0_f32 };
             let k = ring.len() as f32;
             for (i, &cid) in ring.iter().enumerate() {
                 let ang = std::f32::consts::TAU * (i as f32 / k) - std::f32::consts::FRAC_PI_2;
+                // Strictly horizontal chiral rotor (parallel to X-Z floor, normal = +Y) so
+                // Y stays bounded strictly inside S3 · CROWN and never spikes out the top bezel!
                 let lx = r * ang.cos();
-                let ly = r * 0.86 * ang.sin();
-                let lz = r * 0.52 * ang.sin() + 60.0;
-                positions.insert(cid, [hub[0] + lx, hub[1] + ly, hub[2] + lz]);
+                let lz = r * ang.sin();
+                positions.insert(cid, [hub[0] + lx, hub[1], hub[2] + lz]);
             }
         }
     }
@@ -1605,16 +1619,17 @@ fn layout_shifted(
             || (focus_range.is_some() && in_focus(tether.node_id))
             || (focus_range.is_none() && (proof.outposts.len() <= 6 || near_frontier));
 
+        // Route outpost tethers via a low S0 "Floor Bus" (`y_bus = PLAIN_Y + 75.0`):
+        // drop vertically inside the node's own bay, glide along the floor bus to the
+        // compartment hub, and land cleanly on the pad — zero mid-air diagonal spiderweb!
+        let y_bus = PLAIN_Y + 75.0;
         let hub = comp_hubs
             .get(outpost.library.as_str())
             .copied()
-            .unwrap_or([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
-        let mid_top = [
-            (pa[0] + hub[0]) * 0.5,
-            (pa[1] + hub[1]) * 0.5,
-            (pa[2] + hub[2]) * 0.5,
-        ];
-        let curve3d = holten_bundle_points(&[pa, mid_top, hub, pb], 0.78, 8);
+            .unwrap_or([(pa[0] + pb[0]) * 0.5, y_bus, (pa[2] + pb[2]) * 0.5]);
+        let drop_pt = [pa[0], y_bus, pa[2]];
+        let bus_hub = [hub[0], y_bus, hub[2]];
+        let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.82, 10);
         let (pts2d, avg_depth) = project_polyline_clipped(camera, &curve3d, frame.w, frame.h);
         if pts2d.len() < 2 {
             continue;

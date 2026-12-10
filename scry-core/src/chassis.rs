@@ -41,6 +41,9 @@ pub struct EpochBay {
     pub label: String,
     pub nodes: Vec<usize>,
     pub center_x: f32,
+    pub center_z: f32,
+    pub tangent: [f32; 2],
+    pub normal: [f32; 2],
     pub half_width: f32,
     pub is_settled: bool,
 }
@@ -118,38 +121,34 @@ pub fn build_meta_chassis(
         }
     }
 
-    // 2. Reserve disjoint horizontal footprints `[center_x - half_w, center_x + half_w]` along X.
-    let hinge_gap = 120.0_f32;
-    let mut raw_bays: Vec<(String, Vec<usize>, f32, f32)> = Vec::with_capacity(epochs.len());
-    let mut cursor_x = 0.0_f32;
-    for (id, (label, nodes)) in epochs.into_iter().enumerate() {
-        let half_w = (145.0 + 42.0 * (nodes.len() as f32).sqrt()).clamp(160.0, 340.0);
-        let cx = if id == 0 { 0.0 } else { cursor_x + half_w };
-        cursor_x = cx + half_w + hinge_gap;
-        raw_bays.push((label, nodes, cx, half_w));
-    }
+    // 2. Arrange disjoint Epoch Bays along a gentle 110° (`1.9 rad`) amphitheater / horseshoe
+    //    arc around the central Voronoi floor so no camera azimuth ever collapses bays end-on!
+    let m_bays = epochs.len().max(1);
+    let phi_span = if m_bays <= 2 { 0.7_f32 } else { 1.90_f32 }; // ~110 degrees
+    let r_arc = (1350.0_f32 + m_bays as f32 * 85.0).clamp(1350.0, 2200.0);
+    let z_shift = r_arc * (1.0 - (phi_span * 0.5).cos()) * 0.48;
 
-    // Center the whole chassis symmetrically around X = 0.
-    let total_span = raw_bays
-        .last()
-        .map(|(_, _, cx, hw)| cx + hw)
-        .unwrap_or(0.0);
-    let min_x = raw_bays
-        .first()
-        .map(|(_, _, cx, hw)| cx - hw)
-        .unwrap_or(0.0);
-    let offset_x = (min_x + total_span) * 0.5;
-
-    let mut bays = Vec::with_capacity(raw_bays.len());
+    let mut bays = Vec::with_capacity(m_bays);
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
 
-    for (id, (label, nodes, raw_cx, half_w)) in raw_bays.into_iter().enumerate() {
-        let cx = raw_cx - offset_x;
+    for (id, (label, nodes)) in epochs.into_iter().enumerate() {
+        let frac = if m_bays <= 1 {
+            0.5
+        } else {
+            id as f32 / (m_bays - 1) as f32
+        };
+        let phi = -0.5 * phi_span + phi_span * frac;
+        let cx = r_arc * phi.sin();
+        let cz = r_arc * (1.0 - phi.cos()) - z_shift;
+        // Local tangent along the horseshoe arc & outward radial normal.
+        let tang = [phi.cos(), phi.sin()];
+        let norm = [-phi.sin(), phi.cos()];
+        let half_w = (140.0 + 36.0 * (nodes.len() as f32).sqrt()).clamp(150.0, 290.0);
+
         let is_settled = nodes
             .iter()
             .all(|&nid| !proof.nodes[nid].open_hole && !in_opposes.contains(&nid));
 
-        // Separate main-spine nodes vs. side_of children inside this bay.
         let main_in_bay: Vec<usize> = nodes
             .iter()
             .copied()
@@ -157,7 +156,6 @@ pub fn build_meta_chassis(
             .collect();
         let n_main = main_in_bay.len().max(1);
 
-        // Place main nodes monotonically across the bay's X span at their quantized Stratum Y.
         for (li, &nid) in main_in_bay.iter().enumerate() {
             let node = &proof.nodes[nid];
             let stratum = classify_stratum(node, in_opposes.contains(&nid));
@@ -167,39 +165,43 @@ pub fn build_meta_chassis(
             } else {
                 li as f32 / (n_main - 1) as f32
             };
-            let local_x = cx + (u - 0.5) * 1.65 * half_w;
+            let along = (u - 0.5) * 1.55 * half_w;
+            let bx = cx + tang[0] * along;
+            let bz = cz + tang[1] * along;
 
-            // Local secondary motif: if inside a backward retry helix, coil cleanly inside Stratum 1!
+            // Local secondary motif: retry helix coils cleanly inside Stratum 1 along bay normal!
             let (hx, hy, hz) = if let Some((rs, re)) = retry_range {
                 if nid >= rs && nid <= re && stratum == ControlStratum::Worker {
                     let h_idx = (nid - rs) as f32;
                     let theta = h_idx * (std::f32::consts::TAU / 5.0);
+                    let r_rad = 105.0 * theta.cos();
                     (
-                        local_x,
-                        base_y + 72.0 * theta.sin(), // clamped strictly inside Stratum 1 band!
-                        115.0 * theta.cos(),
+                        bx + norm[0] * r_rad,
+                        base_y + 68.0 * theta.sin(),
+                        bz + norm[1] * r_rad,
                     )
                 } else {
-                    (local_x, base_y, 0.0)
+                    (bx, base_y, bz)
                 }
             } else {
-                (local_x, base_y, 0.0)
+                (bx, base_y, bz)
             };
 
             positions.insert(nid, [hx + shift[0], hy + shift[1], hz + shift[2]]);
         }
 
-        // Place `side_of` children as a clean planar β-sheet ribcage inside their bay's Z depth.
+        // Place `side_of` children as a clean planar β-sheet ribcage along the bay's radial normal.
         let mut side_idx_by_parent: HashMap<usize, usize> = HashMap::new();
         for &nid in &nodes {
             let node = &proof.nodes[nid];
             let Some(pid) = node.side_of else {
                 continue;
             };
-            let ppos = positions
-                .get(&pid)
-                .copied()
-                .unwrap_or([cx + shift[0], ControlStratum::Worker.world_y() + shift[1], shift[2]]);
+            let ppos = positions.get(&pid).copied().unwrap_or([
+                cx + shift[0],
+                ControlStratum::Worker.world_y() + shift[1],
+                cz + shift[2],
+            ]);
             let k = side_idx_by_parent.entry(pid).or_insert(0);
             let idx = *k;
             *k += 1;
@@ -207,13 +209,14 @@ pub fn build_meta_chassis(
             let tier = (idx / 2 + 1) as f32;
             let stratum = classify_stratum(node, in_opposes.contains(&nid));
             let y = if node.dead_end {
-                stratum.world_y() - 55.0 // Fray drops cleanly below its stratum
+                stratum.world_y() - 52.0
             } else {
-                stratum.world_y() + 28.0 * sign
+                stratum.world_y() + 26.0 * sign
             };
-            let x = (ppos[0] + (tier * 36.0 - 20.0).clamp(-half_w * 0.7, half_w * 0.7))
-                .clamp(cx - half_w * 0.85 + shift[0], cx + half_w * 0.85 + shift[0]);
-            let z = ppos[2] + sign * (95.0 + tier * 68.0);
+            let along_off = (tier * 28.0 - 16.0).clamp(-half_w * 0.65, half_w * 0.65);
+            let radial_off = sign * (88.0 + tier * 62.0);
+            let x = ppos[0] + tang[0] * along_off + norm[0] * radial_off;
+            let z = ppos[2] + tang[1] * along_off + norm[1] * radial_off;
             positions.insert(nid, [x, y + shift[1], z]);
         }
 
@@ -222,6 +225,9 @@ pub fn build_meta_chassis(
             label,
             nodes,
             center_x: cx + shift[0],
+            center_z: cz + shift[2],
+            tangent: tang,
+            normal: norm,
             half_width: half_w,
             is_settled,
         });
