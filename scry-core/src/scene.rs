@@ -1,6 +1,7 @@
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
 use crate::graph_math::fixed_length_particle;
+use crate::phase::PhaseField;
 use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
 use std::collections::{HashMap, HashSet};
 
@@ -652,9 +653,10 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None, None)
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None, None, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn layout_proof_with_clay(
     proof: &ProofStrand,
     camera: &Camera,
@@ -662,6 +664,8 @@ pub fn layout_proof_with_clay(
     clay: Option<&SpineClay>,
     counterfactual: Option<&CounterfactualState>,
     boundary: Option<&mut BoundaryState>,
+    phase_field: Option<&PhaseField>,
+    focused_loop: Option<&[usize]>,
 ) -> Scene {
     layout_shifted(
         proof,
@@ -674,6 +678,8 @@ pub fn layout_proof_with_clay(
         clay,
         counterfactual,
         boundary,
+        phase_field,
+        focused_loop,
     )
 }
 
@@ -695,6 +701,8 @@ pub fn layout_proof_compare(
         None,
         None,
         None,
+        None,
+        None,
     );
     let base_scene = layout_shifted(
         baseline,
@@ -709,6 +717,8 @@ pub fn layout_proof_compare(
         0.55,
         false,
         false,
+        None,
+        None,
         None,
         None,
         None,
@@ -775,6 +785,8 @@ fn layout_shifted(
     clay: Option<&SpineClay>,
     counterfactual: Option<&CounterfactualState>,
     mut boundary: Option<&mut BoundaryState>,
+    phase_field: Option<&PhaseField>,
+    focused_loop: Option<&[usize]>,
 ) -> Scene {
     let cf_report = counterfactual
         .filter(|c| c.is_active())
@@ -840,6 +852,105 @@ fn layout_shifted(
             hit_radius: 0.0,
             drawings: shore,
         });
+
+        // 0b. Ashby Phase-Space Attractor Landscape on `PLAIN_Y` (low-luminance floor field:
+        //     gravity wells, chiral curl vortex rings, separatrix entropy ridge, laminar chevrons).
+        if let Some(pf) = phase_field {
+            let mut field_drawings = Vec::new();
+
+            // Gravity Wells (Qed basins): subtle dark emerald-basalt depression rings + inward ticks.
+            for &([wx, wz], mag) in &pf.wells {
+                for &r in &[140.0_f32, 230.0] {
+                    let mut ring = Vec::with_capacity(21);
+                    for i in 0..=20 {
+                        let a = std::f32::consts::TAU * (i as f32 / 20.0);
+                        let p = project(camera, [wx + r * a.cos(), PLAIN_Y, wz + r * a.sin()], frame.w, frame.h);
+                        ring.push([p.x, p.y]);
+                    }
+                    field_drawings.push(Drawing::HexPath {
+                        points: ring,
+                        hex: edge_hex(PaletteHue::Verified),
+                        alpha: 0.22 * mag,
+                        width: 1.0,
+                        dash: Some([5.0, 5.0]),
+                    });
+                }
+            }
+
+            // Limit-Cycle Curl Vortices (Hold / 3-cycle paradoxes): concentric chiral floor arcs!
+            for &([vx, vz], mag) in &pf.vortices {
+                let spin = if frame.reduced_motion { 0.0 } else { frame.t * 0.35 };
+                for (ri, &r) in [110.0_f32, 185.0, 260.0].iter().enumerate() {
+                    for arc_i in 0..3 {
+                        let base_a = spin + arc_i as f32 * (std::f32::consts::TAU / 3.0) + ri as f32 * 0.4;
+                        let mut arc = Vec::with_capacity(10);
+                        for s in 0..=8 {
+                            let a = base_a + (s as f32 / 8.0) * 1.25;
+                            let p = project(
+                                camera,
+                                [vx + r * a.cos(), PLAIN_Y, vz + r * a.sin()],
+                                frame.w,
+                                frame.h,
+                            );
+                            arc.push([p.x, p.y]);
+                        }
+                        field_drawings.push(Drawing::HexPath {
+                            points: arc,
+                            hex: edge_hex(PaletteHue::Core),
+                            alpha: (0.34 - ri as f32 * 0.07) * mag,
+                            width: 1.3,
+                            dash: None,
+                        });
+                    }
+                }
+            }
+
+            // Laminar flow vectors & Separatrix entropy ridges across active cells.
+            for cell in &pf.cells {
+                if cell.density < 0.28 {
+                    continue;
+                }
+                let speed = cell.vx.hypot(cell.vz);
+                if speed > 0.12 {
+                    let len = (speed * 58.0).clamp(18.0, 62.0);
+                    let ux = cell.vx / speed;
+                    let uz = cell.vz / speed;
+                    let p0 = project(camera, [cell.x, PLAIN_Y, cell.z], frame.w, frame.h);
+                    let p1 = project(
+                        camera,
+                        [cell.x + ux * len, PLAIN_Y, cell.z + uz * len],
+                        frame.w,
+                        frame.h,
+                    );
+                    let is_ridge = cell.entropy > 0.56;
+                    let hex = if is_ridge {
+                        edge_hex(PaletteHue::Mutating) // Amber separatrix tipping ridge!
+                    } else if cell.curl.abs() > 0.45 {
+                        edge_hex(PaletteHue::Core)
+                    } else if cell.well > 0.40 {
+                        edge_hex(PaletteHue::Verified)
+                    } else {
+                        0x4e5a4a
+                    };
+                    field_drawings.push(Drawing::HexPath {
+                        points: vec![[p0.x, p0.y], [p1.x, p1.y]],
+                        hex,
+                        alpha: if is_ridge { 0.48 } else { 0.24 },
+                        width: if is_ridge { 1.4 } else { 0.9 },
+                        dash: if is_ridge { Some([3.0, 3.0]) } else { None },
+                    });
+                }
+            }
+
+            items.push(SceneItem {
+                target: None,
+                depth: 9_600.0,
+                alpha: if frame.scan.is_some() { 0.35 } else { 0.85 } * alpha_scale,
+                centre: [frame.w * 0.5, frame.h * 0.85],
+                hit_radius: 0.0,
+                drawings: field_drawings,
+            });
+        }
     }
 
     let use_fold = match frame.fold {
@@ -1546,14 +1657,25 @@ fn layout_shifted(
             .get(&node.id)
             .copied()
             .unwrap_or(CounterfactualEffect::Unaffected);
-        let alpha = match cf_eff {
-            CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed => 0.52,
-            CounterfactualEffect::Resurrected => 1.0,
-            CounterfactualEffect::Unaffected => scan_alpha(node, u_pos),
+        let in_focused_loop = focused_loop.is_some_and(|lp| lp.contains(&node.id));
+        let alpha = if in_focused_loop {
+            1.0
+        } else {
+            match cf_eff {
+                CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed => 0.52,
+                CounterfactualEffect::Resurrected => 1.0,
+                CounterfactualEffect::Unaffected => scan_alpha(node, u_pos),
+            }
         };
         let is_frontier = frame.time_cursor.is_some() && Some(node.id) == frontier_id;
         let hue = node_hue(node);
         let mut kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
+        if in_focused_loop && cf_eff == CounterfactualEffect::Unaffected {
+            // Focused β₁ persistence loop lights up in high-contrast orchid/white!
+            kc.plate_hex = 0xca85eb;
+            kc.border_hex = 0xf4f7ec;
+            kc.fg_hex = 0x090b09;
+        }
         match cf_eff {
             CounterfactualEffect::Poisoned => {
                 // Hollow fractured ghost wireframe!

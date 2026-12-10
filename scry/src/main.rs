@@ -5,10 +5,11 @@ use gpui::{prelude::*, *};
 use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
+    compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
     layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
-    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, ProofDiff,
-    ProofStrand, Scene, SpineClay, Target,
+    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, PersistenceLoop,
+    PhaseField, ProofDiff, ProofStrand, Scene, SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -141,6 +142,10 @@ struct ScryView {
     clay: SpineClay,
     counterfactual: CounterfactualState,
     boundary: BoundaryState,
+    phase_field: PhaseField,
+    show_phase: bool,
+    beta1_loops: Vec<PersistenceLoop>,
+    focused_loop_idx: Option<usize>,
     scene: Rc<Scene>,
     drag: Option<Drag>,
     started_at: Instant,
@@ -159,6 +164,10 @@ impl ScryView {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let selected = proof.nodes.first().map(|n| Target::Node(n.id));
+        let beta1_loops = compute_beta1_persistence(&proof);
+        let mut ensemble = demo_constellation_ensemble();
+        ensemble.push(proof.clone());
+        let phase_field = compute_phase_field(&ensemble);
         let view = Self {
             proof,
             compare: None,
@@ -174,6 +183,10 @@ impl ScryView {
             clay: SpineClay::default(),
             counterfactual: CounterfactualState::default(),
             boundary: BoundaryState::default(),
+            phase_field,
+            show_phase: true,
+            beta1_loops,
+            focused_loop_idx: None,
             scene: Rc::new(Scene::default()),
             drag: None,
             started_at: Instant::now(),
@@ -595,7 +608,7 @@ impl ScryView {
             )
     }
 
-    fn render_right_rail(&self, fonts: &Fonts) -> impl IntoElement {
+    fn render_right_rail(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
         let dead_ends = self.proof.nodes.iter().filter(|n| n.dead_end).count();
         let leaps = self
             .proof
@@ -796,6 +809,170 @@ impl ScryView {
                 ),
         );
 
+        // Streaming β₁ Persistence Diagram + Ashby Phase Field summary
+        let loops_rc = Rc::new(self.beta1_loops.clone());
+        let sel_loop = self.focused_loop_idx;
+        let mut tda_box = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_4()
+            .border_b_1()
+            .border_color(rgb(Ink::Rule.hex()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(fonts.small_caps.clone())
+                            .text_size(px(12.0))
+                            .text_color(rgb(Ink::Violet.hex()))
+                            .child("β₁ PERSISTENCE · LOOP BRUSHER"),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(if self.show_phase {
+                                rgb(Ink::Apricot.hex())
+                            } else {
+                                rgb(Ink::Faint.hex())
+                            })
+                            .child(if self.show_phase {
+                                format!("Ashby {}r (A)", self.phase_field.runs_count)
+                            } else {
+                                "Ashby off (A)".into()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(116.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(Ink::Rule.hex()))
+                    .overflow_hidden()
+                    .child(canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
+                            let w = f32::from(bounds.size.width);
+                            let h = f32::from(bounds.size.height);
+                            if w <= 16.0 || h <= 16.0 {
+                                return;
+                            }
+                            let pad = 12.0_f32;
+                            let iw = w - pad * 2.0;
+                            let ih = h - pad * 2.0;
+                            // Diagonal `birth == death` line (noise floor).
+                            let mut diag = PathBuilder::stroke(px(1.0));
+                            diag.move_to(bounds.origin + point(px(pad), px(h - pad)));
+                            diag.line_to(bounds.origin + point(px(w - pad), px(pad)));
+                            if let Ok(path) = diag.build() {
+                                window.paint_path(
+                                    path,
+                                    Rgba {
+                                        a: 0.55,
+                                        ..rgb(Ink::Rule.hex())
+                                    },
+                                );
+                            }
+                            // Plot `(birth, death)` persistence points above the diagonal!
+                            for (idx, lp) in loops_rc.iter().enumerate() {
+                                let px_x = pad + lp.birth.clamp(0.0, 1.0) * iw;
+                                let px_y = h - pad - lp.death.clamp(0.0, 1.0) * ih;
+                                let is_sel = sel_loop == Some(idx);
+                                let r = if is_sel {
+                                    6.5
+                                } else if lp.persistence > 0.35 {
+                                    5.0
+                                } else {
+                                    3.2
+                                };
+                                let col = if is_sel {
+                                    0xf4f7ec
+                                } else if lp.essential || lp.persistence > 0.45 {
+                                    0xea8079 // High-persistence loop towers in coral!
+                                } else {
+                                    0xca85eb
+                                };
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            bounds.origin + point(px(px_x - r), px(px_y - r)),
+                                            size(px(r * 2.0), px(r * 2.0)),
+                                        ),
+                                        rgb(col),
+                                    )
+                                    .corner_radii(px(r)),
+                                );
+                            }
+                        },
+                    )),
+            );
+
+        for lp in self.beta1_loops.iter().take(4) {
+            let lidx = lp.id;
+            let is_sel = self.focused_loop_idx == Some(lidx);
+            tda_box = tda_box.child(
+                div()
+                    .id(SharedString::from(format!("b1-{lidx}")))
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(if is_sel {
+                        ink_rgba(Ink::Violet, 0.22)
+                    } else {
+                        rgb(Ink::Paper.hex())
+                    })
+                    .border_l_2()
+                    .border_color(if lp.persistence > 0.45 {
+                        rgb(0xea8079)
+                    } else {
+                        rgb(Ink::Violet.hex())
+                    })
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(10.5))
+                    .text_color(rgb(Ink::Ink2.hex()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.focused_loop_idx == Some(lidx) {
+                            this.focused_loop_idx = None;
+                        } else {
+                            this.focused_loop_idx = Some(lidx);
+                            this.scan_started_at = Some(Instant::now());
+                            if let Some(first_v) = this
+                                .beta1_loops
+                                .get(lidx)
+                                .and_then(|l| l.vertices.first().copied())
+                            {
+                                this.selected = Some(Target::Node(first_v));
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("{} · p={:.2}", lp.label, lp.persistence)),
+            );
+        }
+
+        tda_box = tda_box.child(
+            div()
+                .font_family(fonts.mono.clone())
+                .text_size(px(10.0))
+                .text_color(rgb(Ink::Dim.hex()))
+                .child(format!(
+                    "Ashby floor: {} Qed · {} Hold · {} Quar · {} vortices",
+                    self.phase_field.qed_runs,
+                    self.phase_field.hold_runs,
+                    self.phase_field.quarantine_runs,
+                    self.phase_field.vortices.len()
+                )),
+        );
+        col = col.child(tda_box);
+
         // Compare panel
         if let Some((_, ref diff)) = self.compare {
             let mut cmp = div()
@@ -921,6 +1098,10 @@ impl Render for ScryView {
             focus_domain: self.focus_domain,
             scan: self.scan_progress(),
         };
+        let focused_loop_slice = self
+            .focused_loop_idx
+            .and_then(|i| self.beta1_loops.get(i))
+            .map(|l| l.vertices.as_slice());
         self.scene = Rc::new(if let Some((ref base, ref diff)) = self.compare {
             layout_proof_compare(&self.proof, base, diff, &self.camera, &frame)
         } else {
@@ -931,6 +1112,8 @@ impl Render for ScryView {
                 Some(&self.clay),
                 Some(&self.counterfactual),
                 Some(&mut self.boundary),
+                self.show_phase.then_some(&self.phase_field),
+                focused_loop_slice,
             )
         });
         let scene = self.scene.clone();
@@ -1041,6 +1224,10 @@ impl Render for ScryView {
                         this.camera.turn(0.0, -0.08);
                         cx.notify();
                     }
+                    "a" => {
+                        this.show_phase = !this.show_phase;
+                        cx.notify();
+                    }
                     "x" => {
                         if let Some(target) = this.selected {
                             this.counterfactual.toggle_target(target);
@@ -1051,6 +1238,7 @@ impl Render for ScryView {
                         this.camera.reset();
                         this.clay.reset();
                         this.counterfactual.clear();
+                        this.focused_loop_idx = None;
                         cx.notify();
                     }
                     _ => {}
@@ -1102,7 +1290,7 @@ impl Render for ScryView {
                             .child(self.render_timebar(&fonts, cx))
                             .into_any_element()
                     })
-                    .child(self.render_right_rail(&fonts)),
+                    .child(self.render_right_rail(&fonts, cx)),
             )
     }
 }

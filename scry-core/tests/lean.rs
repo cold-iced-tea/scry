@@ -225,3 +225,38 @@ fn counterfactual_poison_pill_collapses_reinstated_thesis_and_resurrects_objecti
     assert!(!rep_safe.node_effects.contains_key(&rotate_id));
     assert_eq!(rep_safe.resurrected_count, 0);
 }
+
+#[test]
+fn beta1_persistence_and_ashby_phase_field_work_on_paradox_and_ensemble() {
+    use scry_core::{
+        compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
+        parse_lean_search_json,
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("examples/constellation-paradox.scry-trace.json");
+    let raw = std::fs::read_to_string(&path).expect("read constellation-paradox example");
+    let strand = parse_lean_search_json("paradox", &raw).expect("parse paradox");
+
+    let loops = compute_beta1_persistence(&strand);
+    assert!(!loops.is_empty(), "must detect β₁ cycles in paradox trace");
+    assert!(
+        loops[0].persistence > 0.35,
+        "top β₁ loop must rise off diagonal, got {}",
+        loops[0].persistence
+    );
+
+    let ensemble = demo_constellation_ensemble();
+    assert_eq!(ensemble.len(), 40);
+    let pf = compute_phase_field(&ensemble);
+    assert_eq!(pf.qed_runs, 22);
+    assert_eq!(pf.hold_runs, 11);
+    assert_eq!(pf.quarantine_runs, 7);
+    assert!(!pf.vortices.is_empty(), "must detect curl vortex");
+    assert!(!pf.wells.is_empty(), "must detect Qed gravity well");
+    assert!(
+        pf.cells.iter().any(|c| c.entropy > 0.5),
+        "must detect high-entropy separatrix ridge"
+    );
+}

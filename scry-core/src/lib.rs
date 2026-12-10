@@ -2,6 +2,8 @@ pub mod boundary;
 pub mod color;
 pub mod graph_math;
 pub mod lean;
+pub mod persistence;
+pub mod phase;
 pub mod repo;
 pub mod scene;
 pub mod space;
@@ -9,6 +11,11 @@ pub mod voronoi;
 
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
+pub use persistence::{compute_beta1_persistence, PersistenceLoop};
+pub use phase::{
+    compute_phase_field, demo_constellation_ensemble, load_ensemble_dir, PhaseCell, PhaseField,
+    RunOutcome,
+};
 pub use voronoi::{
     clip_power_cell, hilbert_uv, path_uid, polygon_area_centroid, seed_sites_hilbert,
     solve_voronoi_level, PowerSite, VoronoiCell,
