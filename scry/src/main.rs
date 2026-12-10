@@ -473,6 +473,9 @@ impl ScryView {
                             window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
                             let w = f32::from(bounds.size.width);
                             let h = f32::from(bounds.size.height);
+                            if w <= 4.0 || h <= 2.0 {
+                                return;
+                            }
                             // Subtle progress backdrop up to current 4D cursor.
                             window.paint_quad(fill(
                                 Bounds::new(bounds.origin, size(px(w * frac), px(h))),
