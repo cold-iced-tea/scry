@@ -53,20 +53,83 @@ pub(crate) fn rotate_y([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
     [x * cos + z * sin, y, -x * sin + z * cos]
 }
 
+pub const NEAR_CLIP: f32 = 180.0;
+
 pub fn project(cam: &Camera, [px, py, pz]: [f32; 3], w: f32, h: f32) -> Projected {
     let [x, y, depth] = rotate_x(rotate_y([px, py - LOOK_Y, pz], cam.yaw), cam.pitch);
-    let distance = cam.dist + depth;
-    let scale = if distance > 50.0 {
-        1.1 * h / distance
-    } else {
-        0.0
-    };
+    let distance = (cam.dist + depth).max(NEAR_CLIP);
+    let scale = 1.1 * h / distance;
     Projected {
         x: w / 2.0 + x * scale,
         y: h / 2.0 - y * scale,
         scale,
         depth,
     }
+}
+
+/// Project a 3D polyline while clipping every segment against the camera near plane
+/// (`cam.dist + depth >= NEAR_CLIP`) before perspective division so behind-camera
+/// control points never explode rays across the viewport.
+pub fn project_polyline_clipped(
+    cam: &Camera,
+    pts3d: &[[f32; 3]],
+    w: f32,
+    h: f32,
+) -> (Vec<[f32; 2]>, f32) {
+    if pts3d.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let to_cam = |p: [f32; 3]| -> [f32; 3] {
+        let [cx, cy, depth] = rotate_x(rotate_y([p[0], p[1] - LOOK_Y, p[2]], cam.yaw), cam.pitch);
+        [cx, cy, cam.dist + depth]
+    };
+    let to_screen = |[cx, cy, dist]: [f32; 3]| -> [f32; 2] {
+        let scale = 1.1 * h / dist.max(NEAR_CLIP);
+        [w * 0.5 + cx * scale, h * 0.5 - cy * scale]
+    };
+
+    let mut out = Vec::with_capacity(pts3d.len());
+    let mut depth_sum = 0.0_f32;
+    let mut count = 0usize;
+
+    let mut prev = to_cam(pts3d[0]);
+    if prev[2] >= NEAR_CLIP {
+        out.push(to_screen(prev));
+        depth_sum += prev[2] - cam.dist;
+        count += 1;
+    }
+    for &p in &pts3d[1..] {
+        let curr = to_cam(p);
+        let prev_in = prev[2] >= NEAR_CLIP;
+        let curr_in = curr[2] >= NEAR_CLIP;
+        if prev_in && curr_in {
+            out.push(to_screen(curr));
+            depth_sum += curr[2] - cam.dist;
+            count += 1;
+        } else if prev_in != curr_in {
+            let t = (NEAR_CLIP - prev[2]) / (curr[2] - prev[2]);
+            let hit = [
+                prev[0] + t * (curr[0] - prev[0]),
+                prev[1] + t * (curr[1] - prev[1]),
+                NEAR_CLIP,
+            ];
+            out.push(to_screen(hit));
+            depth_sum += NEAR_CLIP - cam.dist;
+            count += 1;
+            if curr_in {
+                out.push(to_screen(curr));
+                depth_sum += curr[2] - cam.dist;
+                count += 1;
+            }
+        }
+        prev = curr;
+    }
+    let avg_depth = if count > 0 {
+        depth_sum / count as f32
+    } else {
+        0.0
+    };
+    (out, avg_depth)
 }
 
 /// First-person free-fly camera (`WASD` + mouse look + smooth zip-line glide).

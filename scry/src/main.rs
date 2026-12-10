@@ -589,7 +589,7 @@ impl ScryView {
                                 rgb(Ink::ApricotBright.hex()),
                             ));
                         },
-                    ))
+                    ).size_full())
             })
             .child(
                 div()

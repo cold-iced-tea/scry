@@ -1,8 +1,8 @@
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
-use crate::graph_math::fixed_length_particle;
+use crate::graph_math::{fixed_length_particle, holten_bundle_points};
 use crate::phase::PhaseField;
-use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
+use crate::space::{project, project_polyline_clipped, Camera, LOOK_Y, PLAIN_Y};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1236,25 +1236,24 @@ fn layout_shifted(
 
         let sample = |oy: f32, oz: f32| -> (Vec<[f32; 2]>, f32) {
             let steps = 10;
-            let mut pts = Vec::with_capacity(steps + 1);
-            let mut dsum = 0.0;
+            let mut pts3 = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
                 let s = i as f32 / steps as f32;
                 let droop = -sag * 4.0 * s * (1.0 - s);
-                let p = [
+                pts3.push([
                     pa[0] + (pb[0] - pa[0]) * s,
                     pa[1] + (pb[1] - pa[1]) * s + droop + oy * 4.0 * s * (1.0 - s),
                     pa[2] + (pb[2] - pa[2]) * s + oz * 4.0 * s * (1.0 - s),
-                ];
-                let proj = project(camera, p, frame.w, frame.h);
-                pts.push([proj.x, proj.y]);
-                dsum += proj.depth;
+                ]);
             }
-            (pts, dsum / (steps + 1) as f32)
+            project_polyline_clipped(camera, &pts3, frame.w, frame.h)
         };
 
         let mut drawings = Vec::new();
         let (pts, depth) = sample(0.0, 0.0);
+        if pts.len() < 2 {
+            continue;
+        }
         let centre = pts[pts.len() / 2];
 
         if b.dead_end {
@@ -1493,8 +1492,9 @@ fn layout_shifted(
         });
     }
 
-    // 4. Mathlib / Lemma outposts + shore drop-tethers.
+    // 4. Outposts + Holten Compartment-Bundled Drop-Tethers (β = 0.78) + Δz Halos.
     let mut outpost_pos: HashMap<usize, [f32; 3]> = HashMap::new();
+    let mut comp_sums: HashMap<&str, ([f32; 3], usize)> = HashMap::new();
     for (idx, outpost) in proof.outposts.iter().enumerate() {
         let Some(anchor_tether) = proof
             .tethers
@@ -1505,38 +1505,154 @@ fn layout_shifted(
         };
         let anchor = positions[&anchor_tether.node_id];
         let side = if idx.is_multiple_of(2) { 1.0 } else { -1.0 };
-        outpost_pos.insert(
-            outpost.id,
-            [anchor[0] + 100.0 * side, anchor[1] - 400.0, anchor[2] + 500.0 * side],
-        );
+        let pos = [
+            anchor[0] + 100.0 * side,
+            (anchor[1] - 400.0).max(PLAIN_Y + 90.0),
+            anchor[2] + 500.0 * side,
+        ];
+        outpost_pos.insert(outpost.id, pos);
+        let entry = comp_sums
+            .entry(outpost.library.as_str())
+            .or_insert(([0.0; 3], 0));
+        entry.0[0] += pos[0];
+        entry.0[1] += pos[1];
+        entry.0[2] += pos[2];
+        entry.1 += 1;
     }
+    let comp_hubs: HashMap<&str, [f32; 3]> = comp_sums
+        .into_iter()
+        .map(|(k, (s, c))| {
+            let inv = 1.0 / c.max(1) as f32;
+            (k, [s[0] * inv, (s[1] * inv + 190.0).max(PLAIN_Y + 220.0), s[2] * inv])
+        })
+        .collect();
 
     for tether in &proof.tethers {
         let (Some(&pa), Some(&pb)) = (positions.get(&tether.node_id), outpost_pos.get(&tether.outpost_id)) else {
             continue;
         };
-        let p_a = project(camera, pa, frame.w, frame.h);
-        let p_b = project(camera, pb, frame.w, frame.h);
+        let outpost = &proof.outposts[tether.outpost_id];
+        let is_poisoned_outpost = counterfactual
+            .is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
+        let in_loop = focused_loop.is_some_and(|lp| lp.contains(&tether.node_id));
+        let near_frontier = cutoff.saturating_sub(tether.node_id) <= 6;
+        let is_active_tether = is_poisoned_outpost
+            || in_loop
+            || tether.dead_end
+            || (focus_range.is_some() && in_focus(tether.node_id))
+            || (focus_range.is_none() && (proof.outposts.len() <= 6 || near_frontier));
+
+        let hub = comp_hubs
+            .get(outpost.library.as_str())
+            .copied()
+            .unwrap_or([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
+        let mid_top = [
+            (pa[0] + hub[0]) * 0.5,
+            (pa[1] + hub[1]) * 0.5,
+            (pa[2] + hub[2]) * 0.5,
+        ];
+        let curve3d = holten_bundle_points(&[pa, mid_top, hub, pb], 0.78, 8);
+        let (pts2d, avg_depth) = project_polyline_clipped(camera, &curve3d, frame.w, frame.h);
+        if pts2d.len() < 2 {
+            continue;
+        }
+        let alpha = if is_active_tether {
+            (if frame.scan.is_some() { 0.72 } else { 0.78 }) * alpha_scale
+        } else {
+            0.14 * alpha_scale
+        };
+        let mut drawings = Vec::new();
+        // 2px `#090b09` depth-jump halo behind active drop-cords so crossings stay crisp!
+        if is_active_tether {
+            drawings.push(Drawing::HexPath {
+                points: pts2d.clone(),
+                hex: Ink::Paper.hex(),
+                alpha: 0.90,
+                width: 4.4,
+                dash: None,
+            });
+        }
+        drawings.push(Drawing::Path {
+            points: pts2d.clone(),
+            ink: if tether.dead_end || is_poisoned_outpost {
+                Ink::Rubric
+            } else {
+                Ink::Apricot
+            },
+            alpha: 0.85,
+            width: if is_active_tether { 1.35 } else { 0.95 },
+            dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
+        });
         items.push(SceneItem {
             target: None,
-            depth: (p_a.depth + p_b.depth) * 0.5,
-            alpha: (if frame.scan.is_some() { 0.65 } else { 0.72 }) * alpha_scale,
-            centre: [(p_a.x + p_b.x) * 0.5, (p_a.y + p_b.y) * 0.5],
+            depth: avg_depth,
+            alpha,
+            centre: pts2d[pts2d.len() / 2],
             hit_radius: 0.0,
-            drawings: vec![Drawing::Path {
-                points: vec![[p_a.x, p_a.y], [p_b.x, p_b.y]],
-                ink: if tether.dead_end { Ink::Rubric } else { Ink::Apricot },
-                alpha: 0.8,
-                width: 1.2,
-                dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
-            }],
+            drawings,
         });
     }
 
+    // Rank floor outposts by Visual Worth when > 6 outposts exist so only Top-4 non-overlapping
+    // outposts show full labels while others show compact compartment sigils (`F1`, `Q2`, `L1`).
+    let dense_outposts = proof.outposts.len() > 6;
+    let mut outpost_vw: Vec<(usize, f32)> = proof
+        .outposts
+        .iter()
+        .filter(|o| outpost_pos.contains_key(&o.id))
+        .map(|o| {
+            let mut vw = proof
+                .tethers
+                .iter()
+                .filter(|t| t.outpost_id == o.id)
+                .count() as f32
+                * 10.0;
+            if counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&o.id)) {
+                vw += 1000.0;
+            }
+            if focused_loop.is_some_and(|lp| {
+                proof
+                    .tethers
+                    .iter()
+                    .any(|t| t.outpost_id == o.id && lp.contains(&t.node_id))
+            }) {
+                vw += 500.0;
+            }
+            (o.id, vw)
+        })
+        .collect();
+    outpost_vw.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut placed_outpost_labels: Vec<[f32; 4]> = Vec::new();
+    let mut full_label_outposts: HashSet<usize> = HashSet::new();
+    for &(oid, _) in outpost_vw.iter().take(if dense_outposts { 4 } else { 64 }) {
+        let pos = outpost_pos[&oid];
+        let proj = project(camera, pos, frame.w, frame.h);
+        let box_rect = [proj.x - 95.0, proj.y - 26.0, proj.x + 95.0, proj.y + 30.0];
+        let collides = placed_outpost_labels.iter().any(|b| {
+            box_rect[0] < b[2] && box_rect[2] > b[0] && box_rect[1] < b[3] && box_rect[3] > b[1]
+        });
+        if !collides || !dense_outposts {
+            placed_outpost_labels.push(box_rect);
+            full_label_outposts.insert(oid);
+        }
+    }
+
+    let mut comp_sigil_idx: HashMap<&str, usize> = HashMap::new();
     for outpost in &proof.outposts {
         let Some(&pos) = outpost_pos.get(&outpost.id) else {
             continue;
         };
+        let sig_num = {
+            let c = comp_sigil_idx.entry(outpost.library.as_str()).or_insert(0);
+            *c += 1;
+            *c
+        };
+        let sig_char = outpost
+            .library
+            .chars()
+            .next()
+            .unwrap_or('O')
+            .to_ascii_uppercase();
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
         let is_poisoned_outpost = counterfactual
@@ -1544,7 +1660,6 @@ fn layout_shifted(
         let is_quarantine = is_poisoned_outpost
             || outpost.library.eq_ignore_ascii_case("quarantine")
             || outpost.name.to_ascii_lowercase().contains("taint");
-        // Ground-plane Trust Compartment Perimeter Ward on `PLAIN_Y`.
         let pad_r = if is_quarantine { 155.0_f32 } else { 115.0_f32 };
         let ward_pts: Vec<[f32; 2]> = [
             [pos[0] - pad_r, PLAIN_Y, pos[2] - pad_r],
@@ -1560,6 +1675,15 @@ fn layout_shifted(
         .collect();
         let mut ward_closed = ward_pts.clone();
         ward_closed.push(ward_pts[0]);
+
+        let short_name = outpost.name.rsplit('/').next().unwrap_or(&outpost.name);
+        let label_text = if is_poisoned_outpost {
+            format!("☠ POISONED [{}] {short_name}", outpost.library)
+        } else if !dense_outposts || full_label_outposts.contains(&outpost.id) {
+            format!("[{}] {short_name}", outpost.library)
+        } else {
+            format!("{sig_char}{sig_num}")
+        };
 
         let mut drawings = vec![
             Drawing::Poly {
@@ -1612,18 +1736,20 @@ fn layout_shifted(
                         proj.y - 16.0
                     },
                 ],
-                text: if is_poisoned_outpost {
-                    format!("☠ POISONED [{}] {}", outpost.library, outpost.name)
-                } else {
-                    format!("[{}] {}", outpost.library, outpost.name)
-                },
+                text: label_text,
                 ink: if is_poisoned_outpost {
                     Ink::ApricotBright
-                } else {
+                } else if !dense_outposts || full_label_outposts.contains(&outpost.id) {
                     Ink::Ink2
+                } else {
+                    Ink::Faint
                 },
                 font: Font::Mono,
-                size: 11.0,
+                size: if !dense_outposts || full_label_outposts.contains(&outpost.id) {
+                    11.0
+                } else {
+                    9.5
+                },
                 centered: true,
             },
         ];
