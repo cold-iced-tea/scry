@@ -1,3 +1,5 @@
+use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
+use crate::graph_math::fixed_length_particle;
 use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
 use std::collections::HashMap;
 
@@ -266,6 +268,33 @@ pub fn diff_proofs(primary: &ProofStrand, baseline: &ProofStrand) -> ProofDiff {
         node_delta: primary.nodes.len() as i64 - baseline.nodes.len() as i64,
         dead_end_delta: p_dead - b_dead,
         first_divergence,
+    }
+}
+
+fn node_hue(node: &Node) -> PaletteHue {
+    if node.dead_end {
+        return PaletteHue::Core;
+    }
+    match node.kind {
+        NodeKind::Root | NodeKind::Qed => PaletteHue::Verified,
+        NodeKind::Auto | NodeKind::Bundle => PaletteHue::Neutral,
+        NodeKind::Leap => PaletteHue::Authority,
+        NodeKind::Split => PaletteHue::Foundations,
+        NodeKind::Subgoal => PaletteHue::External,
+        NodeKind::Hole => PaletteHue::Mutating,
+    }
+}
+
+fn node_patina(node: &Node, is_frontier: bool) -> f32 {
+    if is_frontier || node.dead_end || node.open_hole {
+        1.0
+    } else {
+        match node.kind {
+            NodeKind::Leap | NodeKind::Qed | NodeKind::Root => 0.88,
+            NodeKind::Split | NodeKind::Subgoal => 0.68,
+            NodeKind::Hole => 0.96,
+            NodeKind::Auto | NodeKind::Bundle => 0.24,
+        }
     }
 }
 
@@ -632,15 +661,18 @@ fn layout_shifted(
         } else {
             48.0
         };
-        let ink = if b.dead_end || a.dead_end {
-            Ink::Rubric
+        let seg_hue = if b.dead_end || a.dead_end {
+            PaletteHue::Core
         } else if b.open_hole || a.open_hole {
-            Ink::Apricot
+            PaletteHue::Mutating
         } else if b.kind == NodeKind::Leap || a.kind == NodeKind::Leap {
-            Ink::Violet
+            PaletteHue::Authority
+        } else if b.kind == NodeKind::Subgoal || b.kind == NodeKind::Split {
+            PaletteHue::Foundations
         } else {
-            Ink::Dim
+            PaletteHue::Neutral
         };
+        let seg_hex = edge_hex(seg_hue);
         let width = (1.4 + (b.weight as f32 / 10.0).min(3.0)).clamp(1.4, 4.4);
 
         let sample = |oy: f32, oz: f32| -> (Vec<[f32; 2]>, f32) {
@@ -669,38 +701,42 @@ fn layout_shifted(
         if b.dead_end {
             for &(oy, oz) in &[(70.0, 42.0), (0.0, 0.0), (-70.0, -42.0)] {
                 let (fpts, _) = sample(oy, oz);
-                drawings.push(Drawing::Path {
+                drawings.push(Drawing::HexPath {
                     points: fpts,
-                    ink: Ink::Rubric,
+                    hex: edge_hex(PaletteHue::Core),
                     alpha: 0.92,
-                    width: 1.5,
+                    width: 1.6,
                     dash: None,
                 });
             }
         } else {
             let (gpts, _) = sample(0.0, 0.0);
-            drawings.push(Drawing::Path {
+            drawings.push(Drawing::HexPath {
                 points: gpts,
-                ink,
+                hex: seg_hex,
                 alpha: 0.16,
                 width: width + 6.0,
                 dash: None,
             });
-            drawings.push(Drawing::Path {
-                points: pts,
-                ink,
+            drawings.push(Drawing::HexPath {
+                points: pts.clone(),
+                hex: seg_hex,
                 alpha: 0.92,
                 width,
                 dash: None,
             });
-            let (bpts, _) = sample(16.0, -14.0);
-            drawings.push(Drawing::Path {
-                points: bpts,
-                ink,
-                alpha: 0.35,
-                width: 0.9,
-                dash: Some([2.0, 4.0]),
-            });
+            if !frame.reduced_motion && frame.scan.is_none() {
+                let phase = (frame.t * 0.42 + (a.id as f32) * 0.19).rem_euclid(1.0);
+                if let Some([p0, p1]) = fixed_length_particle(&pts, phase, 14.0) {
+                    drawings.push(Drawing::HexPath {
+                        points: vec![p0, p1],
+                        hex: 0xf4f7ec,
+                        alpha: 0.92,
+                        width: width + 1.2,
+                        dash: None,
+                    });
+                }
+            }
         }
 
         items.push(SceneItem {
@@ -857,52 +893,17 @@ fn layout_shifted(
         });
     }
 
-    // 5. Render each visible node + active 4D frontier pulse.
+    // 5. Render each visible node as an Opaque OKLCH Lit-Keycap + active 4D frontier pulse.
     let frontier_id = visible_nodes.last().map(|n| n.id);
     for node in &visible_nodes {
         let pos = positions[&node.id];
         let proj = project(camera, pos, frame.w, frame.h);
         let u_pos = node.id as f32 / proof.nodes.len().max(1) as f32;
         let alpha = scan_alpha(node, u_pos);
-        let ink = node_ink(node);
-        let glyph_size = (22.0 * proj.scale / 0.34).clamp(13.0, 26.0);
-        let mut drawings = Vec::new();
-
         let is_frontier = frame.time_cursor.is_some() && Some(node.id) == frontier_id;
-        if is_frontier
-            || node.dead_end
-            || node.open_hole
-            || matches!(node.kind, NodeKind::Leap | NodeKind::Root | NodeKind::Qed)
-        {
-            let halo_ink = if is_frontier {
-                Ink::ApricotBright
-            } else if node.dead_end {
-                Ink::Rubric
-            } else if node.open_hole {
-                Ink::Apricot
-            } else {
-                Ink::VioletDeep
-            };
-            let halo_r = if (is_frontier || node.open_hole) && !frame.reduced_motion {
-                13.0 + 3.5 * (frame.t * 2.8).sin().abs()
-            } else {
-                12.0
-            };
-            drawings.push(Drawing::Dot {
-                at: [proj.x, proj.y],
-                radius: halo_r,
-                ink: halo_ink,
-            });
-        }
-
-        drawings.push(Drawing::Text {
-            at: [proj.x, proj.y + glyph_size * 0.35],
-            text: node_glyph(node).into(),
-            ink,
-            font: Font::Mono,
-            size: glyph_size,
-            centered: true,
-        });
+        let hue = node_hue(node);
+        let kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
+        let mut drawings = Vec::new();
 
         let show_label = if focus_range.is_some() {
             in_focus(node.id)
@@ -914,34 +915,40 @@ fn layout_shifted(
         } else {
             true
         };
-        if show_label {
+
+        let (cap_w, cap_h, cap_text, font_sz) = if show_label {
             let tag = if let Some(n) = node.bundle_count {
-                format!("{} ×{n}", node.title)
+                format!("{} {} ×{n}", node_glyph(node), node.title)
             } else {
-                node.title.clone()
+                format!("{} {}", node_glyph(node), node.title)
             };
-            drawings.push(Drawing::Text {
-                at: [proj.x, proj.y - glyph_size * 0.85],
-                text: tag,
-                ink: if node.dead_end {
-                    Ink::Rubric
-                } else if node.open_hole {
-                    Ink::Apricot
-                } else {
-                    Ink::Ink
-                },
-                font: Font::Mono,
-                size: 11.0,
-                centered: true,
-            });
-        }
+            let short = if tag.len() > 30 {
+                format!("{}…", tag.chars().take(29).collect::<String>())
+            } else {
+                tag
+            };
+            let w = (short.len() as f32 * 6.8 + 16.0).clamp(48.0, 224.0);
+            (w, 24.0, short, 11.0)
+        } else {
+            (22.0, 22.0, node_glyph(node).to_string(), 13.0)
+        };
+
+        drawings.push(Drawing::Keycap {
+            at: [proj.x, proj.y],
+            size: [cap_w, cap_h],
+            plate_hex: kc.plate_hex,
+            border_hex: kc.border_hex,
+            fg_hex: kc.fg_hex,
+            glyph: cap_text,
+            font_size: font_sz,
+        });
 
         items.push(SceneItem {
             target: Some(Target::Node(node.id)),
             depth: proj.depth,
             alpha,
             centre: [proj.x, proj.y],
-            hit_radius: if interactive { 22.0 } else { 0.0 },
+            hit_radius: if interactive { 26.0 } else { 0.0 },
             drawings,
         });
     }
