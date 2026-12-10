@@ -1,11 +1,13 @@
 mod paint;
+mod repo_view;
 
 use gpui::{prelude::*, *};
 use paint::{render_scene, Fonts};
+use repo_view::RepoView;
 use scry_core::{
-    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, layout_proof,
-    layout_proof_compare, parse_lean_search_json, parse_lean_source, Camera, FoldMode, Frame, Ink,
-    NodeKind, ProofDiff, ProofStrand, Scene, Target,
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
+    layout_proof, layout_proof_compare, parse_lean_search_json, parse_lean_source, Camera,
+    FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -16,19 +18,46 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry lean [--demo | FILE.lean | TRACE.json]";
+const USAGE: &str = "usage: scry <lean [--demo | FILE] | repo [PATH] [--commits N]>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliMode {
     LeanDemo,
     LeanFile(String),
+    Repo { path: String, commits: usize },
 }
 
 fn parse_cli(args: &[String]) -> Result<CliMode, String> {
-    match args {
-        [cmd, flag] if cmd == "lean" && flag == "--demo" => Ok(CliMode::LeanDemo),
-        [cmd] if cmd == "lean" => Ok(CliMode::LeanDemo),
-        [cmd, file] if cmd == "lean" && !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
+    let Some((first, rest)) = args.split_first() else {
+        return Err(USAGE.to_string());
+    };
+    match first.as_str() {
+        "lean" => match rest {
+            [] => Ok(CliMode::LeanDemo),
+            [flag] if flag == "--demo" => Ok(CliMode::LeanDemo),
+            [file] if !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
+            _ => Err(USAGE.to_string()),
+        },
+        "repo" => {
+            let mut path = ".".to_string();
+            let mut commits = 120usize;
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--commits" {
+                    let Some(val) = rest.get(i + 1).and_then(|s| s.parse::<usize>().ok()) else {
+                        return Err(USAGE.to_string());
+                    };
+                    commits = val.max(1);
+                    i += 2;
+                } else if rest[i].starts_with('-') {
+                    return Err(USAGE.to_string());
+                } else {
+                    path = rest[i].clone();
+                    i += 1;
+                }
+            }
+            Ok(CliMode::Repo { path, commits })
+        }
         _ => Err(USAGE.to_string()),
     }
 }
@@ -924,10 +953,11 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
                 Ok(parse_lean_source(label, &text))
             }
         }
+        CliMode::Repo { .. } => unreachable!(),
     }
 }
 
-fn window_options(title: &str, cx: &App) -> WindowOptions {
+fn window_options(title: &str, app_id: &str, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -938,7 +968,7 @@ fn window_options(title: &str, cx: &App) -> WindowOptions {
             title: Some(SharedString::from(title.to_string())),
             ..Default::default()
         }),
-        app_id: Some("scry.lean".into()),
+        app_id: Some(app_id.to_string()),
         ..Default::default()
     }
 }
@@ -956,42 +986,75 @@ fn main() {
         eprintln!("scry: no graphical display found (neither WAYLAND_DISPLAY nor DISPLAY is set)");
         std::process::exit(1);
     }
-    let proof = match load_proof(&mode) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("scry: {e}");
-            std::process::exit(1);
-        }
-    };
     let reduced_motion = reduced_motion_enabled();
-    let title = format!("Scry · {}", proof.theorem);
 
-    gpui_platform::application().run(move |cx| {
-        let fonts = register_fonts(cx);
-        cx.set_global(fonts);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        if let Err(err) = cx.open_window(window_options(&title, cx), |w, cx| {
-            cx.new(|cx| ScryView::new(proof, reduced_motion, true, w, cx))
-        }) {
-            eprintln!("scry: failed to open window: {err}");
-            cx.quit();
-            return;
+    match mode {
+        CliMode::Repo { path, commits } => {
+            let atlas = match index_git_repo(Path::new(&path), commits) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("scry: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let title = format!("Scry Atlas · {}", atlas.name);
+            gpui_platform::application().run(move |cx| {
+                let fonts = register_fonts(cx);
+                cx.set_global(fonts);
+                cx.on_window_closed(|cx, _| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                if let Err(err) = cx.open_window(window_options(&title, "scry.repo", cx), |w, cx| {
+                    cx.new(|cx| RepoView::new(atlas, reduced_motion, true, w, cx))
+                }) {
+                    eprintln!("scry: failed to open window: {err}");
+                    cx.quit();
+                    return;
+                }
+                cx.activate(true);
+            });
         }
-        cx.activate(true);
-    });
+        other => {
+            let proof = match load_proof(&other) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("scry: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let title = format!("Scry · {}", proof.theorem);
+            gpui_platform::application().run(move |cx| {
+                let fonts = register_fonts(cx);
+                cx.set_global(fonts);
+                cx.on_window_closed(|cx, _| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                if let Err(err) = cx.open_window(window_options(&title, "scry.lean", cx), |w, cx| {
+                    cx.new(|cx| ScryView::new(proof, reduced_motion, true, w, cx))
+                }) {
+                    eprintln!("scry: failed to open window: {err}");
+                    cx.quit();
+                    return;
+                }
+                cx.activate(true);
+            });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scry_core::parse_git_numstat;
 
     #[::core::prelude::v1::test]
-    fn cli_parses_lean_demo_and_files() {
+    fn cli_parses_lean_and_repo() {
         assert_eq!(parse_cli(&["lean".into()]), Ok(CliMode::LeanDemo));
         assert_eq!(
             parse_cli(&["lean".into(), "--demo".into()]),
@@ -1000,6 +1063,13 @@ mod tests {
         assert_eq!(
             parse_cli(&["lean".into(), "proof.lean".into()]),
             Ok(CliMode::LeanFile("proof.lean".into()))
+        );
+        assert_eq!(
+            parse_cli(&["repo".into(), "/tmp/r".into(), "--commits".into(), "50".into()]),
+            Ok(CliMode::Repo {
+                path: "/tmp/r".into(),
+                commits: 50
+            })
         );
         assert!(parse_cli(&[]).is_err());
     }
@@ -1011,7 +1081,7 @@ mod tests {
             cx.set_global(fonts);
             let proof = demo_euclid_ai_search();
             let win = cx
-                .open_window(window_options("Scry", cx), |w, cx| {
+                .open_window(window_options("Scry", "scry.lean", cx), |w, cx| {
                     cx.new(|cx| ScryView::new(proof, true, false, w, cx))
                 })
                 .expect("open headless scry window");
@@ -1025,6 +1095,41 @@ mod tests {
                 assert_eq!(v.time_cursor, Some(0));
                 v.scrub_4d(2);
                 assert_eq!(v.time_cursor, Some(2));
+            })
+            .unwrap();
+
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| cx.quit())
+            })
+            .detach();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn headless_repo_window_scrubs_commits() {
+        gpui_platform::headless().run(|cx| {
+            let fonts = register_fonts(cx);
+            cx.set_global(fonts);
+            let atlas = parse_git_numstat(
+                "demo",
+                ".",
+                "COMMIT|a1|100|init\n50\t0\tsrc/main.rs\nCOMMIT|b2|200|more\n20\t5\tsrc/main.rs\n",
+            );
+            let win = cx
+                .open_window(window_options("Scry Atlas", "scry.repo", cx), |w, cx| {
+                    cx.new(|cx| RepoView::new(atlas, true, false, w, cx))
+                })
+                .expect("open headless repo window");
+
+            win.update(cx, |v, _, _| {
+                assert_eq!(v.commit_idx, 1);
+                v.scrub(-1);
+                assert_eq!(v.commit_idx, 0);
+                v.toggle_play_4d();
+                assert!(v.playing_4d);
             })
             .unwrap();
 

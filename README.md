@@ -11,6 +11,7 @@ cargo build --release --locked
 ./target/release/scry lean --demo
 ./target/release/scry lean path/to/Theorem.lean
 ./target/release/scry lean path/to/search_trace.json
+./target/release/scry repo /path/to/git/repo --commits 120
 ```
 
 ## Controls
