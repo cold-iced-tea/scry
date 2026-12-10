@@ -160,6 +160,19 @@ pub struct Tether {
     pub dead_end: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkStyle {
+    Supports,
+    Opposes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub style: LinkStyle,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofStrand {
     pub theorem: String,
@@ -169,6 +182,7 @@ pub struct ProofStrand {
     pub nodes: Vec<Node>,
     pub outposts: Vec<Outpost>,
     pub tethers: Vec<Tether>,
+    pub links: Vec<Link>,
     pub notice: Option<String>,
     pub demo: bool,
 }
@@ -802,6 +816,88 @@ fn layout_shifted(
                 drawings,
             });
         }
+    }
+
+    // 3b. Cross-strand generic links (`supports` / `opposes` — e.g. Dung mutual-attack cycles).
+    for link in &proof.links {
+        let (Some(&pa), Some(&pb)) = (positions.get(&link.from), positions.get(&link.to)) else {
+            continue;
+        };
+        let is_mutual = proof
+            .links
+            .iter()
+            .any(|other| other.from == link.to && other.to == link.from);
+        let bow_sign = if is_mutual && link.from > link.to {
+            -1.0_f32
+        } else {
+            1.0_f32
+        };
+        let lift = match link.style {
+            LinkStyle::Opposes => 115.0 * bow_sign,
+            LinkStyle::Supports => 80.0 * bow_sign,
+        };
+        let z_bow = if is_mutual { 55.0 * bow_sign } else { 20.0 };
+        let steps = 12;
+        let mut pts = Vec::with_capacity(steps + 1);
+        let mut dsum = 0.0;
+        for i in 0..=steps {
+            let s = i as f32 / steps as f32;
+            let arch = 4.0 * s * (1.0 - s);
+            let p = [
+                pa[0] + (pb[0] - pa[0]) * s,
+                pa[1] + (pb[1] - pa[1]) * s + lift * arch,
+                pa[2] + (pb[2] - pa[2]) * s + z_bow * arch,
+            ];
+            let proj = project(camera, p, frame.w, frame.h);
+            pts.push([proj.x, proj.y]);
+            dsum += proj.depth;
+        }
+        let hex = match link.style {
+            LinkStyle::Opposes => edge_hex(PaletteHue::Core),
+            LinkStyle::Supports => edge_hex(PaletteHue::Verified),
+        };
+        let pulse = if frame.reduced_motion {
+            0.9
+        } else {
+            0.65 + 0.35 * (frame.t * 2.6 + link.from as f32).sin().abs()
+        };
+        let mut drawings = vec![Drawing::HexPath {
+            points: pts.clone(),
+            hex,
+            alpha: match link.style {
+                LinkStyle::Opposes => pulse,
+                LinkStyle::Supports => 0.85,
+            },
+            width: match link.style {
+                LinkStyle::Opposes => 2.1,
+                LinkStyle::Supports => 1.5,
+            },
+            dash: match link.style {
+                LinkStyle::Opposes => Some([6.0, 4.0]),
+                LinkStyle::Supports => None,
+            },
+        }];
+        if !frame.reduced_motion {
+            let phase = (frame.t * 0.48 + link.from as f32 * 0.23).rem_euclid(1.0);
+            if let Some([p0, p1]) = fixed_length_particle(&pts, phase, 14.0) {
+                drawings.push(Drawing::HexPath {
+                    points: vec![p0, p1],
+                    hex: 0xf4f7ec,
+                    alpha: 0.92,
+                    width: 2.6,
+                    dash: None,
+                });
+            }
+        }
+        let centre = pts[pts.len() / 2];
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / (steps + 1) as f32 - 20.0,
+            alpha: alpha_scale,
+            centre,
+            hit_radius: 0.0,
+            drawings,
+        });
     }
 
     // 4. Mathlib / Lemma outposts + shore drop-tethers.

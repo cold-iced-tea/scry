@@ -1,4 +1,4 @@
-use crate::scene::{Node, NodeKind, Outpost, ProofStrand, Tether};
+use crate::scene::{Link, LinkStyle, Node, NodeKind, Outpost, ProofStrand, Tether};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -243,14 +243,169 @@ pub fn parse_lean_source(source_label: &str, src: &str) -> ProofStrand {
         nodes,
         outposts,
         tethers,
+        links: Vec::new(),
         notice: None,
         demo: false,
     }
 }
 
-/// Parse an AI proof-search JSON trace (`{ theorem, statement, steps: [...] }`).
+/// Parse a generic `scry-trace/1` JSON document (tool-agnostic: supports Lean proofs,
+/// `K_3` epistemic branches, quarantines, and Dung attack cycles via `links`).
+pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStrand, String> {
+    let v: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    let title = v["title"]
+        .as_str()
+        .or_else(|| v["theorem"].as_str())
+        .unwrap_or(source_label)
+        .to_string();
+    let statement = v["statement"].as_str().unwrap_or("").to_string();
+
+    let mut outposts = Vec::new();
+    let mut outpost_id_map: HashMap<String, usize> = HashMap::new();
+    if let Some(ops) = v["outposts"].as_array() {
+        for op in ops {
+            let oid = outposts.len();
+            let key = op["id"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| oid.to_string());
+            let label = op["label"]
+                .as_str()
+                .or_else(|| op["name"].as_str())
+                .unwrap_or(&key)
+                .to_string();
+            let library = op["library"].as_str().unwrap_or("outpost").to_string();
+            outpost_id_map.insert(key, oid);
+            outposts.push(Outpost {
+                id: oid,
+                name: label,
+                library,
+                shared_theorems: Vec::new(),
+            });
+        }
+    }
+
+    let raw_nodes = v["nodes"]
+        .as_array()
+        .ok_or_else(|| "scry-trace/1 missing `nodes` array".to_string())?;
+    let mut node_id_map: HashMap<String, usize> = HashMap::new();
+    for (idx, n) in raw_nodes.iter().enumerate() {
+        if let Some(s) = n["id"].as_str() {
+            node_id_map.insert(s.to_string(), idx);
+        }
+    }
+
+    let mut nodes = Vec::with_capacity(raw_nodes.len());
+    let mut tethers = Vec::new();
+    let mut has_hole = false;
+    for (idx, n) in raw_nodes.iter().enumerate() {
+        let kind = match n["kind"].as_str().unwrap_or("Auto") {
+            "Root" => NodeKind::Root,
+            "Leap" => NodeKind::Leap,
+            "Split" => NodeKind::Split,
+            "Bundle" => NodeKind::Bundle,
+            "Subgoal" => NodeKind::Subgoal,
+            "Hole" => NodeKind::Hole,
+            "Qed" => NodeKind::Qed,
+            _ => NodeKind::Auto,
+        };
+        let dead_end = n["dead_end"].as_bool().unwrap_or(false);
+        let open_hole = kind == NodeKind::Hole;
+        if open_hole {
+            has_hole = true;
+        }
+        let ntitle = n["title"]
+            .as_str()
+            .or_else(|| n["id"].as_str())
+            .unwrap_or("step")
+            .to_string();
+        let mut detail = n["detail"].as_str().unwrap_or("").to_string();
+        if let Some(meta) = n.get("meta").filter(|m| !m.is_null()) {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str(&format!("meta: {meta}"));
+        }
+        let side_of = n["side_of"]
+            .as_str()
+            .and_then(|s| node_id_map.get(s).copied());
+        if let Some(ts) = n["tethers"].as_array() {
+            for t in ts {
+                if let Some(op_key) = t.as_str() {
+                    if let Some(&oid) = outpost_id_map.get(op_key) {
+                        tethers.push(Tether {
+                            node_id: idx,
+                            outpost_id: oid,
+                            dead_end,
+                        });
+                    }
+                }
+            }
+        }
+        nodes.push(Node {
+            id: idx,
+            step_num: (idx + 1) as u64,
+            kind,
+            title: ntitle.clone(),
+            tactic: n["kind"].as_str().unwrap_or("Auto").to_string(),
+            goal_state: n["meta"]["truth"]
+                .as_str()
+                .map(|s| format!("truth = {s}"))
+                .unwrap_or_default(),
+            detail,
+            weight: if kind == NodeKind::Leap || open_hole { 6 } else { 2 },
+            dead_end,
+            open_hole,
+            bundle_count: None,
+            side_of,
+        });
+    }
+
+    let mut links = Vec::new();
+    if let Some(raw_links) = v["links"].as_array() {
+        for l in raw_links {
+            let (Some(f), Some(t)) = (
+                l["from"].as_str().and_then(|s| node_id_map.get(s).copied()),
+                l["to"].as_str().and_then(|s| node_id_map.get(s).copied()),
+            ) else {
+                continue;
+            };
+            let style = match l["style"].as_str().unwrap_or("supports") {
+                "opposes" => LinkStyle::Opposes,
+                _ => LinkStyle::Supports,
+            };
+            links.push(Link {
+                from: f,
+                to: t,
+                style,
+            });
+        }
+    }
+
+    Ok(ProofStrand {
+        theorem: title,
+        statement,
+        source_label: source_label.to_string(),
+        status: v["status"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| if has_hole { "held" } else { "proved" }.into()),
+        nodes,
+        outposts,
+        tethers,
+        links,
+        notice: None,
+        demo: false,
+    })
+}
+
+/// Parse an AI proof-search JSON trace (`{ theorem, statement, steps: [...] }`)
+/// or auto-detect a generic `scry-trace/1` trace document.
 pub fn parse_lean_search_json(source_label: &str, raw: &str) -> Result<ProofStrand, String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    if v["format"].as_str() == Some("scry-trace/1") {
+        return parse_scry_trace_json(source_label, raw);
+    }
     let theorem = v["theorem"].as_str().unwrap_or(source_label).to_string();
     let statement = v["statement"].as_str().unwrap_or("").to_string();
     let status = v["status"].as_str().unwrap_or("proved").to_string();
@@ -330,6 +485,7 @@ pub fn parse_lean_search_json(source_label: &str, raw: &str) -> Result<ProofStra
         nodes,
         outposts,
         tethers,
+        links: Vec::new(),
         notice: None,
         demo: false,
     })
@@ -543,6 +699,7 @@ pub fn demo_euclid_ai_search() -> ProofStrand {
         nodes,
         outposts,
         tethers,
+        links: Vec::new(),
         notice: None,
         demo: true,
     }

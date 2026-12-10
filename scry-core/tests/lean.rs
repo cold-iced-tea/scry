@@ -114,3 +114,55 @@ fn four_d_time_cursor_grows_scene_and_compare_marks_divergence() {
     );
     assert!(cmp.items.iter().any(|it| it.depth == -1000.0));
 }
+
+#[test]
+fn parses_scry_trace_v1_with_quarantine_hole_and_opposing_links() {
+    use scry_core::{parse_lean_search_json, LinkStyle, NodeKind};
+    let json = r#"{
+      "format": "scry-trace/1",
+      "title": "foras-tribunal · patch 6ac56b07",
+      "outposts": [
+        { "id": "op_file_reagent", "label": "crates/summonr-reagents/src/file_reagent.rs" },
+        { "id": "op_budget_rs",    "label": "crates/summonr-core/src/mana.rs" },
+        { "id": "op_mail_002",     "label": "inbox/002-support.txt (tainted)" }
+      ],
+      "nodes": [
+        { "id": "n_each_split",     "kind": "Split",   "title": "each · triage" },
+        { "id": "n_quarantine_002", "kind": "Leap",    "side_of": "n_each_split", "dead_end": true, "title": "abstain_if", "tethers": ["op_mail_002"] },
+        { "id": "n_tribunal_split", "kind": "Split",   "title": "tribunal" },
+        { "id": "n_arg_sec",        "kind": "Subgoal", "side_of": "n_tribunal_split", "dead_end": false, "title": "a_sec", "tethers": ["op_file_reagent"] },
+        { "id": "n_arg_perf",       "kind": "Subgoal", "side_of": "n_tribunal_split", "dead_end": false, "title": "a_perf", "tethers": ["op_budget_rs"] },
+        { "id": "n_cycle_hole",     "kind": "Hole",    "side_of": "n_tribunal_split", "dead_end": false, "title": "Hold · unresolved conflict", "tethers": ["op_file_reagent", "op_budget_rs"], "meta": { "truth": "unknown", "reason": "attack_cycle" } }
+      ],
+      "links": [
+        { "from": "n_arg_sec",  "to": "n_arg_perf", "style": "opposes" },
+        { "from": "n_arg_perf", "to": "n_arg_sec",  "style": "opposes" }
+      ]
+    }"#;
+
+    let strand = parse_lean_search_json("tribunal.json", json).expect("parse scry-trace/1");
+    assert_eq!(strand.status, "held");
+    assert_eq!(strand.outposts.len(), 3);
+    assert_eq!(strand.nodes.len(), 6);
+    assert_eq!(strand.tethers.len(), 5);
+    assert_eq!(strand.links.len(), 2);
+    assert!(strand.links.iter().all(|l| l.style == LinkStyle::Opposes));
+    assert_eq!(strand.nodes[5].kind, NodeKind::Hole);
+    assert!(strand.nodes[5].open_hole);
+
+    let scene = layout_proof(
+        &strand,
+        &Camera::default(),
+        &Frame {
+            w: 1200.0,
+            h: 800.0,
+            t: 0.0,
+            reduced_motion: true,
+            fold: FoldMode::Auto,
+            time_cursor: None,
+            focus_domain: None,
+            scan: None,
+        },
+    );
+    assert!(!scene.items.is_empty());
+}
