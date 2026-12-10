@@ -1719,7 +1719,7 @@ fn layout_shifted(
         let collides = placed_outpost_labels.iter().any(|b| {
             box_rect[0] < b[2] && box_rect[2] > b[0] && box_rect[1] < b[3] && box_rect[3] > b[1]
         });
-        if !collides || !dense_outposts {
+        if !collides {
             placed_outpost_labels.push(box_rect);
             full_label_outposts.insert(oid);
         }
@@ -1771,7 +1771,7 @@ fn layout_shifted(
         };
         let label_text = if is_poisoned_outpost {
             format!("☠ POISONED [{}] {short_name}", outpost.library)
-        } else if !dense_outposts || full_label_outposts.contains(&outpost.id) {
+        } else if full_label_outposts.contains(&outpost.id) {
             format!("[{}] {short_name}", outpost.library)
         } else {
             format!("{sig_char}{sig_num}")

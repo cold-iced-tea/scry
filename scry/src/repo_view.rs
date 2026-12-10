@@ -698,6 +698,36 @@ impl RepoView {
                     }
                 }
             }
+            // Show 2-hop transitive facade re-exports (e.g. `crates/core -> crates/grep -> printer, searcher, ...`)
+            let mut facade_lines: Vec<String> = Vec::new();
+            for (from, to) in &self.atlas.static_deps {
+                if from == &m.name {
+                    let mut hop2: Vec<&str> = self
+                        .atlas
+                        .static_deps
+                        .iter()
+                        .filter(|(f2, t2)| f2 == to && t2 != &m.name)
+                        .map(|(_, t2)| t2.rsplit('/').next().unwrap_or(t2.as_str()))
+                        .collect();
+                    hop2.sort_unstable();
+                    hop2.dedup();
+                    if hop2.len() >= 2 {
+                        let via = to.rsplit('/').next().unwrap_or(to.as_str());
+                        facade_lines.push(format!("via {via} → {}", hop2.join(", ")));
+                    }
+                }
+            }
+            for fl in facade_lines {
+                deps_box = deps_box.child(
+                    div()
+                        .px_2()
+                        .py(px(2.0))
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(10.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child(fl),
+                );
+            }
             if found == 0 {
                 deps_box = deps_box.child(
                     div()
@@ -770,7 +800,7 @@ impl Render for RepoView {
         let (scene, positions) = if self.terrain_mode {
             layout_repo_vitrification(&self.atlas, &self.camera, &frame, &mut self.boundary)
         } else {
-            layout_repo_fly(&self.atlas, &self.camera, &frame)
+            layout_repo_fly(&self.atlas, &self.camera, &frame, &mut self.boundary)
         };
         self.scene = Rc::new(scene);
         self.module_positions = positions;

@@ -946,6 +946,7 @@ pub fn layout_repo_fly(
     atlas: &RepoAtlas,
     camera: &OrbitCamera,
     frame: &RepoFlyFrame,
+    boundary: &mut BoundaryState,
 ) -> (Scene, HashMap<usize, [f32; 3]>) {
     let mut items = Vec::new();
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
@@ -1045,6 +1046,45 @@ pub fn layout_repo_fly(
         };
         let z = ((m.id as f32 * 2.399).cos()) * 520.0;
         positions.insert(m.id, [x, y, z]);
+    }
+
+    // 1b. Deterministic 12-iteration `(X, Z)` minimum-distance repulsion pass (preserving
+    //     exact `Y = DAG Depth`!) so identical-depth leaf crates under a facade open cleanly.
+    let ids: Vec<usize> = commit.modules.iter().map(|m| m.id).collect();
+    let min_sep = 260.0_f32;
+    for _ in 0..12 {
+        let mut disp: HashMap<usize, [f32; 2]> = HashMap::new();
+        for a_i in 0..ids.len() {
+            for b_i in (a_i + 1)..ids.len() {
+                let u = ids[a_i];
+                let v = ids[b_i];
+                let pa = positions[&u];
+                let pb = positions[&v];
+                if (pa[1] - pb[1]).abs() > 140.0 {
+                    continue;
+                }
+                let dx = pa[0] - pb[0];
+                let dz = pa[2] - pb[2];
+                let d = dx.hypot(dz).max(1.0);
+                if d < min_sep {
+                    let push = (min_sep - d) * 0.35;
+                    let ux = dx / d;
+                    let uz = dz / d;
+                    let eu = disp.entry(u).or_insert([0.0, 0.0]);
+                    eu[0] += ux * push;
+                    eu[1] += uz * push;
+                    let ev = disp.entry(v).or_insert([0.0, 0.0]);
+                    ev[0] -= ux * push;
+                    ev[1] -= uz * push;
+                }
+            }
+        }
+        for (id, [dx, dz]) in disp {
+            if let Some(p) = positions.get_mut(&id) {
+                p[0] += dx;
+                p[2] += dz;
+            }
+        }
     }
 
     // Compute per-module freshness patina `p in [0, 1]` from how recently it was touched in 4D history.
@@ -1226,7 +1266,7 @@ pub fn layout_repo_fly(
         let r_px = (stevens_r * persp_damped).clamp(11.0, 44.0);
 
         // LOD 2 = focused (or zoomed-in nearest) cluster; LOD 1 = pill badge; LOD 0 = texton only.
-        let lod = if unfold_id == Some(m.id) {
+        let _lod = if unfold_id == Some(m.id) {
             2
         } else if r_px >= 16.0 {
             1
@@ -1262,26 +1302,15 @@ pub fn layout_repo_fly(
             0.0
         };
 
-        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
-        let (cap_w, cap_h, cap_text, font_sz) = if lod == 0 {
-            (
-                r_px * 1.45,
-                r_px * 1.45,
-                module_texton(m.kind).to_string(),
-                (r_px * 0.8).clamp(11.0, 18.0),
-            )
-        } else {
-            let loc_tag = if m.loc <= 0 {
-                "extinct".into()
-            } else if m.loc >= 1000 {
-                format!("{:.1}k", m.loc as f32 / 1000.0)
-            } else {
-                format!("{}", m.loc)
-            };
-            let label = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
-            let w = (label.len() as f32 * 7.4 + 18.0).clamp(64.0, 230.0);
-            (w, 26.0, label, 11.5)
-        };
+        // Keep 3D Mapper Cloud vertices as crisp compact Julesz glyph keycaps (`22..32 px`)
+        // while routing all full crate labels to the Left/Right PAVA Boundary Rails!
+        let side_px = (r_px * 1.15).clamp(20.0, 32.0);
+        let (cap_w, cap_h, cap_text, font_sz) = (
+            side_px,
+            side_px,
+            module_texton(m.kind).to_string(),
+            (side_px * 0.56).clamp(11.0, 16.0),
+        );
 
         // Reserve this module keycap's screen rect (with 4px margin) so child cards never paint over it.
         let pad = 4.0;
@@ -1420,6 +1449,118 @@ pub fn layout_repo_fly(
         }
     }
 
+    // 5. Unified Left/Right Temporally Stable PAVA Boundary Labeling Rails in Mapper Cloud!
+    let mut left_rail: Vec<RailLabel> = Vec::new();
+    let mut right_rail: Vec<RailLabel> = Vec::new();
+    let rail_w = 178.0_f32;
+    let margin = 14.0_f32;
+    let left_edge_x = margin + rail_w;
+    let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
+
+    let mut ranked: Vec<(usize, f32, [f32; 2])> = projected_mods
+        .iter()
+        .map(|&(mid, proj)| {
+            let m = &commit.modules[mid];
+            let patina = patina_of(mid);
+            let is_focused = frame.focused == Some(mid);
+            let mut worth = (m.loc.max(1) as f32).ln() * 14.0 + patina * 140.0;
+            if m.touched {
+                worth += 420.0;
+            }
+            if is_focused {
+                worth += 1000.0;
+            }
+            if boundary.prev_rank.contains_key(&(mid as u64)) {
+                worth *= 1.15;
+            }
+            (mid, worth, [proj.x, proj.y])
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let max_per_rail = (((frame.h - 110.0) / 28.0).floor() as usize).clamp(4, 15);
+    for (mid, worth, anchor) in ranked {
+        let m = &commit.modules[mid];
+        let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
+        let bucket = match side {
+            RailSide::Left => &mut left_rail,
+            RailSide::Right => &mut right_rail,
+        };
+        if bucket.len() >= max_per_rail {
+            continue;
+        }
+        let patina = patina_of(mid);
+        let is_focused = frame.focused == Some(mid);
+        let hue = module_palette_hue(&m.name, m.kind);
+        let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina.max(0.18) });
+        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
+        let loc_tag = if m.loc <= 0 {
+            "extinct".into()
+        } else if m.loc >= 1000 {
+            format!("{:.1}k", m.loc as f32 / 1000.0)
+        } else {
+            format!("{}", m.loc)
+        };
+        let text = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
+        let prev_y = boundary.prev_y.get(&(mid as u64)).copied().unwrap_or(anchor[1]);
+        let prev_rank = boundary.prev_rank.get(&(mid as u64)).copied().unwrap_or(usize::MAX);
+        bucket.push(RailLabel {
+            id: mid as u64,
+            text,
+            accent_hex: kc.border_hex,
+            fg_hex: kc.fg_hex,
+            plate_hex: kc.plate_hex,
+            anchor_px: anchor,
+            y_center: prev_y,
+            prev_y,
+            prev_rank,
+            worth,
+        });
+    }
+    let y_min = 36.0;
+    let y_max = (frame.h - 24.0).max(y_min + 60.0);
+    layout_rail_temporally_stable(&mut left_rail, left_edge_x, y_min, y_max, 26.0);
+    layout_rail_temporally_stable(&mut right_rail, right_edge_x, y_min, y_max, 26.0);
+    boundary.record_rail(&left_rail);
+    boundary.record_rail(&right_rail);
+
+    for (labels, is_left) in [(&left_rail, true), (&right_rail, false)] {
+        for lbl in labels {
+            let rail_x = if is_left { left_edge_x } else { right_edge_x };
+            let box_cx = if is_left {
+                margin + rail_w * 0.5
+            } else {
+                frame.w - margin - rail_w * 0.5
+            };
+            let is_focused = frame.focused == Some(lbl.id as usize);
+            items.push(SceneItem {
+                target: Some(Target::Node(lbl.id as usize)),
+                depth: -1000.0,
+                alpha: 1.0,
+                centre: [box_cx, lbl.y_center],
+                hit_radius: 14.0,
+                drawings: vec![
+                    Drawing::HexPath {
+                        points: vec![lbl.anchor_px, [rail_x, lbl.y_center]],
+                        hex: lbl.accent_hex,
+                        alpha: if is_focused { 0.95 } else { 0.52 },
+                        width: if is_focused { 1.6 } else { 0.95 },
+                        dash: None,
+                    },
+                    Drawing::Keycap {
+                        at: [box_cx, lbl.y_center],
+                        size: [rail_w, 22.0],
+                        plate_hex: lbl.plate_hex,
+                        border_hex: lbl.accent_hex,
+                        fg_hex: lbl.fg_hex,
+                        glyph: lbl.text.clone(),
+                        font_size: 10.5,
+                    },
+                ],
+            });
+        }
+    }
+
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     (Scene { items }, positions)
 }
@@ -1447,7 +1588,7 @@ pub fn layout_repo_vitrification(
     };
     let n = commit.modules.len();
     if n == 0 || atlas.voronoi_cells.len() < n {
-        return layout_repo_fly(atlas, camera, frame);
+        return layout_repo_fly(atlas, camera, frame, boundary);
     }
 
     // 1. Static dependency graph + Condensation DAG depths (boosts prism extrusion height).

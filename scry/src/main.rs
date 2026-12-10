@@ -415,9 +415,13 @@ impl ScryView {
         let mode = if self.flat_table {
             "TABLE"
         } else if self.compare.is_some() {
-            "HUMAN vs AI"
+            "GHOST COMPARE"
         } else if self.focus_domain.is_some() {
             "DOMAIN UNFOLD"
+        } else if self.fold == FoldMode::Folded
+            || (self.fold == FoldMode::Auto && self.proof.nodes.len() > 20)
+        {
+            "DOMAIN FOLDED"
         } else if self.playing_4d || self.time_cursor.is_some() {
             "4D PLAYBACK"
         } else {
