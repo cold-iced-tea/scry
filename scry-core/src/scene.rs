@@ -1629,15 +1629,17 @@ fn layout_shifted(
             .unwrap_or([(pa[0] + pb[0]) * 0.5, y_bus, (pa[2] + pb[2]) * 0.5]);
         let drop_pt = [pa[0], y_bus, pa[2]];
         let bus_hub = [hub[0], y_bus, hub[2]];
-        let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.82, 10);
+        let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.88, 10);
         let (pts2d, avg_depth) = project_polyline_clipped(camera, &curve3d, frame.w, frame.h);
         if pts2d.len() < 2 {
             continue;
         }
-        let alpha = if is_active_tether {
-            (if frame.scan.is_some() { 0.72 } else { 0.78 }) * alpha_scale
+        let alpha = if is_poisoned_outpost || in_loop || tether.dead_end {
+            0.85 * alpha_scale
+        } else if is_active_tether {
+            0.22 * alpha_scale
         } else {
-            0.14 * alpha_scale
+            0.12 * alpha_scale
         };
         let mut drawings = Vec::new();
         // 2px `#090b09` depth-jump halo behind active drop-cords so crossings stay crisp!
@@ -1700,7 +1702,15 @@ fn layout_shifted(
         })
         .collect();
     outpost_vw.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut placed_outpost_labels: Vec<[f32; 4]> = Vec::new();
+    // Seed screen-space occupancy with all projected 3D spine glyph rects (padded 6 px)
+    // so full floor outpost strings never collide behind S1/S2/S3 glyphs!
+    let mut placed_outpost_labels: Vec<[f32; 4]> = visible_nodes
+        .iter()
+        .filter_map(|n| {
+            let p = project(camera, *positions.get(&n.id)?, frame.w, frame.h);
+            Some([p.x - 20.0, p.y - 20.0, p.x + 20.0, p.y + 20.0])
+        })
+        .collect();
     let mut full_label_outposts: HashSet<usize> = HashSet::new();
     for &(oid, _) in outpost_vw.iter().take(if dense_outposts { 4 } else { 64 }) {
         let pos = outpost_pos[&oid];
