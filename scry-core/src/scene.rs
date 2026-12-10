@@ -2,7 +2,7 @@ use crate::boundary::{layout_rail_temporally_stable, RailLabel};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
 use crate::graph_math::fixed_length_particle;
 use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
@@ -211,7 +211,180 @@ pub struct Scene {
     pub items: Vec<SceneItem>,
 }
 
-/// Spore-style soft-jelly / clay spine deformation state.
+/// Counterfactual effect on a node when one or more outposts/nodes are poisoned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterfactualEffect {
+    Unaffected,
+    Poisoned,
+    Collapsed,
+    Resurrected,
+}
+
+/// Interactive Poison-Pill counterfactual state (`Alt-Click` or `X` on any outpost/node).
+#[derive(Debug, Clone, Default)]
+pub struct CounterfactualState {
+    pub poisoned_outposts: HashSet<usize>,
+    pub poisoned_nodes: HashSet<usize>,
+}
+
+/// Result of `<50 µs` Dung grounded-extension + support re-evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct CounterfactualReport {
+    pub node_effects: HashMap<usize, CounterfactualEffect>,
+    pub bridge_links: HashSet<(usize, usize)>,
+    pub poisoned_count: usize,
+    pub collapsed_count: usize,
+    pub resurrected_count: usize,
+}
+
+impl CounterfactualState {
+    pub fn is_active(&self) -> bool {
+        !self.poisoned_outposts.is_empty() || !self.poisoned_nodes.is_empty()
+    }
+
+    pub fn toggle_target(&mut self, target: Target) {
+        match target {
+            Target::Outpost(id) => {
+                if !self.poisoned_outposts.remove(&id) {
+                    self.poisoned_outposts.insert(id);
+                }
+            }
+            Target::Node(id) => {
+                if !self.poisoned_nodes.remove(&id) {
+                    self.poisoned_nodes.insert(id);
+                }
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.poisoned_outposts.clear();
+        self.poisoned_nodes.clear();
+    }
+
+    /// Evaluate the Dung grounded extension & support circuit before and after poison injection.
+    pub fn evaluate(&self, proof: &ProofStrand) -> CounterfactualReport {
+        if !self.is_active() {
+            return CounterfactualReport::default();
+        }
+        // 1. Directly poisoned nodes (explicitly poisoned OR live node tethered to poisoned outpost).
+        let mut poisoned: HashSet<usize> = self.poisoned_nodes.clone();
+        for t in &proof.tethers {
+            if self.poisoned_outposts.contains(&t.outpost_id) && !t.dead_end {
+                poisoned.insert(t.node_id);
+            }
+        }
+
+        // 2. Build incoming `Opposes` and `Supports` maps.
+        let mut attackers: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut participants: HashSet<usize> = HashSet::new();
+        for l in &proof.links {
+            if l.style == LinkStyle::Opposes {
+                attackers.entry(l.to).or_default().push(l.from);
+                participants.insert(l.from);
+                participants.insert(l.to);
+            }
+        }
+
+        // Helper: solve Dung grounded extension `(in_set, out_set)` given a disabled set.
+        let solve_grounded = |disabled: &HashSet<usize>| -> (HashSet<usize>, HashSet<usize>) {
+            let mut in_set: HashSet<usize> = HashSet::new();
+            let mut out_set: HashSet<usize> = HashSet::new();
+            for &id in &participants {
+                if disabled.contains(&id) {
+                    out_set.insert(id);
+                }
+            }
+            loop {
+                let mut changed = false;
+                for &id in &participants {
+                    if in_set.contains(&id) || out_set.contains(&id) {
+                        continue;
+                    }
+                    let atks = attackers.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                    if atks.iter().all(|a| out_set.contains(a)) {
+                        in_set.insert(id);
+                        changed = true;
+                    } else if atks.iter().any(|a| in_set.contains(a)) {
+                        out_set.insert(id);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            (in_set, out_set)
+        };
+
+        let empty = HashSet::new();
+        let (base_in, base_out) = solve_grounded(&empty);
+        let (now_in, now_out) = solve_grounded(&poisoned);
+
+        let mut node_effects: HashMap<usize, CounterfactualEffect> = HashMap::new();
+        for &id in &poisoned {
+            node_effects.insert(id, CounterfactualEffect::Poisoned);
+        }
+        for &id in &participants {
+            if poisoned.contains(&id) {
+                continue;
+            }
+            if base_out.contains(&id) && now_in.contains(&id) {
+                node_effects.insert(id, CounterfactualEffect::Resurrected);
+            } else if base_in.contains(&id) && (now_out.contains(&id) || !now_in.contains(&id)) {
+                node_effects.insert(id, CounterfactualEffect::Collapsed);
+            }
+        }
+
+        // 3. Propagate lost `Supports` edges (e.g. collapsed thesis -> Hold/downstream).
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for l in &proof.links {
+                if l.style != LinkStyle::Supports {
+                    continue;
+                }
+                let src_bad = matches!(
+                    node_effects.get(&l.from),
+                    Some(CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed)
+                );
+                if src_bad && !node_effects.contains_key(&l.to) {
+                    node_effects.insert(l.to, CounterfactualEffect::Collapsed);
+                    changed = true;
+                }
+            }
+        }
+
+        // 4. Identify load-bearing bridge links that transmitted the shockwave.
+        let mut bridge_links: HashSet<(usize, usize)> = HashSet::new();
+        for l in &proof.links {
+            if node_effects.contains_key(&l.from) || node_effects.contains_key(&l.to) {
+                bridge_links.insert((l.from, l.to));
+            }
+        }
+
+        let poisoned_count = node_effects
+            .values()
+            .filter(|&&e| e == CounterfactualEffect::Poisoned)
+            .count();
+        let collapsed_count = node_effects
+            .values()
+            .filter(|&&e| e == CounterfactualEffect::Collapsed)
+            .count();
+        let resurrected_count = node_effects
+            .values()
+            .filter(|&&e| e == CounterfactualEffect::Resurrected)
+            .count();
+
+        CounterfactualReport {
+            node_effects,
+            bridge_links,
+            poisoned_count,
+            collapsed_count,
+            resurrected_count,
+        }
+    }
+}
 /// Grabbing any vertebra tugs it in camera-plane 3D space while neighbors follow
 /// with a smooth Gaussian falloff and underdamped elastic jelly spring physics.
 #[derive(Debug, Clone, Default)]
@@ -479,7 +652,7 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None)
+    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None)
 }
 
 pub fn layout_proof_with_clay(
@@ -487,8 +660,19 @@ pub fn layout_proof_with_clay(
     camera: &Camera,
     frame: &Frame,
     clay: Option<&SpineClay>,
+    counterfactual: Option<&CounterfactualState>,
 ) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, clay)
+    layout_shifted(
+        proof,
+        camera,
+        frame,
+        [0.0, 0.0, 0.0],
+        1.0,
+        true,
+        true,
+        clay,
+        counterfactual,
+    )
 }
 
 pub fn layout_proof_compare(
@@ -507,6 +691,7 @@ pub fn layout_proof_compare(
         true,
         true,
         None,
+        None,
     );
     let base_scene = layout_shifted(
         baseline,
@@ -521,6 +706,7 @@ pub fn layout_proof_compare(
         0.55,
         false,
         false,
+        None,
         None,
     );
 
@@ -583,7 +769,13 @@ fn layout_shifted(
     draw_shore: bool,
     interactive: bool,
     clay: Option<&SpineClay>,
+    counterfactual: Option<&CounterfactualState>,
 ) -> Scene {
+    let cf_report = counterfactual
+        .filter(|c| c.is_active())
+        .map(|c| c.evaluate(proof))
+        .unwrap_or_default();
+    let cf_active = counterfactual.is_some_and(CounterfactualState::is_active);
     let mut items = Vec::new();
     let cutoff = frame
         .time_cursor
@@ -1076,14 +1268,19 @@ fn layout_shifted(
             pts.push([proj.x, proj.y]);
             dsum += proj.depth;
         }
-        let hex = match link.style {
-            LinkStyle::Opposes => edge_hex(PaletteHue::Core),
-            LinkStyle::Supports => edge_hex(PaletteHue::Verified),
+        let is_bridge = cf_active && cf_report.bridge_links.contains(&(link.from, link.to));
+        let hex = if is_bridge {
+            0xffb885 // High-luminance amber counterfactual shockwave bridge!
+        } else {
+            match link.style {
+                LinkStyle::Opposes => edge_hex(PaletteHue::Core),
+                LinkStyle::Supports => edge_hex(PaletteHue::Verified),
+            }
         };
         let pulse = if frame.reduced_motion {
             0.9
         } else {
-            0.65 + 0.35 * (frame.t * 2.6 + link.from as f32).sin().abs()
+            0.65 + 0.35 * (frame.t * if is_bridge { 4.2 } else { 2.6 } + link.from as f32).sin().abs()
         };
         let mut drawings = vec![
             // Depth-jump dark halo underlay (`#090b09`) carves a crisp gap across background arcs!
@@ -1091,22 +1288,34 @@ fn layout_shifted(
                 points: pts.clone(),
                 hex: Ink::Paper.hex(),
                 alpha: 0.94,
-                width: match link.style {
-                    LinkStyle::Opposes => 6.4,
-                    LinkStyle::Supports => 5.4,
+                width: if is_bridge {
+                    7.4
+                } else {
+                    match link.style {
+                        LinkStyle::Opposes => 6.4,
+                        LinkStyle::Supports => 5.4,
+                    }
                 },
                 dash: None,
             },
             Drawing::HexPath {
                 points: pts.clone(),
                 hex,
-                alpha: match link.style {
-                    LinkStyle::Opposes => pulse,
-                    LinkStyle::Supports => 0.88,
+                alpha: if is_bridge {
+                    1.0
+                } else {
+                    match link.style {
+                        LinkStyle::Opposes => pulse,
+                        LinkStyle::Supports => 0.88,
+                    }
                 },
-                width: match link.style {
-                    LinkStyle::Opposes => 2.5,
-                    LinkStyle::Supports => 1.8,
+                width: if is_bridge {
+                    3.2
+                } else {
+                    match link.style {
+                        LinkStyle::Opposes => 2.5,
+                        LinkStyle::Supports => 1.8,
+                    }
                 },
                 dash: match link.style {
                     LinkStyle::Opposes => Some([7.0, 4.0]),
@@ -1208,7 +1417,10 @@ fn layout_shifted(
         };
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
-        let is_quarantine = outpost.library.eq_ignore_ascii_case("quarantine")
+        let is_poisoned_outpost = counterfactual
+            .is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
+        let is_quarantine = is_poisoned_outpost
+            || outpost.library.eq_ignore_ascii_case("quarantine")
             || outpost.name.to_ascii_lowercase().contains("taint");
         // Ground-plane Trust Compartment Perimeter Ward on `PLAIN_Y`.
         let pad_r = if is_quarantine { 155.0_f32 } else { 115.0_f32 };
@@ -1271,8 +1483,16 @@ fn layout_shifted(
             },
             Drawing::Text {
                 at: [proj.x, proj.y + 20.0],
-                text: format!("[{}] {}", outpost.library, outpost.name),
-                ink: Ink::Ink2,
+                text: if is_poisoned_outpost {
+                    format!("☠ POISONED [{}] {}", outpost.library, outpost.name)
+                } else {
+                    format!("[{}] {}", outpost.library, outpost.name)
+                },
+                ink: if is_poisoned_outpost {
+                    Ink::ApricotBright
+                } else {
+                    Ink::Ink2
+                },
                 font: Font::Mono,
                 size: 11.0,
                 centered: true,
@@ -1309,10 +1529,40 @@ fn layout_shifted(
         let pos = positions[&node.id];
         let proj = project(camera, pos, frame.w, frame.h);
         let u_pos = node.id as f32 / proof.nodes.len().max(1) as f32;
-        let alpha = scan_alpha(node, u_pos);
+        let cf_eff = cf_report
+            .node_effects
+            .get(&node.id)
+            .copied()
+            .unwrap_or(CounterfactualEffect::Unaffected);
+        let alpha = match cf_eff {
+            CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed => 0.52,
+            CounterfactualEffect::Resurrected => 1.0,
+            CounterfactualEffect::Unaffected => scan_alpha(node, u_pos),
+        };
         let is_frontier = frame.time_cursor.is_some() && Some(node.id) == frontier_id;
         let hue = node_hue(node);
-        let kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
+        let mut kc = keycap_patina_colors(hue, node_patina(node, is_frontier));
+        match cf_eff {
+            CounterfactualEffect::Poisoned => {
+                // Hollow fractured ghost wireframe!
+                kc.plate_hex = 0x0b0d0b;
+                kc.border_hex = 0xea8079;
+                kc.fg_hex = 0xea8079;
+            }
+            CounterfactualEffect::Collapsed => {
+                // Collapsed thesis / support: hollow amber-rimmed ghost!
+                kc.plate_hex = 0x0b0d0b;
+                kc.border_hex = 0xffb885;
+                kc.fg_hex = 0xffb885;
+            }
+            CounterfactualEffect::Resurrected => {
+                // Defeated objection sprang back to life as IN!
+                kc.plate_hex = 0xffb885;
+                kc.border_hex = 0xf4f7ec;
+                kc.fg_hex = 0x090b09;
+            }
+            CounterfactualEffect::Unaffected => {}
+        }
         let mut drawings = Vec::new();
 
         // Compact inline token on the 3D vertex so midground geometry stays completely clear.
@@ -1366,10 +1616,16 @@ fn layout_shifted(
         });
 
         if use_rails && alpha > 0.25 {
+            let cf_prefix = match cf_eff {
+                CounterfactualEffect::Poisoned => "☠ ",
+                CounterfactualEffect::Collapsed => "⚡ ",
+                CounterfactualEffect::Resurrected => "↑ ",
+                CounterfactualEffect::Unaffected => "",
+            };
             let full_text = if let Some(n) = node.bundle_count {
-                format!("{} {} ×{n}", node_glyph(node), node.title)
+                format!("{cf_prefix}{} {} ×{n}", node_glyph(node), node.title)
             } else {
-                format!("{} {}", node_glyph(node), node.title)
+                format!("{cf_prefix}{} {}", node_glyph(node), node.title)
             };
             let worth = if node.open_hole || is_frontier {
                 1000.0

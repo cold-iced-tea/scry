@@ -166,3 +166,62 @@ fn parses_scry_trace_v1_with_quarantine_hole_and_opposing_links() {
     );
     assert!(!scene.items.is_empty());
 }
+
+#[test]
+fn counterfactual_poison_pill_collapses_reinstated_thesis_and_resurrects_objection() {
+    use scry_core::{parse_lean_search_json, CounterfactualEffect, CounterfactualState, Target};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("examples/constellation-paradox.scry-trace.json");
+    let raw = std::fs::read_to_string(&path).expect("read constellation-paradox example");
+    let strand = parse_lean_search_json("paradox", &raw).expect("parse paradox");
+
+    let hsm_outpost = strand
+        .outposts
+        .iter()
+        .find(|o| o.name.contains("hsm/audit.log"))
+        .unwrap()
+        .id;
+    let metrics_outpost = strand
+        .outposts
+        .iter()
+        .find(|o| o.name.contains("p99.prom"))
+        .unwrap()
+        .id;
+    let false_pos_id = strand
+        .nodes
+        .iter()
+        .find(|n| n.title.starts_with("a_false_pos"))
+        .unwrap()
+        .id;
+    let rotate_id = strand
+        .nodes
+        .iter()
+        .find(|n| n.title.starts_with("a_rotate"))
+        .unwrap()
+        .id;
+
+    // 1. Poisoning `hsm/audit.log` knocks out `d_hsm_mismatch`, RESURRECTS `a_false_pos`,
+    //    and collapses the reinstated thesis `a_rotate`!
+    let mut cf = CounterfactualState::default();
+    cf.toggle_target(Target::Outpost(hsm_outpost));
+    let rep = cf.evaluate(&strand);
+    assert_eq!(
+        rep.node_effects.get(&false_pos_id),
+        Some(&CounterfactualEffect::Resurrected),
+        "a_false_pos must resurrect when HSM defeater is poisoned"
+    );
+    assert!(matches!(
+        rep.node_effects.get(&rotate_id),
+        Some(CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed)
+    ));
+    assert!(!rep.bridge_links.is_empty());
+
+    // 2. Poisoning `metrics/p99.prom` leaves `a_rotate` completely intact!
+    let mut cf_safe = CounterfactualState::default();
+    cf_safe.toggle_target(Target::Outpost(metrics_outpost));
+    let rep_safe = cf_safe.evaluate(&strand);
+    assert!(!rep_safe.node_effects.contains_key(&rotate_id));
+    assert_eq!(rep_safe.resurrected_count, 0);
+}

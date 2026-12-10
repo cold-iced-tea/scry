@@ -7,7 +7,8 @@ use repo_view::RepoView;
 use scry_core::{
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, hit_scene, index_git_repo,
     layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
-    Camera, FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene, SpineClay, Target,
+    Camera, CounterfactualState, FoldMode, Frame, Ink, NodeKind, ProofDiff, ProofStrand, Scene,
+    SpineClay, Target,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -138,6 +139,7 @@ struct ScryView {
     reduced_motion: bool,
     camera: Camera,
     clay: SpineClay,
+    counterfactual: CounterfactualState,
     scene: Rc<Scene>,
     drag: Option<Drag>,
     started_at: Instant,
@@ -169,6 +171,7 @@ impl ScryView {
             reduced_motion,
             camera: Camera::default(),
             clay: SpineClay::default(),
+            counterfactual: CounterfactualState::default(),
             scene: Rc::new(Scene::default()),
             drag: None,
             started_at: Instant::now(),
@@ -358,7 +361,7 @@ impl ScryView {
         cx.notify();
     }
 
-    fn finish_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn finish_drag(&mut self, pos: Point<Pixels>, alt: bool, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -367,6 +370,9 @@ impl ScryView {
             let y: f32 = pos.y.into();
             if let Some(hit) = hit_scene(&self.scene, x, y - 52.0) {
                 self.selected = Some(hit);
+                if alt {
+                    self.counterfactual.toggle_target(hit);
+                }
                 cx.notify();
             }
         }
@@ -609,6 +615,45 @@ impl ScryView {
             .px_5()
             .py_5()
             .gap_5();
+
+        if self.counterfactual.is_active() {
+            let rep = self.counterfactual.evaluate(&self.proof);
+            col = col.child(
+                div()
+                    .p_3()
+                    .rounded_sm()
+                    .bg(ink_rgba(Ink::Apricot, 0.14))
+                    .border_1()
+                    .border_color(rgb(Ink::ApricotBright.hex()))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_family(fonts.small_caps.clone())
+                            .text_size(px(12.0))
+                            .text_color(rgb(Ink::ApricotBright.hex()))
+                            .child("⚡ COUNTERFACTUAL SHOCKWAVE ACTIVE"),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(rgb(Ink::Ink.hex()))
+                            .child(format!(
+                                "☠ {} poisoned · ⚡ {} collapsed · ↑ {} resurrected",
+                                rep.poisoned_count, rep.collapsed_count, rep.resurrected_count
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::Dim.hex()))
+                            .child("Alt-Click or press [x] on any outpost/node · [r] clears"),
+                    ),
+            );
+        }
 
         // Selected tactic & Lean goal state
         let mut sel = div()
@@ -877,7 +922,13 @@ impl Render for ScryView {
         self.scene = Rc::new(if let Some((ref base, ref diff)) = self.compare {
             layout_proof_compare(&self.proof, base, diff, &self.camera, &frame)
         } else {
-            layout_proof_with_clay(&self.proof, &self.camera, &frame, Some(&self.clay))
+            layout_proof_with_clay(
+                &self.proof,
+                &self.camera,
+                &frame,
+                Some(&self.clay),
+                Some(&self.counterfactual),
+            )
         });
         let scene = self.scene.clone();
         let selected = self.selected;
@@ -987,9 +1038,16 @@ impl Render for ScryView {
                         this.camera.turn(0.0, -0.08);
                         cx.notify();
                     }
+                    "x" => {
+                        if let Some(target) = this.selected {
+                            this.counterfactual.toggle_target(target);
+                            cx.notify();
+                        }
+                    }
                     "r" => {
                         this.camera.reset();
                         this.clay.reset();
+                        this.counterfactual.clear();
                         cx.notify();
                     }
                     _ => {}
@@ -1025,7 +1083,7 @@ impl Render for ScryView {
                                     .on_mouse_up(
                                         MouseButton::Left,
                                         cx.listener(|this, ev: &MouseUpEvent, _, cx| {
-                                            this.finish_drag(ev.position, cx);
+                                            this.finish_drag(ev.position, ev.modifiers.alt, cx);
                                         }),
                                     )
                                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
