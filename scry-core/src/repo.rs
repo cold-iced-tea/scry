@@ -1633,8 +1633,18 @@ pub fn layout_repo_vitrification(
         }
     };
 
-    // 3. Extruded 2.5D Voronoi Basalt Prisms.
+    // 3. Extruded 2.5D Voronoi Basalt Prisms (+ Recursive Interior Voronoi Unboxing on Focused Crate!).
+    struct UnboxedFile {
+        idx: usize,
+        name: String,
+        loc: i64,
+        anchor: [f32; 2],
+        plate_hex: u32,
+        accent_hex: u32,
+        fg_hex: u32,
+    }
     let mut prism_tops_2d: HashMap<usize, [f32; 2]> = HashMap::new();
+    let mut unboxed_files: Vec<UnboxedFile> = Vec::new();
     for m in &commit.modules {
         let cell = &atlas.voronoi_cells[m.id];
         if cell.polygon.len() < 3 {
@@ -1733,8 +1743,10 @@ pub fn layout_repo_vitrification(
 
         let mut drawings = Vec::new();
 
-        // Ambient-occluded side walls for extruded height > 8.
-        if height > 8.0 {
+        let is_unboxed = is_focused && m.loc > 0 && m.top_files.len() >= 2;
+
+        // Ambient-occluded side walls for extruded height > 8 (lower retaining wall when unboxed).
+        if height > 8.0 && !is_unboxed {
             let k = top_pts.len();
             for i in 0..k {
                 let j = (i + 1) % k;
@@ -1750,18 +1762,18 @@ pub fn layout_repo_vitrification(
             }
         }
 
-        // Top Voronoi basalt face + luminous rim vein.
+        // Top Voronoi basalt face (peels back to a sleek courtyard retaining wall when unboxed!).
         drawings.push(Drawing::Poly {
-            points: top_pts,
+            points: if is_unboxed { base_pts.clone() } else { top_pts },
             fill_hex: top_hex,
-            fill_alpha: 0.96,
+            fill_alpha: if is_unboxed { 0.14 } else { 0.96 },
             stroke_hex: Some(rim_hex),
             stroke_alpha: if is_hot { 0.98 } else { 0.72 },
-            stroke_width: rim_width,
+            stroke_width: if is_unboxed { 2.4 } else { rim_width },
         });
 
-        // Subtle Julesz texton beacon stamped at the center of active / focused prisms.
-        if is_hot && m.loc > 0 {
+        // Subtle Julesz texton beacon stamped at the center of active (non-unboxed) prisms.
+        if is_hot && m.loc > 0 && !is_unboxed {
             let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina });
             drawings.push(Drawing::Keycap {
                 at: [top_proj.x, top_proj.y],
@@ -1777,12 +1789,116 @@ pub fn layout_repo_vitrification(
         let avg_depth = depth_sum / cell.polygon.len() as f32;
         items.push(SceneItem {
             target: Some(Target::Node(m.id)),
-            depth: avg_depth,
+            depth: if is_unboxed { avg_depth + 40.0 } else { avg_depth },
             alpha,
             centre: [top_proj.x, top_proj.y],
             hit_radius: 34.0,
             drawings,
         });
+
+        // 3b. Recursive Level-2 Voronoi Unboxing inside the focused crate's courtyard!
+        if is_unboxed {
+            let inset_poly: Vec<[f64; 2]> = cell
+                .polygon
+                .iter()
+                .map(|&[vx, vz]| [cell.centroid[0] + (vx - cell.centroid[0]) * 0.88, cell.centroid[1] + (vz - cell.centroid[1]) * 0.88])
+                .collect();
+            let files: Vec<(String, i64)> = m.top_files.iter().take(24).cloned().collect();
+            let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+            let fweights: Vec<f64> = files
+                .iter()
+                .map(|(_, loc)| ((*loc).max(1) as f64).powf(0.75).max(8.0))
+                .collect();
+            let mut fsites = seed_sites_hilbert(&fnames, &fweights, &inset_poly);
+            let fcells = solve_voronoi_level(&inset_poly, &mut fsites);
+
+            for (fi, (fcell, (rel_path, floc))) in fcells.iter().zip(files.iter()).enumerate() {
+                if fcell.polygon.len() < 3 {
+                    continue;
+                }
+                let fcx = fcell.centroid[0] as f32;
+                let fcz = fcell.centroid[1] as f32;
+                let is_generated = rel_path.ends_with(".zsh")
+                    || rel_path.ends_with(".1")
+                    || rel_path.contains("defs.rs");
+                let f_h = if is_generated {
+                    18.0 // Wide low-relief flagstone for generated tables / completions
+                } else {
+                    28.0 + (*floc as f32).max(1.0).ln() * 18.0
+                };
+                let mut fb = Vec::with_capacity(fcell.polygon.len());
+                let mut ft = Vec::with_capacity(fcell.polygon.len());
+                let mut f_dsum = 0.0_f32;
+                let mut f_ok = true;
+                for &[vx, vz] in &fcell.polygon {
+                    let wx = fcx + (vx as f32 - fcx) * 0.92;
+                    let wz = fcz + (vz as f32 - fcz) * 0.92;
+                    let (Some(pb), Some(pt)) = (
+                        project_target(camera, [wx, PLAIN_Y + 4.0, wz], frame.w, frame.h),
+                        project_target(camera, [wx, PLAIN_Y + 4.0 + f_h, wz], frame.w, frame.h),
+                    ) else {
+                        f_ok = false;
+                        break;
+                    };
+                    fb.push([pb.x, pb.y]);
+                    ft.push([pt.x, pt.y]);
+                    f_dsum += pt.depth;
+                }
+                if !f_ok || ft.len() < 3 {
+                    continue;
+                }
+                let Some(f_top_p) = project_target(camera, [fcx, PLAIN_Y + 4.0 + f_h, fcz], frame.w, frame.h) else {
+                    continue;
+                };
+                let f_patina = if is_generated {
+                    0.22
+                } else {
+                    (0.88 - (fi as f32) * 0.03).clamp(0.32, 0.92)
+                };
+                let f_kc = keycap_patina_colors(hue, f_patina);
+                let f_top_hex = oklch_to_hex(0.22 + f_patina * 0.16, 0.04 + f_patina * 0.055, hue_deg);
+                let f_wall_hex = oklch_to_hex(0.15, 0.025, hue_deg);
+                let mut fdraw = Vec::new();
+                let fk = ft.len();
+                for i in 0..fk {
+                    let j = (i + 1) % fk;
+                    fdraw.push(Drawing::Poly {
+                        points: vec![fb[i], fb[j], ft[j], ft[i]],
+                        fill_hex: f_wall_hex,
+                        fill_alpha: 0.94,
+                        stroke_hex: Some(0x090b09),
+                        stroke_alpha: 0.65,
+                        stroke_width: 0.6,
+                    });
+                }
+                fdraw.push(Drawing::Poly {
+                    points: ft,
+                    fill_hex: f_top_hex,
+                    fill_alpha: 0.96,
+                    stroke_hex: Some(f_kc.border_hex),
+                    stroke_alpha: 0.92,
+                    stroke_width: 1.3,
+                });
+                items.push(SceneItem {
+                    target: Some(Target::Node(m.id)),
+                    depth: f_dsum / fk as f32 - 8.0,
+                    alpha: 1.0,
+                    centre: [f_top_p.x, f_top_p.y],
+                    hit_radius: 0.0,
+                    drawings: fdraw,
+                });
+                let short_f = rel_path.rsplit('/').next().unwrap_or(rel_path).to_string();
+                unboxed_files.push(UnboxedFile {
+                    idx: fi,
+                    name: short_f,
+                    loc: *floc,
+                    anchor: [f_top_p.x, f_top_p.y],
+                    plate_hex: f_kc.plate_hex,
+                    accent_hex: f_kc.border_hex,
+                    fg_hex: f_kc.fg_hex,
+                });
+            }
+        }
     }
 
     // 4. Elevated 3D Holten B-Spline Dependency Arches over the Voronoi floor.
@@ -1933,83 +2049,118 @@ pub fn layout_repo_vitrification(
         });
     }
 
-    // 6. Temporally Stable Left & Right Boundary Labeling Rails (zero floating text soup!).
+    // 6. Temporally Stable Left & Right Boundary Labeling Rails:
+    //    - When a crate is unboxed (Focus-Fly), dedicate the rails to its interior `.rs` files!
+    //    - Otherwise, display workspace crates cleanly.
     let mut left_rail: Vec<RailLabel> = Vec::new();
     let mut right_rail: Vec<RailLabel> = Vec::new();
-    let rail_w = 178.0_f32;
+    let rail_w = 186.0_f32;
     let margin = 14.0_f32;
     let left_edge_x = margin + rail_w;
     let right_edge_x = (frame.w - margin - rail_w).max(left_edge_x + 40.0);
-
-    let mut ranked: Vec<(usize, f32)> = commit
-        .modules
-        .iter()
-        .filter_map(|m| {
-            let _ = prism_tops_2d.get(&m.id)?;
-            let patina = patina_of(m.id);
-            let is_focused = frame.focused == Some(m.id);
-            let mut worth = (m.loc.max(1) as f32).ln() * 14.0 + patina * 140.0;
-            if m.touched {
-                worth += 420.0;
-            }
-            if is_focused {
-                worth += 1000.0;
-            }
-            if m.loc <= 0 {
-                worth = if m.touched { 280.0 } else { 45.0 };
-            }
-            // Incumbent +15% hysteresis bonus prevents rail pop-in flicker.
-            if boundary.prev_rank.contains_key(&(m.id as u64)) {
-                worth *= 1.15;
-            }
-            Some((m.id, worth))
-        })
-        .collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-
     let max_per_rail = (((frame.h - 110.0) / 28.0).floor() as usize).clamp(4, 15);
-    for (mid, worth) in ranked {
-        let m = &commit.modules[mid];
-        let anchor = prism_tops_2d[&mid];
-        let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
-        let bucket = match side {
-            RailSide::Left => &mut left_rail,
-            RailSide::Right => &mut right_rail,
-        };
-        if bucket.len() >= max_per_rail {
-            continue;
+
+    if !unboxed_files.is_empty() {
+        for uf in unboxed_files {
+            let key = 10_000_u64 + uf.idx as u64;
+            let side = boundary.assign_side(key, uf.anchor[0], frame.w);
+            let bucket = match side {
+                RailSide::Left => &mut left_rail,
+                RailSide::Right => &mut right_rail,
+            };
+            if bucket.len() >= max_per_rail {
+                continue;
+            }
+            let loc_tag = if uf.loc >= 1000 {
+                format!("{:.1}k", uf.loc as f32 / 1000.0)
+            } else {
+                format!("{}", uf.loc)
+            };
+            let text = format!("{} · {loc_tag}", uf.name);
+            let prev_y = boundary.prev_y.get(&key).copied().unwrap_or(uf.anchor[1]);
+            let prev_rank = boundary.prev_rank.get(&key).copied().unwrap_or(uf.idx);
+            bucket.push(RailLabel {
+                id: key,
+                text,
+                accent_hex: uf.accent_hex,
+                fg_hex: uf.fg_hex,
+                plate_hex: uf.plate_hex,
+                anchor_px: uf.anchor,
+                y_center: prev_y,
+                prev_y,
+                prev_rank,
+                worth: uf.loc as f32,
+            });
         }
-        let patina = patina_of(mid);
-        let is_focused = frame.focused == Some(mid);
-        let hue = module_palette_hue(&m.name, m.kind);
-        let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina.max(0.18) });
-        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
-        let loc_tag = if m.loc <= 0 {
-            "extinct".into()
-        } else if m.loc >= 1000 {
-            format!("{:.1}k", m.loc as f32 / 1000.0)
-        } else {
-            format!("{}", m.loc)
-        };
-        let text = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
-        let prev_y = boundary.prev_y.get(&(mid as u64)).copied().unwrap_or(anchor[1]);
-        let prev_rank = boundary
-            .prev_rank
-            .get(&(mid as u64))
-            .copied()
-            .unwrap_or(usize::MAX);
-        bucket.push(RailLabel {
-            id: mid as u64,
-            text,
-            accent_hex: kc.border_hex,
-            fg_hex: kc.fg_hex,
-            plate_hex: kc.plate_hex,
-            anchor_px: anchor,
-            y_center: prev_y,
-            prev_y,
-            prev_rank,
-            worth,
-        });
+    } else {
+        let mut ranked: Vec<(usize, f32)> = commit
+            .modules
+            .iter()
+            .filter_map(|m| {
+                let _ = prism_tops_2d.get(&m.id)?;
+                let patina = patina_of(m.id);
+                let is_focused = frame.focused == Some(m.id);
+                let mut worth = (m.loc.max(1) as f32).ln() * 14.0 + patina * 140.0;
+                if m.touched {
+                    worth += 420.0;
+                }
+                if is_focused {
+                    worth += 1000.0;
+                }
+                if m.loc <= 0 {
+                    worth = if m.touched { 280.0 } else { 45.0 };
+                }
+                if boundary.prev_rank.contains_key(&(m.id as u64)) {
+                    worth *= 1.15;
+                }
+                Some((m.id, worth))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        for (mid, worth) in ranked {
+            let m = &commit.modules[mid];
+            let anchor = prism_tops_2d[&mid];
+            let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
+            let bucket = match side {
+                RailSide::Left => &mut left_rail,
+                RailSide::Right => &mut right_rail,
+            };
+            if bucket.len() >= max_per_rail {
+                continue;
+            }
+            let patina = patina_of(mid);
+            let is_focused = frame.focused == Some(mid);
+            let hue = module_palette_hue(&m.name, m.kind);
+            let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina.max(0.18) });
+            let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
+            let loc_tag = if m.loc <= 0 {
+                "extinct".into()
+            } else if m.loc >= 1000 {
+                format!("{:.1}k", m.loc as f32 / 1000.0)
+            } else {
+                format!("{}", m.loc)
+            };
+            let text = format!("{} {} · {}", module_texton(m.kind), short_name, loc_tag);
+            let prev_y = boundary.prev_y.get(&(mid as u64)).copied().unwrap_or(anchor[1]);
+            let prev_rank = boundary
+                .prev_rank
+                .get(&(mid as u64))
+                .copied()
+                .unwrap_or(usize::MAX);
+            bucket.push(RailLabel {
+                id: mid as u64,
+                text,
+                accent_hex: kc.border_hex,
+                fg_hex: kc.fg_hex,
+                plate_hex: kc.plate_hex,
+                anchor_px: anchor,
+                y_center: prev_y,
+                prev_y,
+                prev_rank,
+                worth,
+            });
+        }
     }
 
     let y_min = 36.0;
