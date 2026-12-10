@@ -1,5 +1,5 @@
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
-use crate::space::{project, Camera, LOOK_Y, PLAIN_Y};
+use crate::space::{project, project_fly, Camera, FlyCamera, LOOK_Y, PLAIN_Y};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -54,10 +54,22 @@ pub struct RepoAtlas {
     pub frames: Vec<CommitFrame>,
     /// Real static dependency edges `(from_module_name, to_module_name)` parsed from Cargo.toml.
     pub static_deps: Vec<(String, String)>,
+    /// Public symbols (`fn`, `struct`, `enum`) per relative file path for close-up Semantic LOD.
+    pub file_symbols: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct RepoFrame {
+    pub w: f32,
+    pub h: f32,
+    pub t: f32,
+    pub reduced_motion: bool,
+    pub commit_idx: usize,
+    pub scan: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RepoFlyFrame {
     pub w: f32,
     pub h: f32,
     pub t: f32,
@@ -268,7 +280,55 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         path: path.to_string(),
         frames,
         static_deps: Vec::new(),
+        file_symbols: HashMap::new(),
     }
+}
+
+fn scan_file_symbols(repo_path: &Path, latest: &CommitFrame) -> HashMap<String, Vec<String>> {
+    let mut map = HashMap::new();
+    for m in &latest.modules {
+        for (rel, _) in m.top_files.iter().take(12) {
+            if !rel.ends_with(".rs") {
+                continue;
+            }
+            let full = repo_path.join(rel);
+            let Ok(text) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            let mut syms = Vec::new();
+            for line in text.lines() {
+                let t = line.trim();
+                for prefix in ["pub fn ", "pub struct ", "pub enum ", "pub trait ", "fn "] {
+                    if let Some(rest) = t.strip_prefix(prefix) {
+                        let name = rest
+                            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .next()
+                            .unwrap_or("");
+                        if !name.is_empty() && name != "new" && !syms.iter().any(|s| s == name) {
+                            let tag = if prefix.contains("struct") {
+                                format!("struct {name}")
+                            } else if prefix.contains("enum") {
+                                format!("enum {name}")
+                            } else if prefix.contains("trait") {
+                                format!("trait {name}")
+                            } else {
+                                format!("fn {name}()")
+                            };
+                            syms.push(tag);
+                            break;
+                        }
+                    }
+                }
+                if syms.len() >= 5 {
+                    break;
+                }
+            }
+            if !syms.is_empty() {
+                map.insert(rel.clone(), syms);
+            }
+        }
+    }
+    map
 }
 
 /// Scan `Cargo.toml` manifests in a workspace to extract real crate-to-crate dependency edges.
@@ -354,6 +414,9 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         return Err("no commits found in repository".into());
     }
     atlas.static_deps = discover_cargo_deps(repo_path);
+    if let Some(latest) = atlas.frames.last() {
+        atlas.file_symbols = scan_file_symbols(repo_path, latest);
+    }
     Ok(atlas)
 }
 
@@ -725,4 +788,358 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
 
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     Scene { items }
+}
+
+/// First-person free-fly 3D/4D layout with Semantic Level-of-Detail (LOD):
+/// - Far (`dist > 1450`): clean architectural crate beacons & dependency zip-lines.
+/// - Mid (`dist <= 1450`): real source files bloom around the crate with filenames.
+/// - Close (`dist <= 750`): real `pub fn` / `struct` symbols materialize around nearby files.
+///
+/// Returns `(Scene, module_world_positions)` so the viewer can smoothly zip-line to any module.
+pub fn layout_repo_fly(
+    atlas: &RepoAtlas,
+    camera: &FlyCamera,
+    frame: &RepoFlyFrame,
+) -> (Scene, HashMap<usize, [f32; 3]>) {
+    let mut items = Vec::new();
+    let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
+    let Some(commit) = atlas
+        .frames
+        .get(frame.commit_idx.min(atlas.frames.len().saturating_sub(1)))
+    else {
+        return (Scene::default(), positions);
+    };
+
+    // 0. Horizon terrain grid below (`PLAIN_Y`) so flying has strong speed & altitude cues.
+    let mut grid_drawings = Vec::new();
+    let step = 400.0_f32;
+    let extent = 2400.0_f32;
+    let mut gx = -extent;
+    while gx <= extent {
+        let mut pts = Vec::new();
+        let mut gz = -extent;
+        while gz <= extent {
+            if let Some(p) = project_fly(camera, [gx, PLAIN_Y, gz], frame.w, frame.h) {
+                pts.push([p.x, p.y]);
+            } else if pts.len() >= 2 {
+                grid_drawings.push(Drawing::Path {
+                    points: std::mem::take(&mut pts),
+                    ink: Ink::Rule,
+                    alpha: 0.45,
+                    width: 0.85,
+                    dash: None,
+                });
+            } else {
+                pts.clear();
+            }
+            gz += step;
+        }
+        if pts.len() >= 2 {
+            grid_drawings.push(Drawing::Path {
+                points: pts,
+                ink: Ink::Rule,
+                alpha: 0.45,
+                width: 0.85,
+                dash: None,
+            });
+        }
+        gx += step;
+    }
+    let mut gz = -extent;
+    while gz <= extent {
+        let mut pts = Vec::new();
+        let mut gx2 = -extent;
+        while gx2 <= extent {
+            if let Some(p) = project_fly(camera, [gx2, PLAIN_Y, gz], frame.w, frame.h) {
+                pts.push([p.x, p.y]);
+            } else if pts.len() >= 2 {
+                grid_drawings.push(Drawing::Path {
+                    points: std::mem::take(&mut pts),
+                    ink: Ink::Rule,
+                    alpha: 0.45,
+                    width: 0.85,
+                    dash: None,
+                });
+            } else {
+                pts.clear();
+            }
+            gx2 += step;
+        }
+        if pts.len() >= 2 {
+            grid_drawings.push(Drawing::Path {
+                points: pts,
+                ink: Ink::Rule,
+                alpha: 0.45,
+                width: 0.85,
+                dash: None,
+            });
+        }
+        gz += step;
+    }
+    items.push(SceneItem {
+        target: None,
+        depth: 50_000.0,
+        alpha: if frame.scan.is_some() { 0.10 } else { 0.28 },
+        centre: [frame.w * 0.5, frame.h * 0.85],
+        hit_radius: 0.0,
+        drawings: grid_drawings,
+    });
+
+    // 1. Place crates in spacious 3D architectural zones (generous room to fly between & inside them!).
+    let layer_ys = [
+        PLAIN_Y + 180.0, // Horizon · docs & tests
+        LOOK_Y - 140.0,  // Foundations
+        LOOK_Y + 180.0,  // Core & authority
+        LOOK_Y + 500.0,  // Clients & UI
+    ];
+    let mut layers: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut name_to_id: HashMap<String, usize> = HashMap::new();
+    for m in &commit.modules {
+        layers[architectural_layer(&m.name, m.kind)].push(m.id);
+        name_to_id.insert(m.name.clone(), m.id);
+    }
+
+    let max_churn = commit.modules.iter().map(|m| m.churn).max().unwrap_or(1).max(1);
+    for (layer_idx, mod_ids) in layers.iter().enumerate() {
+        let base_y = layer_ys[layer_idx];
+        let count = mod_ids.len().max(1);
+        for (i, &mid) in mod_ids.iter().enumerate() {
+            let m = &commit.modules[mid];
+            let frac = if count == 1 {
+                0.5
+            } else {
+                i as f32 / (count - 1) as f32
+            };
+            let x = (frac - 0.5) * 2600.0;
+            let z = ((frac - 0.5).powi(2) - 0.15) * 1400.0
+                + if layer_idx.is_multiple_of(2) { -320.0 } else { 320.0 };
+            let y = if m.loc <= 0 {
+                PLAIN_Y + 45.0
+            } else {
+                base_y + ((m.churn as f32 / max_churn as f32) - 0.5) * 90.0
+            };
+            positions.insert(mid, [x, y, z]);
+        }
+    }
+
+    // 2. Real Cargo.toml dependency zip-line cables between crates.
+    for (from_name, to_name) in &atlas.static_deps {
+        let (Some(&a_id), Some(&b_id)) = (name_to_id.get(from_name), name_to_id.get(to_name)) else {
+            continue;
+        };
+        let (Some(&pa), Some(&pb)) = (positions.get(&a_id), positions.get(&b_id)) else {
+            continue;
+        };
+        let ma = &commit.modules[a_id];
+        let mb = &commit.modules[b_id];
+        if ma.loc <= 0 || mb.loc <= 0 {
+            continue;
+        }
+        let active = ma.touched || mb.touched;
+        let ctrl = [
+            (pa[0] + pb[0]) * 0.5,
+            (pa[1] + pb[1]) * 0.5 + 110.0,
+            (pa[2] + pb[2]) * 0.5 - 120.0,
+        ];
+        let steps = 16;
+        let mut pts = Vec::new();
+        let mut dsum = 0.0;
+        for i in 0..=steps {
+            let s = i as f32 / steps as f32;
+            let inv = 1.0 - s;
+            let p = [
+                inv * inv * pa[0] + 2.0 * inv * s * ctrl[0] + s * s * pb[0],
+                inv * inv * pa[1] + 2.0 * inv * s * ctrl[1] + s * s * pb[1],
+                inv * inv * pa[2] + 2.0 * inv * s * ctrl[2] + s * s * pb[2],
+            ];
+            if let Some(proj) = project_fly(camera, p, frame.w, frame.h) {
+                pts.push([proj.x, proj.y]);
+                dsum += proj.depth;
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let alpha = if frame.scan.is_some() {
+            if active { 0.9 } else { 0.12 }
+        } else if active {
+            0.85
+        } else {
+            0.35
+        };
+        let centre = pts[pts.len() / 2];
+        items.push(SceneItem {
+            target: None,
+            depth: dsum / pts.len() as f32,
+            alpha,
+            centre,
+            hit_radius: 0.0,
+            drawings: vec![Drawing::Path {
+                points: pts,
+                ink: if active { Ink::ApricotBright } else { Ink::Violet },
+                alpha: 0.85,
+                width: if active { 2.0 } else { 1.1 },
+                dash: if active { None } else { Some([5.0, 5.0]) },
+            }],
+        });
+    }
+
+    // 3. Render each module with distance-driven Semantic LOD!
+    let golden_angle = 2.399_963_2_f32;
+    for m in &commit.modules {
+        let pos = positions[&m.id];
+        let dist = camera.distance_to(pos);
+        let is_hot = m.touched || (m.churn as f32 / max_churn as f32) > 0.60;
+        let alpha = if frame.scan.is_some() {
+            if is_hot { 1.0 } else { 0.15 }
+        } else if m.loc <= 0 {
+            0.26
+        } else {
+            0.96
+        };
+        let spectral = if m.loc <= 0 {
+            Ink::Faint
+        } else if m.touched {
+            if m.delta_in_commit < 0 { Ink::Rubric } else { Ink::ApricotBright }
+        } else {
+            module_ink(m.kind)
+        };
+
+        // 3a. Semantic LOD Tier 2 & 3: As you fly inside `dist <= 1650`, real files materialize around you!
+        if m.loc > 0 && dist <= 1650.0 {
+            let lod_alpha = ((1650.0 - dist) / 500.0).clamp(0.15, 1.0) * alpha;
+            let show_file_names = dist <= 1250.0;
+            let show_symbols = dist <= 780.0;
+
+            for (fi, (rel_path, floc)) in m.top_files.iter().take(16).enumerate() {
+                let a = fi as f32 * golden_angle + (m.id as f32) * 0.7;
+                let r = 95.0 + (fi as f32).sqrt() * 88.0;
+                let elev = ((fi as f32 * 1.1).sin()) * 110.0;
+                let fpos = [pos[0] + r * a.cos(), pos[1] + elev, pos[2] + r * a.sin()];
+                let Some(fp) = project_fly(camera, fpos, frame.w, frame.h) else {
+                    continue;
+                };
+                let mut fdraw = Vec::new();
+                if let Some(hub_p) = project_fly(camera, pos, frame.w, frame.h) {
+                    fdraw.push(Drawing::Path {
+                        points: vec![[hub_p.x, hub_p.y], [fp.x, fp.y]],
+                        ink: Ink::Rule,
+                        alpha: 0.6,
+                        width: 0.9,
+                        dash: None,
+                    });
+                }
+                let star_sz = ((10.0 + (*floc as f32).max(1.0).ln() * 1.1) * (fp.scale / 0.85))
+                    .clamp(8.0, 22.0);
+                fdraw.push(Drawing::Text {
+                    at: [fp.x, fp.y + star_sz * 0.35],
+                    text: if *floc >= 1200 { "✦" } else { "✧" }.into(),
+                    ink: if *floc >= 1500 { Ink::Violet } else { spectral },
+                    font: Font::Mono,
+                    size: star_sz,
+                    centered: true,
+                });
+                if show_file_names {
+                    let short = rel_path.rsplit('/').next().unwrap_or(rel_path);
+                    fdraw.push(Drawing::Text {
+                        at: [fp.x, fp.y - star_sz * 0.65],
+                        text: format!("{short} ({floc})"),
+                        ink: Ink::Ink,
+                        font: Font::Mono,
+                        size: 11.0,
+                        centered: true,
+                    });
+                }
+                // Semantic LOD Tier 3: Close-up real Rust `pub fn` / `struct` landmarks!
+                if show_symbols {
+                    if let Some(syms) = atlas.file_symbols.get(rel_path) {
+                        for (si, sym) in syms.iter().take(4).enumerate() {
+                            fdraw.push(Drawing::Text {
+                                at: [fp.x, fp.y + 16.0 + (si as f32) * 13.0],
+                                text: sym.clone(),
+                                ink: Ink::Dim,
+                                font: Font::Mono,
+                                size: 10.0,
+                                centered: true,
+                            });
+                        }
+                    }
+                }
+                items.push(SceneItem {
+                    target: None,
+                    depth: fp.depth,
+                    alpha: lod_alpha,
+                    centre: [fp.x, fp.y],
+                    hit_radius: 0.0,
+                    drawings: fdraw,
+                });
+            }
+        }
+
+        // 3b. Module beacon (always visible in front of camera).
+        let Some(proj) = project_fly(camera, pos, frame.w, frame.h) else {
+            continue;
+        };
+        let mag_r = (6.5 + (m.loc as f32).max(1.0).ln() * 1.4).clamp(6.0, 22.0);
+        let pulse = if m.touched && !frame.reduced_motion {
+            4.5 * (frame.t * 3.0).sin().abs()
+        } else {
+            0.0
+        };
+        let mut drawings = Vec::new();
+        if let Some(floor_p) = project_fly(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h) {
+            drawings.push(Drawing::Path {
+                points: vec![[proj.x, proj.y], [floor_p.x, floor_p.y]],
+                ink: Ink::Faint,
+                alpha: 0.35,
+                width: 0.9,
+                dash: Some([2.0, 5.0]),
+            });
+        }
+        drawings.push(Drawing::Dot {
+            at: [proj.x, proj.y],
+            radius: mag_r + 5.0 + pulse,
+            ink: if m.touched {
+                if m.delta_in_commit < 0 { Ink::Rubric } else { Ink::Apricot }
+            } else {
+                Ink::VioletDeep
+            },
+        });
+        drawings.push(Drawing::Text {
+            at: [proj.x, proj.y + 7.0],
+            text: if m.loc <= 0 { "·" } else { "✦" }.into(),
+            ink: spectral,
+            font: Font::Mono,
+            size: (mag_r * 1.5).clamp(14.0, 26.0),
+            centered: true,
+        });
+        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
+        let label = if m.loc <= 0 {
+            format!("{short_name} (extinct)")
+        } else if m.loc >= 1000 {
+            format!("{short_name} · {:.1}k", m.loc as f32 / 1000.0)
+        } else {
+            format!("{short_name} · {}", m.loc)
+        };
+        drawings.push(Drawing::Text {
+            at: [proj.x, proj.y - mag_r - 12.0],
+            text: label,
+            ink: if m.touched { Ink::Ink } else { Ink::Ink2 },
+            font: Font::SmallCaps,
+            size: 13.0,
+            centered: true,
+        });
+
+        items.push(SceneItem {
+            target: Some(Target::Node(m.id)),
+            depth: proj.depth,
+            alpha,
+            centre: [proj.x, proj.y],
+            hit_radius: (mag_r + 12.0).max(24.0),
+            drawings,
+        });
+    }
+
+    items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    (Scene { items }, positions)
 }

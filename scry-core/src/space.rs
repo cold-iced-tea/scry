@@ -68,3 +68,82 @@ pub fn project(cam: &Camera, [px, py, pz]: [f32; 3], w: f32, h: f32) -> Projecte
         depth,
     }
 }
+
+/// First-person free-fly camera (`WASD` + mouse look + smooth zip-line glide).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlyCamera {
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Default for FlyCamera {
+    fn default() -> Self {
+        Self {
+            pos: [0.0, LOOK_Y + 240.0, 2150.0],
+            yaw: 0.0,
+            pitch: -0.08,
+        }
+    }
+}
+
+impl FlyCamera {
+    pub fn forward(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [sy * cp, sp, -cy * cp]
+    }
+
+    pub fn right(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        [cy, 0.0, sy]
+    }
+
+    pub fn look(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw += dyaw;
+        self.pitch = (self.pitch + dpitch).clamp(-1.35, 1.35);
+    }
+
+    pub fn move_local(&mut self, forward: f32, right: f32, up: f32) {
+        let f = self.forward();
+        let r = self.right();
+        self.pos[0] += f[0] * forward + r[0] * right;
+        self.pos[1] += f[1] * forward + up;
+        self.pos[2] += f[2] * forward + r[2] * right;
+    }
+
+    pub fn distance_to(&self, p: [f32; 3]) -> f32 {
+        let dx = p[0] - self.pos[0];
+        let dy = p[1] - self.pos[1];
+        let dz = p[2] - self.pos[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Project a 3D world point through a first-person `FlyCamera`.
+/// Returns `None` if behind the camera's near plane.
+pub fn project_fly(cam: &FlyCamera, p: [f32; 3], w: f32, h: f32) -> Option<Projected> {
+    let dx = p[0] - cam.pos[0];
+    let dy = p[1] - cam.pos[1];
+    let dz = p[2] - cam.pos[2];
+    // Rotate world delta into camera space (-yaw around Y, then -pitch around X).
+    let [rx, ry, rz] = rotate_y([dx, dy, dz], -cam.yaw);
+    let [cx, cy, cz] = rotate_x([rx, ry, rz], -cam.pitch);
+    // Camera looks down -Z, so forward distance is -cz.
+    let depth = -cz;
+    if depth <= 45.0 {
+        return None;
+    }
+    let focal = 0.95 * h;
+    let scale = focal / depth;
+    Some(Projected {
+        x: w * 0.5 + cx * scale,
+        y: h * 0.5 - cy * scale,
+        scale,
+        depth,
+    })
+}
