@@ -15,6 +15,30 @@
 use crate::graph_math::fiedler_vector;
 use crate::voronoi::{path_uid, polygon_area_centroid, PowerSite};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Process-wide cache of parsed `HouseBlueprint`s keyed by `(full_path, byte_len)`
+/// so 60 FPS camera orbiting does zero disk I/O and zero re-parsing.
+pub fn cached_rust_house(full_path: &std::path::Path, rel_path: &str) -> Option<Arc<HouseBlueprint>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Arc<HouseBlueprint>>>> = OnceLock::new();
+    let meta = std::fs::metadata(full_path).ok()?;
+    let key = (full_path.display().to_string(), meta.len());
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Some(Arc::clone(hit));
+        }
+    }
+    let txt = std::fs::read_to_string(full_path).ok()?;
+    let bp = Arc::new(parse_rust_house(rel_path, &txt));
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&bp));
+    }
+    Some(bp)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomKind {
@@ -639,8 +663,8 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
         }
     }
 
-    // Build intra-file call & type-reference hallways among non-test rooms.
-    let mut name_to_room: HashMap<&str, Vec<usize>> = HashMap::new();
+    // Build intra-file call & type-reference hallways among non-test rooms (deterministic BTreeMap order).
+    let mut name_to_room: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for r in &rooms {
         if r.kind != RoomKind::TestAnnex && r.kind != RoomKind::Closet {
             name_to_room.entry(r.name.as_str()).or_default().push(r.id);
@@ -648,7 +672,7 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
     }
 
     let mut hallways: Vec<Hallway> = Vec::new();
-    let mut seen_edges: HashSet<(usize, usize)> = HashSet::new();
+    let mut seen_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for u in 0..rooms.len() {
         if rooms[u].kind == RoomKind::TestAnnex {
             continue;
@@ -682,6 +706,17 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
         rooms[h.from].fan_out += 1;
         rooms[h.to].fan_in += 1;
     }
+    // Sort hallways deterministically: Calls first, then by combined room importance, then `(from, to)`.
+    hallways.sort_by(|a, b| {
+        let ka = if a.kind == HallwayKind::Call { 0 } else { 1 };
+        let kb = if b.kind == HallwayKind::Call { 0 } else { 1 };
+        let sa = rooms[a.from].branches + rooms[a.to].fan_in;
+        let sb = rooms[b.from].branches + rooms[b.to].fan_in;
+        ka.cmp(&kb)
+            .then_with(|| sb.cmp(&sa))
+            .then_with(|| a.from.cmp(&b.from))
+            .then_with(|| a.to.cmp(&b.to))
+    });
 
     // Fiedler 1D ordering & min-cut split seam over non-test rooms.
     let runtime_ids: Vec<usize> = rooms
@@ -715,7 +750,12 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
                 }
             }
         }
-        let v2 = fiedler_vector(n, &weighted_edges, None);
+        let mut v2 = fiedler_vector(n, &weighted_edges, None);
+        if v2.iter().find(|&&x| x.abs() > 1e-6).is_some_and(|&x| x < 0.0) {
+            for x in &mut v2 {
+                *x = -*x;
+            }
+        }
         for (local, &rid) in runtime_ids.iter().enumerate() {
             let val = v2.get(local).copied().unwrap_or(0.0);
             rooms[rid].fiedler = val;

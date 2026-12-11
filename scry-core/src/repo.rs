@@ -2338,10 +2338,11 @@ pub fn layout_repo_vitrification(
                 // Semantic LOD 2: Peel back the roof of the selected file into a 2.5D House Floorplan!
                 if is_sel_file {
                     let house_bp = if rel_path.ends_with(".rs") {
-                        std::fs::read_to_string(Path::new(&atlas.path).join(rel_path))
-                            .ok()
-                            .map(|txt| crate::house::parse_rust_house(rel_path, &txt))
-                            .filter(|bp| !bp.rooms.is_empty())
+                        crate::house::cached_rust_house(
+                            &Path::new(&atlas.path).join(rel_path),
+                            rel_path,
+                        )
+                        .filter(|bp| !bp.rooms.is_empty())
                     } else {
                         None
                     };
