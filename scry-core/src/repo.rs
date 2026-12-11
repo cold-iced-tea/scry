@@ -4,7 +4,7 @@ use crate::graph_math::{
     condensation_dag_depths, fixed_length_particle, holten_bundle_points, spectral_v2_v3,
 };
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
-use crate::space::{project, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
+use crate::space::{project, project_poly_target, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
 use crate::voronoi::{seed_sites_hilbert, solve_voronoi_level, VoronoiCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -1937,32 +1937,32 @@ pub fn layout_repo_vitrification(
 
         // Inset each Voronoi vertex slightly toward centroid so dark tectonic seams separate lots.
         let inset_factor = 0.94_f32;
-        let mut base_pts = Vec::with_capacity(cell.polygon.len());
-        let mut top_pts = Vec::with_capacity(cell.polygon.len());
-        let mut depth_sum = 0.0_f32;
-        let mut ok = true;
-        for &[vx, vz] in &cell.polygon {
-            let wx = cx + (vx as f32 - cx) * inset_factor;
-            let wz = cz + (vz as f32 - cz) * inset_factor;
-            let Some(pb) = project_target(camera, [wx, PLAIN_Y, wz], frame.w, frame.h) else {
-                ok = false;
-                break;
-            };
-            let Some(pt) = project_target(camera, [wx, PLAIN_Y + height, wz], frame.w, frame.h) else {
-                ok = false;
-                break;
-            };
-            base_pts.push([pb.x, pb.y]);
-            top_pts.push([pt.x, pt.y]);
-            depth_sum += pt.depth;
+        let base_3d: Vec<[f32; 3]> = cell
+            .polygon
+            .iter()
+            .map(|&[vx, vz]| {
+                [
+                    cx + (vx as f32 - cx) * inset_factor,
+                    PLAIN_Y,
+                    cz + (vz as f32 - cz) * inset_factor,
+                ]
+            })
+            .collect();
+        let top_3d_poly: Vec<[f32; 3]> = base_3d
+            .iter()
+            .map(|&[wx, _, wz]| [wx, PLAIN_Y + height, wz])
+            .collect();
+        let (base_pts, base_depth) = project_poly_target(camera, &base_3d, frame.w, frame.h);
+        let (top_pts, top_depth) = project_poly_target(camera, &top_3d_poly, frame.w, frame.h);
+        let top_proj_opt = project_target(camera, top_3d, frame.w, frame.h);
+        if let Some(tp) = top_proj_opt {
+            prism_tops_2d.insert(m.id, [tp.x, tp.y]);
         }
-        if !ok || top_pts.len() < 3 {
-            continue;
-        }
-        let Some(top_proj) = project_target(camera, top_3d, frame.w, frame.h) else {
-            continue;
+        let avg_depth = if !top_pts.is_empty() {
+            top_depth
+        } else {
+            base_depth
         };
-        prism_tops_2d.insert(m.id, [top_proj.x, top_proj.y]);
 
         // 95% Dark Basalt Discipline — or high-contrast Pre-Flight Blast-Radius Shockwave!
         let (top_hex, wall_hex, rim_hex, rim_width) = if let Some(ref br) = blast_rep {
@@ -2063,20 +2063,22 @@ pub fn layout_repo_vitrification(
         // Ambient-occluded side walls for extruded height > 8 (sleek low retaining wall when unboxed).
         if is_unboxed {
             let wall_h = 22.0_f32;
-            let mut rim_pts = Vec::with_capacity(cell.polygon.len());
-            for &[vx, vz] in &cell.polygon {
-                let wx = cx + (vx as f32 - cx) * inset_factor;
-                let wz = cz + (vz as f32 - cz) * inset_factor;
-                if let Some(pr) = project_target(camera, [wx, PLAIN_Y + wall_h, wz], frame.w, frame.h) {
-                    rim_pts.push([pr.x, pr.y]);
-                }
-            }
-            if rim_pts.len() == base_pts.len() {
-                let k = rim_pts.len();
-                for i in 0..k {
-                    let j = (i + 1) % k;
+            let rim_3d: Vec<[f32; 3]> = base_3d
+                .iter()
+                .map(|&[wx, _, wz]| [wx, PLAIN_Y + wall_h, wz])
+                .collect();
+            let k = base_3d.len();
+            for i in 0..k {
+                let j = (i + 1) % k;
+                let (quad, _) = project_poly_target(
+                    camera,
+                    &[base_3d[i], base_3d[j], rim_3d[j], rim_3d[i]],
+                    frame.w,
+                    frame.h,
+                );
+                if quad.len() >= 3 {
                     drawings.push(Drawing::Poly {
-                        points: vec![base_pts[i], base_pts[j], rim_pts[j], rim_pts[i]],
+                        points: quad,
                         fill_hex: wall_hex,
                         fill_alpha: 0.42,
                         stroke_hex: Some(rim_hex),
@@ -2084,7 +2086,8 @@ pub fn layout_repo_vitrification(
                         stroke_width: 0.9,
                     });
                 }
-                // Floor plinth + crisp top retaining-wall bezel
+            }
+            if base_pts.len() >= 3 {
                 drawings.push(Drawing::Poly {
                     points: base_pts.clone(),
                     fill_hex: top_hex,
@@ -2093,6 +2096,9 @@ pub fn layout_repo_vitrification(
                     stroke_alpha: 0.55,
                     stroke_width: 1.4,
                 });
+            }
+            let (rim_pts, _) = project_poly_target(camera, &rim_3d, frame.w, frame.h);
+            if rim_pts.len() >= 3 {
                 drawings.push(Drawing::Poly {
                     points: rim_pts,
                     fill_hex: top_hex,
@@ -2104,30 +2110,39 @@ pub fn layout_repo_vitrification(
             }
         } else {
             if height > 8.0 {
-                let k = top_pts.len();
+                let k = base_3d.len();
                 for i in 0..k {
                     let j = (i + 1) % k;
-                    let quad_pts = vec![base_pts[i], base_pts[j], top_pts[j], top_pts[i]];
-                    drawings.push(Drawing::Poly {
-                        points: quad_pts,
-                        fill_hex: wall_hex,
-                        fill_alpha: 0.94,
-                        stroke_hex: Some(0x0b0e0b),
-                        stroke_alpha: 0.65,
-                        stroke_width: 0.7,
-                    });
+                    let (quad_pts, _) = project_poly_target(
+                        camera,
+                        &[base_3d[i], base_3d[j], top_3d_poly[j], top_3d_poly[i]],
+                        frame.w,
+                        frame.h,
+                    );
+                    if quad_pts.len() >= 3 {
+                        drawings.push(Drawing::Poly {
+                            points: quad_pts,
+                            fill_hex: wall_hex,
+                            fill_alpha: 0.94,
+                            stroke_hex: Some(0x0b0e0b),
+                            stroke_alpha: 0.65,
+                            stroke_width: 0.7,
+                        });
+                    }
                 }
             }
 
             // Top Voronoi basalt face.
-            drawings.push(Drawing::Poly {
-                points: top_pts,
-                fill_hex: top_hex,
-                fill_alpha: 0.96,
-                stroke_hex: Some(rim_hex),
-                stroke_alpha: if is_hot { 0.98 } else { 0.72 },
-                stroke_width: rim_width,
-            });
+            if top_pts.len() >= 3 {
+                drawings.push(Drawing::Poly {
+                    points: top_pts,
+                    fill_hex: top_hex,
+                    fill_alpha: 0.96,
+                    stroke_hex: Some(rim_hex),
+                    stroke_alpha: if is_hot { 0.98 } else { 0.72 },
+                    stroke_width: rim_width,
+                });
+            }
         }
 
         // Pulsing Pre-Flight Blast-Radius Shockwave Ring radiating from the epicenter!
@@ -2165,27 +2180,33 @@ pub fn layout_repo_vitrification(
 
         // Subtle Julesz texton beacon stamped at the center of active (non-unboxed) prisms.
         if is_hot && m.loc > 0 && !is_unboxed {
-            let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina });
-            drawings.push(Drawing::Keycap {
-                at: [top_proj.x, top_proj.y],
-                size: [18.0, 18.0],
-                plate_hex: kc.plate_hex,
-                border_hex: kc.border_hex,
-                fg_hex: kc.fg_hex,
-                glyph: module_texton(m.kind).into(),
-                font_size: 11.0,
-            });
+            if let Some(top_proj) = top_proj_opt {
+                let kc = keycap_patina_colors(hue, if is_focused { 1.0 } else { patina });
+                drawings.push(Drawing::Keycap {
+                    at: [top_proj.x, top_proj.y],
+                    size: [18.0, 18.0],
+                    plate_hex: kc.plate_hex,
+                    border_hex: kc.border_hex,
+                    fg_hex: kc.fg_hex,
+                    glyph: module_texton(m.kind).into(),
+                    font_size: 11.0,
+                });
+            }
         }
 
-        let avg_depth = depth_sum / cell.polygon.len() as f32;
-        items.push(SceneItem {
-            target: Some(Target::Node(m.id)),
-            depth: if is_unboxed { avg_depth + 40.0 } else { avg_depth },
-            alpha,
-            centre: [top_proj.x, top_proj.y],
-            hit_radius: 34.0,
-            drawings,
-        });
+        if !drawings.is_empty() {
+            let centre = top_proj_opt
+                .map(|p| [p.x, p.y])
+                .unwrap_or([frame.w * 0.5, frame.h * 0.5]);
+            items.push(SceneItem {
+                target: Some(Target::Node(m.id)),
+                depth: if is_unboxed { avg_depth + 40.0 } else { avg_depth },
+                alpha,
+                centre,
+                hit_radius: 34.0,
+                drawings,
+            });
+        }
 
         // 3b. Recursive Level-2 Voronoi Unboxing inside the focused crate's courtyard!
         if is_unboxed {
@@ -2234,31 +2255,36 @@ pub fn layout_repo_vitrification(
                 } else {
                     20.0 + (*floc as f32).max(1.0).ln() * 6.5
                 };
-                let mut fb = Vec::with_capacity(fcell.polygon.len());
-                let mut ft = Vec::with_capacity(fcell.polygon.len());
-                let mut f_dsum = 0.0_f32;
-                let mut f_ok = true;
-                for &[vx, vz] in &fcell.polygon {
-                    let wx = fcx + (vx as f32 - fcx) * 0.92;
-                    let wz = fcz + (vz as f32 - fcz) * 0.92;
-                    let (Some(pb), Some(pt)) = (
-                        project_target(camera, [wx, PLAIN_Y + 3.0, wz], frame.w, frame.h),
-                        project_target(camera, [wx, PLAIN_Y + 3.0 + f_h, wz], frame.w, frame.h),
-                    ) else {
-                        f_ok = false;
-                        break;
-                    };
-                    fb.push([pb.x, pb.y]);
-                    ft.push([pt.x, pt.y]);
-                    f_dsum += pt.depth;
-                }
-                if !f_ok || ft.len() < 3 {
+                let fb3: Vec<[f32; 3]> = fcell
+                    .polygon
+                    .iter()
+                    .map(|&[vx, vz]| {
+                        [
+                            fcx + (vx as f32 - fcx) * 0.92,
+                            PLAIN_Y + 3.0,
+                            fcz + (vz as f32 - fcz) * 0.92,
+                        ]
+                    })
+                    .collect();
+                let ft3: Vec<[f32; 3]> = fb3
+                    .iter()
+                    .map(|&[wx, _, wz]| [wx, PLAIN_Y + 3.0 + f_h, wz])
+                    .collect();
+                let (ft, f_avg_depth) = project_poly_target(camera, &ft3, frame.w, frame.h);
+                if ft.len() < 3 {
                     continue;
                 }
                 let top_world = [fcx, PLAIN_Y + 3.0 + f_h, fcz];
-                let Some(f_top_p) = project_target(camera, top_world, frame.w, frame.h) else {
-                    continue;
-                };
+                let f_top_p = project_target(camera, top_world, frame.w, frame.h).unwrap_or_else(|| {
+                    let sx = ft.iter().map(|p| p[0]).sum::<f32>() / ft.len() as f32;
+                    let sy = ft.iter().map(|p| p[1]).sum::<f32>() / ft.len() as f32;
+                    crate::space::Projected {
+                        x: sx,
+                        y: sy,
+                        scale: 1.0,
+                        depth: f_avg_depth,
+                    }
+                });
                 if let Some(stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) {
                     file_tops_3d.insert(stem.to_string(), top_world);
                 }
@@ -2271,17 +2297,21 @@ pub fn layout_repo_vitrification(
                 let f_top_hex = oklch_to_hex(0.22 + f_patina * 0.16, 0.04 + f_patina * 0.055, hue_deg);
                 let f_wall_hex = oklch_to_hex(0.15, 0.025, hue_deg);
                 let mut fdraw = Vec::new();
-                let fk = ft.len();
+                let fk = fb3.len();
                 for i in 0..fk {
                     let j = (i + 1) % fk;
-                    fdraw.push(Drawing::Poly {
-                        points: vec![fb[i], fb[j], ft[j], ft[i]],
-                        fill_hex: f_wall_hex,
-                        fill_alpha: 0.94,
-                        stroke_hex: Some(0x090b09),
-                        stroke_alpha: 0.65,
-                        stroke_width: 0.6,
-                    });
+                    let (q, _) =
+                        project_poly_target(camera, &[fb3[i], fb3[j], ft3[j], ft3[i]], frame.w, frame.h);
+                    if q.len() >= 3 {
+                        fdraw.push(Drawing::Poly {
+                            points: q,
+                            fill_hex: f_wall_hex,
+                            fill_alpha: 0.94,
+                            stroke_hex: Some(0x090b09),
+                            stroke_alpha: 0.65,
+                            stroke_width: 0.6,
+                        });
+                    }
                 }
                 let is_sel_file = frame.selected_file == Some(fi);
                 fdraw.push(Drawing::Poly {
@@ -2298,7 +2328,7 @@ pub fn layout_repo_vitrification(
                 });
                 items.push(SceneItem {
                     target: Some(Target::Outpost(fi)),
-                    depth: f_dsum / fk as f32 - 8.0,
+                    depth: f_avg_depth - 8.0,
                     alpha: 1.0,
                     centre: [f_top_p.x, f_top_p.y],
                     hit_radius: 26.0,
@@ -2383,46 +2413,60 @@ pub fn layout_repo_vitrification(
                                 ),
                             };
 
-                            let mut rb = Vec::with_capacity(rcell.polygon.len());
-                            let mut rt = Vec::with_capacity(rcell.polygon.len());
-                            let mut r_dsum = 0.0_f32;
-                            let mut r_ok = true;
-                            for &[vx, vz] in &rcell.polygon {
-                                let wx = rcx + (vx as f32 - rcx) * 0.90;
-                                let wz = rcz + (vz as f32 - rcz) * 0.90;
-                                let (Some(pb), Some(pt)) = (
-                                    project_target(camera, [wx, floor_y, wz], frame.w, frame.h),
-                                    project_target(camera, [wx, floor_y + r_h, wz], frame.w, frame.h),
-                                ) else {
-                                    r_ok = false;
-                                    break;
-                                };
-                                rb.push([pb.x, pb.y]);
-                                rt.push([pt.x, pt.y]);
-                                r_dsum += pt.depth;
-                            }
-                            if !r_ok || rt.len() < 3 {
+                            let rb3: Vec<[f32; 3]> = rcell
+                                .polygon
+                                .iter()
+                                .map(|&[vx, vz]| {
+                                    [
+                                        rcx + (vx as f32 - rcx) * 0.90,
+                                        floor_y,
+                                        rcz + (vz as f32 - rcz) * 0.90,
+                                    ]
+                                })
+                                .collect();
+                            let rt3: Vec<[f32; 3]> = rb3
+                                .iter()
+                                .map(|&[wx, _, wz]| [wx, floor_y + r_h, wz])
+                                .collect();
+                            let (rt, r_avg_depth) =
+                                project_poly_target(camera, &rt3, frame.w, frame.h);
+                            if rt.len() < 3 {
                                 continue;
                             }
                             let top_w = [rcx, floor_y + r_h, rcz];
-                            let Some(rp) = project_target(camera, top_w, frame.w, frame.h) else {
-                                continue;
-                            };
+                            let rp = project_target(camera, top_w, frame.w, frame.h).unwrap_or_else(|| {
+                                let sx = rt.iter().map(|p| p[0]).sum::<f32>() / rt.len() as f32;
+                                let sy = rt.iter().map(|p| p[1]).sum::<f32>() / rt.len() as f32;
+                                crate::space::Projected {
+                                    x: sx,
+                                    y: sy,
+                                    scale: 1.0,
+                                    depth: r_avg_depth,
+                                }
+                            });
                             room_tops_3d.insert(room.id, top_w);
                             room_tops_2d.insert(room.id, [rp.x, rp.y]);
 
                             let mut rdraw = Vec::new();
-                            let rk = rt.len();
+                            let rk = rb3.len();
                             for i in 0..rk {
                                 let j = (i + 1) % rk;
-                                rdraw.push(Drawing::Poly {
-                                    points: vec![rb[i], rb[j], rt[j], rt[i]],
-                                    fill_hex: r_wall_hex,
-                                    fill_alpha: 0.96,
-                                    stroke_hex: Some(0x090b09),
-                                    stroke_alpha: 0.70,
-                                    stroke_width: 0.6,
-                                });
+                                let (q, _) = project_poly_target(
+                                    camera,
+                                    &[rb3[i], rb3[j], rt3[j], rt3[i]],
+                                    frame.w,
+                                    frame.h,
+                                );
+                                if q.len() >= 3 {
+                                    rdraw.push(Drawing::Poly {
+                                        points: q,
+                                        fill_hex: r_wall_hex,
+                                        fill_alpha: 0.96,
+                                        stroke_hex: Some(0x090b09),
+                                        stroke_alpha: 0.70,
+                                        stroke_width: 0.6,
+                                    });
+                                }
                             }
                             rdraw.push(Drawing::Poly {
                                 points: rt,
@@ -2459,7 +2503,7 @@ pub fn layout_repo_vitrification(
                             }
                             items.push(SceneItem {
                                 target: Some(Target::Outpost(fi)),
-                                depth: r_dsum / rk as f32 - 18.0,
+                                depth: r_avg_depth - 18.0,
                                 alpha: 1.0,
                                 centre: [rp.x, rp.y],
                                 hit_radius: 14.0,

@@ -66,7 +66,7 @@ pub use siege::{
     generate_siege_active, generate_siege_baseline, generate_siege_ensemble, SiegeConfig,
 };
 pub use space::{
-    project, project_fly, project_target, Camera, FlyCamera, OrbitCamera, Projected, LOOK_Y,
-    PLAIN_Y,
+    project, project_fly, project_poly_target, project_target, Camera, FlyCamera, OrbitCamera,
+    Projected, LOOK_Y, PLAIN_Y,
 };
 pub use watch::{strand_to_ndjson_events, InterruptEvent, LiveWatcher, WatchConfig};

@@ -917,7 +917,9 @@ impl Render for RepoView {
             t: self.started_at.elapsed().as_secs_f32(),
             reduced_motion: self.reduced_motion,
             commit_idx: self.commit_idx,
-            focused: self.focused,
+            focused: self
+                .focused
+                .or_else(|| if self.camera.dist < 1150.0 { self.selected } else { None }),
             camera_moving,
             scan: self.scan_progress(),
             blast_source: self.blast_source,

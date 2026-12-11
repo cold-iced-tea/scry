@@ -249,7 +249,7 @@ impl OrbitCamera {
 
     /// Logarithmic POI zoom: step proportional to current distance (Mackinlay et al. 1990).
     pub fn zoom_log(&mut self, factor: f32) {
-        self.dist = (self.dist * factor).clamp(240.0, 5600.0);
+        self.dist = (self.dist * factor).clamp(140.0, 5600.0);
     }
 
     /// Camera-relative horizontal/vertical pan with soft bounding-sphere tether (`2.5x`).
@@ -287,4 +287,58 @@ pub fn project_target(cam: &OrbitCamera, p: [f32; 3], w: f32, h: f32) -> Option<
         pitch: -cam.pitch,
     };
     project_fly(&fly, p, w, h)
+}
+
+/// Clip a closed 3D polygon against the `OrbitCamera`'s near plane (`depth >= 18.0`)
+/// using Sutherland–Hodgman clipping, then project to 2D screen coordinates.
+/// Returns `(screen_points, avg_depth)` so close-up zoom never drops entire lots/rooms.
+pub fn project_poly_target(
+    cam: &OrbitCamera,
+    pts3d: &[[f32; 3]],
+    w: f32,
+    h: f32,
+) -> (Vec<[f32; 2]>, f32) {
+    const NEAR: f32 = 18.0;
+    if pts3d.len() < 3 {
+        return (Vec::new(), 0.0);
+    }
+    let eye = cam.eye();
+    let pitch = -cam.pitch;
+    let to_cam = |p: [f32; 3]| -> [f32; 3] {
+        let [rx, ry, rz] = rotate_y([p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]], -cam.yaw);
+        let [cx, cy, cz] = rotate_x([rx, ry, rz], -pitch);
+        [cx, cy, -cz] // [cx, cy, forward_depth]
+    };
+    let focal = 0.95 * h;
+    let clamp_lim = (w.max(h) * 4.0).max(4000.0);
+    let to_screen = |[cx, cy, depth]: [f32; 3]| -> [f32; 2] {
+        let scale = focal / depth.max(NEAR);
+        [
+            (w * 0.5 + cx * scale).clamp(-clamp_lim, w + clamp_lim),
+            (h * 0.5 - cy * scale).clamp(-clamp_lim, h + clamp_lim),
+        ]
+    };
+
+    let cam_pts: Vec<[f32; 3]> = pts3d.iter().map(|&p| to_cam(p)).collect();
+    let mut clipped: Vec<[f32; 3]> = Vec::with_capacity(cam_pts.len() + 2);
+    let n = cam_pts.len();
+    for i in 0..n {
+        let a = cam_pts[i];
+        let b = cam_pts[(i + 1) % n];
+        let a_in = a[2] >= NEAR;
+        let b_in = b[2] >= NEAR;
+        if a_in {
+            clipped.push(a);
+        }
+        if a_in != b_in {
+            let t = (NEAR - a[2]) / (b[2] - a[2]);
+            clipped.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), NEAR]);
+        }
+    }
+    if clipped.len() < 3 {
+        return (Vec::new(), 0.0);
+    }
+    let avg_depth = clipped.iter().map(|p| p[2]).sum::<f32>() / clipped.len() as f32;
+    let out = clipped.into_iter().map(to_screen).collect();
+    (out, avg_depth)
 }
