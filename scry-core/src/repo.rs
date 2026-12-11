@@ -2305,109 +2305,390 @@ pub fn layout_repo_vitrification(
                     drawings: fdraw,
                 });
 
-                // Semantic LOD 2: Unfold a crisp floating AST Signature Card above the selected file!
+                // Semantic LOD 2: Peel back the roof of the selected file into a 2.5D House Floorplan!
                 if is_sel_file {
-                    let syms = atlas.file_symbols.get(rel_path).cloned().unwrap_or_else(|| {
-                        // On-the-fly fallback parse for `pub fn` / `struct` / `enum` / `trait`
-                        let mut out = Vec::new();
-                        if let Ok(txt) = std::fs::read_to_string(Path::new(&atlas.path).join(rel_path)) {
-                            for line in txt.lines().take(320) {
-                                let t = line.trim();
-                                if t.starts_with("pub fn ")
-                                    || t.starts_with("pub(crate) fn ")
-                                    || t.starts_with("fn ")
-                                    || t.starts_with("pub struct ")
-                                    || t.starts_with("struct ")
-                                    || t.starts_with("pub enum ")
-                                    || t.starts_with("pub trait ")
-                                {
-                                    let sig: String = t
-                                        .split('{')
-                                        .next()
-                                        .unwrap_or(t)
-                                        .trim()
-                                        .chars()
-                                        .take(36)
-                                        .collect();
-                                    out.push(sig);
-                                    if out.len() >= 7 {
-                                        break;
+                    let house_bp = if rel_path.ends_with(".rs") {
+                        std::fs::read_to_string(Path::new(&atlas.path).join(rel_path))
+                            .ok()
+                            .map(|txt| crate::house::parse_rust_house(rel_path, &txt))
+                            .filter(|bp| !bp.rooms.is_empty())
+                    } else {
+                        None
+                    };
+
+                    if let Some(bp) = house_bp {
+                        let room_inset: Vec<[f64; 2]> = fcell
+                            .polygon
+                            .iter()
+                            .map(|&[vx, vz]| {
+                                [
+                                    fcell.centroid[0] + (vx - fcell.centroid[0]) * 0.86,
+                                    fcell.centroid[1] + (vz - fcell.centroid[1]) * 0.86,
+                                ]
+                            })
+                            .collect();
+                        let mut rsites = crate::house::seed_house_sites(&bp, &room_inset);
+                        let rcells = solve_voronoi_level(&room_inset, &mut rsites);
+                        let floor_y = PLAIN_Y + 3.0 + f_h + 1.5;
+
+                        let mut room_tops_3d: HashMap<usize, [f32; 3]> = HashMap::new();
+                        let mut room_tops_2d: HashMap<usize, [f32; 2]> = HashMap::new();
+
+                        for (rcell, room) in rcells.iter().zip(bp.rooms.iter()) {
+                            if rcell.polygon.len() < 3 {
+                                continue;
+                            }
+                            let rcx = rcell.centroid[0] as f32;
+                            let rcz = rcell.centroid[1] as f32;
+                            let r_h: f32 = match room.kind {
+                                crate::house::RoomKind::TestAnnex => 5.0,
+                                crate::house::RoomKind::Closet => 7.0,
+                                crate::house::RoomKind::DataVault => {
+                                    11.0 + (room.loc as f32).ln_1p() * 3.0
+                                }
+                                crate::house::RoomKind::PubDoor | crate::house::RoomKind::Helper => {
+                                    9.5 + (room.branches as f32).ln_1p() * 11.5
+                                }
+                            };
+                            let (r_top_hex, r_wall_hex, r_rim_hex, r_rim_w) = match room.kind {
+                                crate::house::RoomKind::DataVault => (
+                                    oklch_to_hex(0.46, 0.095, 205.0),
+                                    oklch_to_hex(0.24, 0.055, 205.0),
+                                    if room.has_hazard { 0xf25c54 } else { 0x67d4e6 },
+                                    if room.has_hazard { 2.2 } else { 1.3 },
+                                ),
+                                crate::house::RoomKind::PubDoor => (
+                                    oklch_to_hex(0.56, 0.135, 65.0),
+                                    oklch_to_hex(0.30, 0.085, 65.0),
+                                    if room.has_hazard { 0xf25c54 } else { 0xf6c453 },
+                                    if room.has_hazard { 2.4 } else { 1.8 },
+                                ),
+                                crate::house::RoomKind::Helper => (
+                                    oklch_to_hex(0.29, 0.032, hue_deg),
+                                    oklch_to_hex(0.17, 0.020, hue_deg),
+                                    if room.has_hazard { 0xf25c54 } else { f_kc.border_hex },
+                                    if room.has_hazard { 2.2 } else { 1.0 },
+                                ),
+                                crate::house::RoomKind::Closet => (
+                                    oklch_to_hex(0.22, 0.020, 230.0),
+                                    oklch_to_hex(0.14, 0.015, 230.0),
+                                    0x5b646b,
+                                    0.9,
+                                ),
+                                crate::house::RoomKind::TestAnnex => (
+                                    oklch_to_hex(0.21, 0.045, 265.0),
+                                    oklch_to_hex(0.13, 0.030, 265.0),
+                                    0x6b729c,
+                                    1.0,
+                                ),
+                            };
+
+                            let mut rb = Vec::with_capacity(rcell.polygon.len());
+                            let mut rt = Vec::with_capacity(rcell.polygon.len());
+                            let mut r_dsum = 0.0_f32;
+                            let mut r_ok = true;
+                            for &[vx, vz] in &rcell.polygon {
+                                let wx = rcx + (vx as f32 - rcx) * 0.90;
+                                let wz = rcz + (vz as f32 - rcz) * 0.90;
+                                let (Some(pb), Some(pt)) = (
+                                    project_target(camera, [wx, floor_y, wz], frame.w, frame.h),
+                                    project_target(camera, [wx, floor_y + r_h, wz], frame.w, frame.h),
+                                ) else {
+                                    r_ok = false;
+                                    break;
+                                };
+                                rb.push([pb.x, pb.y]);
+                                rt.push([pt.x, pt.y]);
+                                r_dsum += pt.depth;
+                            }
+                            if !r_ok || rt.len() < 3 {
+                                continue;
+                            }
+                            let top_w = [rcx, floor_y + r_h, rcz];
+                            let Some(rp) = project_target(camera, top_w, frame.w, frame.h) else {
+                                continue;
+                            };
+                            room_tops_3d.insert(room.id, top_w);
+                            room_tops_2d.insert(room.id, [rp.x, rp.y]);
+
+                            let mut rdraw = Vec::new();
+                            let rk = rt.len();
+                            for i in 0..rk {
+                                let j = (i + 1) % rk;
+                                rdraw.push(Drawing::Poly {
+                                    points: vec![rb[i], rb[j], rt[j], rt[i]],
+                                    fill_hex: r_wall_hex,
+                                    fill_alpha: 0.96,
+                                    stroke_hex: Some(0x090b09),
+                                    stroke_alpha: 0.70,
+                                    stroke_width: 0.6,
+                                });
+                            }
+                            rdraw.push(Drawing::Poly {
+                                points: rt,
+                                fill_hex: r_top_hex,
+                                fill_alpha: 0.97,
+                                stroke_hex: Some(r_rim_hex),
+                                stroke_alpha: 0.96,
+                                stroke_width: r_rim_w,
+                            });
+                            let is_god = bp.god_rooms.contains(&room.id);
+                            if is_god
+                                || matches!(
+                                    room.kind,
+                                    crate::house::RoomKind::DataVault
+                                        | crate::house::RoomKind::PubDoor
+                                        | crate::house::RoomKind::TestAnnex
+                                )
+                            {
+                                let short: String = room.name.chars().take(16).collect();
+                                rdraw.push(Drawing::Text {
+                                    at: [rp.x, rp.y - 2.0],
+                                    text: short,
+                                    ink: if room.has_hazard {
+                                        Ink::Rubric
+                                    } else if room.kind == crate::house::RoomKind::PubDoor {
+                                        Ink::ApricotBright
+                                    } else {
+                                        Ink::Ink
+                                    },
+                                    font: Font::Mono,
+                                    size: 8.5,
+                                    centered: true,
+                                });
+                            }
+                            items.push(SceneItem {
+                                target: Some(Target::Outpost(fi)),
+                                depth: r_dsum / rk as f32 - 18.0,
+                                alpha: 1.0,
+                                centre: [rp.x, rp.y],
+                                hit_radius: 14.0,
+                                drawings: rdraw,
+                            });
+                        }
+
+                        // Interior Hallway Arcs (Call = warm gold, TypeRef = cool cyan)
+                        let mut hall_draw = Vec::new();
+                        for h in bp.hallways.iter().take(48) {
+                            let (Some(&a3), Some(&b3)) =
+                                (room_tops_3d.get(&h.from), room_tops_3d.get(&h.to))
+                            else {
+                                continue;
+                            };
+                            let mid = [
+                                (a3[0] + b3[0]) * 0.5,
+                                a3[1].max(b3[1]) + 10.0,
+                                (a3[2] + b3[2]) * 0.5,
+                            ];
+                            let (Some(pa), Some(pm), Some(pb)) = (
+                                project_target(camera, a3, frame.w, frame.h),
+                                project_target(camera, mid, frame.w, frame.h),
+                                project_target(camera, b3, frame.w, frame.h),
+                            ) else {
+                                continue;
+                            };
+                            let (hex, width, dash) = match h.kind {
+                                crate::house::HallwayKind::Call => (0xf6c453, 1.35, None),
+                                crate::house::HallwayKind::TypeRef => {
+                                    (0x67d4e6, 1.05, Some([3.0, 2.5]))
+                                }
+                            };
+                            hall_draw.push(Drawing::HexPath {
+                                points: vec![[pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]],
+                                hex,
+                                alpha: 0.72,
+                                width,
+                                dash,
+                            });
+                        }
+
+                        // Etch dashed cyan Fiedler Split Seam between opposite partitions
+                        if bp.split_seam.is_some() {
+                            for h in &bp.hallways {
+                                let pa = bp.rooms[h.from].partition;
+                                let pb = bp.rooms[h.to].partition;
+                                if pa != 0 && pb != 0 && pa != pb {
+                                    if let (Some(&a2), Some(&b2)) =
+                                        (room_tops_2d.get(&h.from), room_tops_2d.get(&h.to))
+                                    {
+                                        let mx = (a2[0] + b2[0]) * 0.5;
+                                        let my = (a2[1] + b2[1]) * 0.5;
+                                        let dx = b2[0] - a2[0];
+                                        let dy = b2[1] - a2[1];
+                                        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                                        let nx = -dy / len * 16.0;
+                                        let ny = dx / len * 16.0;
+                                        hall_draw.push(Drawing::HexPath {
+                                            points: vec![[mx - nx, my - ny], [mx + nx, my + ny]],
+                                            hex: 0x5ce1e6,
+                                            alpha: 0.90,
+                                            width: 1.8,
+                                            dash: Some([4.5, 3.5]),
+                                        });
                                     }
                                 }
                             }
                         }
-                        out
-                    });
-                    let card_w = 248.0_f32;
-                    let rows = syms.len().clamp(1, 7);
-                    let card_h = 34.0 + rows as f32 * 14.5;
-                    let min_x = (210.0 + card_w * 0.5).min(frame.w * 0.5);
-                    let max_x = (frame.w - 210.0 - card_w * 0.5).max(min_x);
-                    let cx_card = f_top_p.x.clamp(min_x, max_x);
-                    let min_y = (48.0 + card_h * 0.5).min(frame.h * 0.5);
-                    let max_y = (frame.h - 48.0 - card_h * 0.5).max(min_y);
-                    let cy_card = (f_top_p.y - card_h * 0.5 - 38.0).clamp(min_y, max_y);
-                    let x0 = cx_card - card_w * 0.5;
-                    let y0 = cy_card - card_h * 0.5;
-                    let mut card_draw = vec![
-                        Drawing::HexPath {
-                            points: vec![[f_top_p.x, f_top_p.y], [cx_card, y0 + card_h]],
-                            hex: 0xf4f7ec,
-                            alpha: 0.85,
-                            width: 1.4,
-                            dash: Some([3.0, 3.0]),
-                        },
-                        Drawing::Poly {
-                            points: vec![
-                                [x0, y0],
-                                [x0 + card_w, y0],
-                                [x0 + card_w, y0 + card_h],
-                                [x0, y0 + card_h],
-                            ],
-                            fill_hex: 0x101410,
-                            fill_alpha: 0.96,
-                            stroke_hex: Some(0xf2a65a),
-                            stroke_alpha: 0.95,
-                            stroke_width: 1.6,
-                        },
-                        Drawing::Text {
-                            at: [x0 + 10.0, y0 + 15.0],
-                            text: format!("LOD 2 · {} ({} L)", rel_path.rsplit('/').next().unwrap_or(rel_path), floc),
-                            ink: Ink::ApricotBright,
-                            font: Font::Mono,
-                            size: 10.5,
-                            centered: false,
-                        },
-                    ];
-                    if syms.is_empty() {
-                        card_draw.push(Drawing::Text {
-                            at: [x0 + 10.0, y0 + 34.0],
-                            text: "(data / non-Rust artifact)".into(),
-                            ink: Ink::Dim,
-                            font: Font::Mono,
-                            size: 10.0,
-                            centered: false,
-                        });
-                    } else {
-                        for (si, sig) in syms.iter().take(7).enumerate() {
+
+                        if !hall_draw.is_empty() {
+                            items.push(SceneItem {
+                                target: None,
+                                depth: -600.0,
+                                alpha: 1.0,
+                                centre: [f_top_p.x, f_top_p.y],
+                                hit_radius: 0.0,
+                                drawings: hall_draw,
+                            });
+                        }
+
+                        // Compact LOD 2 House Floorplan Summary Card
+                        let hazard_count = bp.rooms.iter().filter(|r| r.has_hazard).count();
+                        let mut summary_lines: Vec<String> = vec![format!(
+                            "{} wings · {} rooms · {} hallways · {} hazards",
+                            bp.wings.len(),
+                            bp.rooms.len(),
+                            bp.hallways.len(),
+                            hazard_count
+                        )];
+                        for &gid in bp.god_rooms.iter().take(4) {
+                            let r = &bp.rooms[gid];
+                            let flag = if r.has_hazard { " [!]" } else { "" };
+                            summary_lines.push(format!(
+                                "* {} ({}L · {} br · in:{}){}",
+                                r.name, r.loc, r.branches, r.fan_in, flag
+                            ));
+                        }
+                        if let Some(seam) = &bp.split_seam {
+                            summary_lines.push(format!(
+                                "| seam: {} / {} ({} cut of {} edges)",
+                                seam.cluster_a.len(),
+                                seam.cluster_b.len(),
+                                seam.cut_edges,
+                                seam.total_edges
+                            ));
+                        }
+                        let card_w = 282.0_f32;
+                        let card_h = 34.0 + summary_lines.len() as f32 * 14.5;
+                        let min_x = (210.0 + card_w * 0.5).min(frame.w * 0.5);
+                        let max_x = (frame.w - 210.0 - card_w * 0.5).max(min_x);
+                        let cx_card = f_top_p.x.clamp(min_x, max_x);
+                        let min_y = (48.0 + card_h * 0.5).min(frame.h * 0.5);
+                        let max_y = (frame.h - 48.0 - card_h * 0.5).max(min_y);
+                        let cy_card = (f_top_p.y - card_h * 0.5 - 52.0).clamp(min_y, max_y);
+                        let x0 = cx_card - card_w * 0.5;
+                        let y0 = cy_card - card_h * 0.5;
+                        let mut card_draw = vec![
+                            Drawing::HexPath {
+                                points: vec![[f_top_p.x, f_top_p.y], [cx_card, y0 + card_h]],
+                                hex: 0x5ce1e6,
+                                alpha: 0.78,
+                                width: 1.3,
+                                dash: Some([3.0, 3.0]),
+                            },
+                            Drawing::Poly {
+                                points: vec![
+                                    [x0, y0],
+                                    [x0 + card_w, y0],
+                                    [x0 + card_w, y0 + card_h],
+                                    [x0, y0 + card_h],
+                                ],
+                                fill_hex: 0x101410,
+                                fill_alpha: 0.96,
+                                stroke_hex: Some(0x5ce1e6),
+                                stroke_alpha: 0.92,
+                                stroke_width: 1.5,
+                            },
+                            Drawing::Text {
+                                at: [x0 + 10.0, y0 + 15.0],
+                                text: format!(
+                                    "LOD 2 HOUSE · {} ({} L)",
+                                    rel_path.rsplit('/').next().unwrap_or(rel_path),
+                                    floc
+                                ),
+                                ink: Ink::ApricotBright,
+                                font: Font::Mono,
+                                size: 10.2,
+                                centered: false,
+                            },
+                        ];
+                        for (si, line) in summary_lines.iter().enumerate() {
                             card_draw.push(Drawing::Text {
                                 at: [x0 + 10.0, y0 + 33.0 + si as f32 * 14.5],
-                                text: sig.clone(),
-                                ink: Ink::Ink2,
+                                text: line.clone(),
+                                ink: if line.contains("[!]") {
+                                    Ink::Rubric
+                                } else if line.starts_with('|') {
+                                    Ink::Violet
+                                } else {
+                                    Ink::Ink2
+                                },
                                 font: Font::Mono,
-                                size: 9.8,
+                                size: 9.6,
                                 centered: false,
                             });
                         }
+                        items.push(SceneItem {
+                            target: Some(Target::Outpost(fi)),
+                            depth: -1200.0,
+                            alpha: 1.0,
+                            centre: [cx_card, cy_card],
+                            hit_radius: 0.0,
+                            drawings: card_draw,
+                        });
+                    } else {
+                        let card_w = 230.0_f32;
+                        let card_h = 48.0_f32;
+                        let min_x = (210.0 + card_w * 0.5).min(frame.w * 0.5);
+                        let max_x = (frame.w - 210.0 - card_w * 0.5).max(min_x);
+                        let cx_card = f_top_p.x.clamp(min_x, max_x);
+                        let min_y = (48.0 + card_h * 0.5).min(frame.h * 0.5);
+                        let max_y = (frame.h - 48.0 - card_h * 0.5).max(min_y);
+                        let cy_card = (f_top_p.y - card_h * 0.5 - 38.0).clamp(min_y, max_y);
+                        let x0 = cx_card - card_w * 0.5;
+                        let y0 = cy_card - card_h * 0.5;
+                        items.push(SceneItem {
+                            target: Some(Target::Outpost(fi)),
+                            depth: -1200.0,
+                            alpha: 1.0,
+                            centre: [cx_card, cy_card],
+                            hit_radius: 0.0,
+                            drawings: vec![
+                                Drawing::Poly {
+                                    points: vec![
+                                        [x0, y0],
+                                        [x0 + card_w, y0],
+                                        [x0 + card_w, y0 + card_h],
+                                        [x0, y0 + card_h],
+                                    ],
+                                    fill_hex: 0x101410,
+                                    fill_alpha: 0.96,
+                                    stroke_hex: Some(0xf2a65a),
+                                    stroke_alpha: 0.95,
+                                    stroke_width: 1.5,
+                                },
+                                Drawing::Text {
+                                    at: [x0 + 10.0, y0 + 16.0],
+                                    text: format!(
+                                        "LOD 2 · {} ({} L)",
+                                        rel_path.rsplit('/').next().unwrap_or(rel_path),
+                                        floc
+                                    ),
+                                    ink: Ink::ApricotBright,
+                                    font: Font::Mono,
+                                    size: 10.2,
+                                    centered: false,
+                                },
+                                Drawing::Text {
+                                    at: [x0 + 10.0, y0 + 34.0],
+                                    text: "(data / non-Rust artifact)".into(),
+                                    ink: Ink::Dim,
+                                    font: Font::Mono,
+                                    size: 9.8,
+                                    centered: false,
+                                },
+                            ],
+                        });
                     }
-                    items.push(SceneItem {
-                        target: Some(Target::Outpost(fi)),
-                        depth: -1200.0,
-                        alpha: 1.0,
-                        centre: [cx_card, cy_card],
-                        hit_radius: 0.0,
-                        drawings: card_draw,
-                    });
                 }
                 let base = rel_path.rsplit('/').next().unwrap_or(rel_path.as_str());
                 let display_name = if base_counts.get(base).copied().unwrap_or(0) > 1 {

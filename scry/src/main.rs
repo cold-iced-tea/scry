@@ -7,7 +7,7 @@ use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
-    digest_repo_pretty, digest_trace_pretty, generate_erdos_ensemble,
+    digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty, generate_erdos_ensemble,
     generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, generate_raft_ensemble,
     generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
     generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
@@ -25,7 +25,7 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE | FILE>>";
+const USAGE: &str = "usage: scry <lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE | FILE>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
@@ -48,6 +48,7 @@ enum CliMode {
         path: String,
         commits: usize,
         focus: Option<String>,
+        focus_file: Option<String>,
     },
     CheckDiff {
         path: String,
@@ -62,10 +63,13 @@ enum CliMode {
     },
 }
 
-fn parse_repo_args(rest: &[String]) -> Result<(String, usize, Option<String>), String> {
+fn parse_repo_args(
+    rest: &[String],
+) -> Result<(String, usize, Option<String>, Option<String>), String> {
     let mut path = ".".to_string();
     let mut commits = 120usize;
     let mut focus: Option<String> = None;
+    let mut focus_file: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         if rest[i] == "--commits" {
@@ -80,6 +84,12 @@ fn parse_repo_args(rest: &[String]) -> Result<(String, usize, Option<String>), S
             };
             focus = Some(val.clone());
             i += 2;
+        } else if rest[i] == "--focus-file" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(USAGE.to_string());
+            };
+            focus_file = Some(val.clone());
+            i += 2;
         } else if rest[i].starts_with('-') {
             return Err(USAGE.to_string());
         } else {
@@ -87,7 +97,7 @@ fn parse_repo_args(rest: &[String]) -> Result<(String, usize, Option<String>), S
             i += 1;
         }
     }
-    Ok((path, commits, focus))
+    Ok((path, commits, focus, focus_file))
 }
 
 fn parse_cli(args: &[String]) -> Result<CliMode, String> {
@@ -105,7 +115,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             _ => Err(USAGE.to_string()),
         },
         "repo" => {
-            let (path, commits, _) = parse_repo_args(rest)?;
+            let (path, commits, _, _) = parse_repo_args(rest)?;
             Ok(CliMode::Repo { path, commits })
         }
         "digest" | "dom" => {
@@ -114,11 +124,12 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             };
             match sub.as_str() {
                 "repo" => {
-                    let (path, commits, focus) = parse_repo_args(tail)?;
+                    let (path, commits, focus, focus_file) = parse_repo_args(tail)?;
                     Ok(CliMode::DigestRepo {
                         path,
                         commits,
                         focus,
+                        focus_file,
                     })
                 }
                 "check-diff" => {
@@ -1562,9 +1573,14 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
             path,
             commits,
             focus,
+            focus_file,
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
-            Ok((digest_repo_pretty(&atlas, focus.as_deref()), true))
+            if let Some(rel) = focus_file.as_deref() {
+                Ok((digest_repo_file_pretty(&atlas, rel)?, true))
+            } else {
+                Ok((digest_repo_pretty(&atlas, focus.as_deref()), true))
+            }
         }
         CliMode::CheckDiff {
             path,
@@ -1826,7 +1842,8 @@ mod tests {
             Ok(CliMode::DigestRepo {
                 path: "/tmp/r".into(),
                 commits: 50,
-                focus: Some("crates/core".into())
+                focus: Some("crates/core".into()),
+                focus_file: None,
             })
         );
         assert_eq!(

@@ -409,6 +409,105 @@ pub fn digest_check_diff_pretty(
     Ok((s, ok))
 }
 
+/// LOD 2 "House Floorplan" DOM digest for a single Rust file inside a repository:
+/// emits wings, rooms (with area/branch/hazard metrics and folded boilerplate closets),
+/// intra-file call/type hallways, god_rooms, untested_pub_doors, and the Fiedler min-cut
+/// `suggested_split_seam`.
+pub fn digest_repo_file_json(atlas: &RepoAtlas, rel_path: &str) -> Result<Value, String> {
+    let norm = rel_path.trim_start_matches("./");
+    let full = std::path::Path::new(&atlas.path).join(norm);
+    let src = std::fs::read_to_string(&full)
+        .map_err(|e| format!("read {}: {e}", full.display()))?;
+    let bp = crate::house::parse_rust_house(norm, &src);
+
+    let rooms_json: Vec<Value> = bp
+        .rooms
+        .iter()
+        .map(|r| {
+            let mut obj = json!({
+                "id": r.id,
+                "name": r.name,
+                "wing": r.wing,
+                "kind": r.kind.as_str(),
+                "is_pub": r.is_pub,
+                "lines": [r.line_start, r.line_end],
+                "loc": r.loc,
+                "branches": r.branches,
+                "branch_density": ((r.branch_density as f64) * 100.0).round() / 100.0,
+                "fan_in": r.fan_in,
+                "fan_out": r.fan_out,
+                "fiedler": ((r.fiedler as f64) * 1000.0).round() / 1000.0,
+                "partition": r.partition,
+                "has_hazard": r.has_hazard,
+                "hazards": r.hazard_reasons,
+            });
+            if !r.folded_names.is_empty() {
+                obj["folded_names"] = json!(r.folded_names);
+            }
+            obj
+        })
+        .collect();
+
+    let hallways_json: Vec<Value> = bp
+        .hallways
+        .iter()
+        .map(|h| {
+            json!({
+                "from": bp.rooms[h.from].name,
+                "to": bp.rooms[h.to].name,
+                "kind": h.kind.as_str(),
+            })
+        })
+        .collect();
+
+    let god_rooms_json: Vec<Value> = bp
+        .god_rooms
+        .iter()
+        .map(|&gid| {
+            let r = &bp.rooms[gid];
+            json!({
+                "name": r.name,
+                "wing": r.wing,
+                "loc": r.loc,
+                "branches": r.branches,
+                "fan_in": r.fan_in,
+                "has_hazard": r.has_hazard,
+                "score": (r.fan_in + 1) * (r.branches + 1),
+            })
+        })
+        .collect();
+
+    let split_json = bp.split_seam.as_ref().map(|s| {
+        json!({
+            "cluster_a": s.cluster_a,
+            "cluster_b": s.cluster_b,
+            "cross_seam_symbols": s.cross_seam_symbols,
+            "cut_edges": s.cut_edges,
+            "total_edges": s.total_edges,
+        })
+    });
+
+    Ok(json!({
+        "format": "scry-digest/1",
+        "kind": "file_house",
+        "repo": atlas.name,
+        "file": bp.rel_path,
+        "loc": bp.total_loc,
+        "wings": bp.wings,
+        "rooms": rooms_json,
+        "hallways": hallways_json,
+        "god_rooms": god_rooms_json,
+        "untested_pub_doors": bp.untested_pub_doors,
+        "suggested_split_seam": split_json,
+    }))
+}
+
+/// Render `scry dom repo --focus-file` as pretty JSON.
+pub fn digest_repo_file_pretty(atlas: &RepoAtlas, rel_path: &str) -> Result<String, String> {
+    let v = digest_repo_file_json(atlas, rel_path)?;
+    Ok(serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into()))
+}
+
 /// Compile a compact, payload-free `scry-digest/1` JSON summary of an execution/proof trace,
 /// including Macro Epoch Bays, essential $\beta_1$ cycles, open `Hold` obligations,
 /// automatic Counterfactual SPOF audit across all outposts, and Ashby basin counts.

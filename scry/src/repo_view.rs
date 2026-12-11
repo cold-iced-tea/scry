@@ -319,11 +319,17 @@ impl RepoView {
                     cx.notify();
                 }
                 Some(Target::Outpost(fi)) => {
-                    self.selected_file = if self.selected_file == Some(fi) {
-                        None
-                    } else {
-                        Some(fi)
-                    };
+                    let entering = self.selected_file != Some(fi);
+                    self.selected_file = if entering { Some(fi) } else { None };
+                    let target_dist = if entering { 480.0 } else { 880.0 };
+                    self.focus_fly = Some(FocusFly {
+                        from_target: self.camera.target,
+                        to_target: self.camera.target,
+                        from_dist: self.camera.dist,
+                        to_dist: target_dist,
+                        started: Instant::now(),
+                        duration_s: if self.reduced_motion { 0.01 } else { 0.42 },
+                    });
                     cx.notify();
                 }
                 _ => {}
