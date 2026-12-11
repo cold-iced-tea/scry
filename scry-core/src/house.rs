@@ -963,7 +963,13 @@ pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<Powe
             let wi = *wing_idx.get(r.wing.as_str()).unwrap_or(&0);
             let group = &by_wing[r.wing.as_str()];
             let rank = group.iter().position(|&x| x == i).unwrap_or(0);
-            let sector = (std::f64::consts::TAU * 0.78) / n_wings as f64;
+            let has_annex = by_wing.contains_key("Test Annex");
+            let span = if has_annex {
+                std::f64::consts::TAU * 0.78
+            } else {
+                std::f64::consts::TAU
+            };
+            let sector = span / n_wings as f64;
             let base_angle = -std::f64::consts::FRAC_PI_2 + 0.35 + wi as f64 * sector;
             let local_frac = (rank as f64 + 0.5) / (group.len().max(1) as f64);
             let angle = base_angle + (local_frac - 0.5) * sector * 0.85;

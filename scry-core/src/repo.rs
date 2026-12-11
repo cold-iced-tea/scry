@@ -2346,7 +2346,11 @@ pub fn layout_repo_vitrification(
                 });
                 items.push(SceneItem {
                     target: Some(Target::Outpost(fi)),
-                    depth: f_avg_depth - 8.0,
+                    depth: if is_sel_file {
+                        f_avg_depth + 120.0
+                    } else {
+                        f_avg_depth - 8.0
+                    },
                     alpha: 1.0,
                     centre: [f_top_p.x, f_top_p.y],
                     hit_radius: 26.0,
