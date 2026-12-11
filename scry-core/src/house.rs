@@ -13,9 +13,40 @@
 //!   to surface the natural refactor fault line and exact cross-seam symbols.
 
 use crate::graph_math::fiedler_vector;
-use crate::voronoi::{path_uid, polygon_area_centroid, PowerSite};
+use crate::voronoi::{path_uid, polygon_area_centroid, solve_voronoi_level, PowerSite, VoronoiCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Process-wide cache of solved LOD 2 room Voronoi polygons so 60 FPS orbiting
+/// performs zero iterative Voronoi solves.
+pub fn cached_house_cells(
+    bp: &HouseBlueprint,
+    room_inset: &[[f64; 2]],
+) -> Arc<Vec<VoronoiCell>> {
+    static CELLS: OnceLock<Mutex<HashMap<(String, usize, u64), Arc<Vec<VoronoiCell>>>>> =
+        OnceLock::new();
+    let mut ph: u64 = 0xcbf2_9ce4_8422_2325;
+    for &[x, z] in room_inset {
+        ph ^= (x.to_bits() >> 12) ^ (z.to_bits() >> 12);
+        ph = ph.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let key = (bp.rel_path.clone(), bp.rooms.len(), ph);
+    let map = CELLS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Arc::clone(hit);
+        }
+    }
+    let mut rsites = seed_house_sites(bp, room_inset);
+    let solved = Arc::new(solve_voronoi_level(room_inset, &mut rsites));
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() > 32 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&solved));
+    }
+    solved
+}
 
 /// Process-wide cache of parsed `HouseBlueprint`s keyed by `(full_path, byte_len)`
 /// so 60 FPS camera orbiting does zero disk I/O and zero re-parsing.

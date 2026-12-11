@@ -2223,13 +2223,31 @@ pub fn layout_repo_vitrification(
                 })
                 .collect();
             let files: Vec<(String, i64)> = m.top_files.iter().take(24).cloned().collect();
-            let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
-            let fweights: Vec<f64> = files
-                .iter()
-                .map(|(_, loc)| ((*loc).max(1) as f64).powf(0.75).max(8.0))
-                .collect();
-            let mut fsites = seed_sites_hilbert(&fnames, &fweights, &inset_poly);
-            let fcells = solve_voronoi_level(&inset_poly, &mut fsites);
+            let fcells = {
+                static FILE_CELLS: std::sync::OnceLock<
+                    std::sync::Mutex<HashMap<(String, usize, usize), std::sync::Arc<Vec<VoronoiCell>>>>,
+                > = std::sync::OnceLock::new();
+                let key = (atlas.path.clone(), frame.commit_idx, m.id);
+                let map = FILE_CELLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+                if let Some(hit) = map.lock().ok().and_then(|g| g.get(&key).cloned()) {
+                    hit
+                } else {
+                    let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+                    let fweights: Vec<f64> = files
+                        .iter()
+                        .map(|(_, loc)| ((*loc).max(1) as f64).powf(0.75).max(8.0))
+                        .collect();
+                    let mut fsites = seed_sites_hilbert(&fnames, &fweights, &inset_poly);
+                    let solved = std::sync::Arc::new(solve_voronoi_level(&inset_poly, &mut fsites));
+                    if let Ok(mut g) = map.lock() {
+                        if g.len() > 32 {
+                            g.clear();
+                        }
+                        g.insert(key, std::sync::Arc::clone(&solved));
+                    }
+                    solved
+                }
+            };
 
             // Detect duplicate basenames (e.g. `flags/mod.rs` vs `complete/mod.rs`) to disambiguate.
             let mut base_counts: HashMap<&str, usize> = HashMap::new();
@@ -2358,9 +2376,9 @@ pub fn layout_repo_vitrification(
                                 ]
                             })
                             .collect();
-                        let mut rsites = crate::house::seed_house_sites(&bp, &room_inset);
-                        let rcells = solve_voronoi_level(&room_inset, &mut rsites);
+                        let rcells = crate::house::cached_house_cells(&bp, &room_inset);
                         let floor_y = PLAIN_Y + 3.0 + f_h + 1.5;
+                        let eye = camera.eye();
 
                         let mut room_tops_3d: HashMap<usize, [f32; 3]> = HashMap::new();
                         let mut room_tops_2d: HashMap<usize, [f32; 2]> = HashMap::new();
@@ -2452,6 +2470,12 @@ pub fn layout_repo_vitrification(
                             let rk = rb3.len();
                             for i in 0..rk {
                                 let j = (i + 1) % rk;
+                                // Back-face cull walls facing away from the camera eye (cuts wall polys in half!)
+                                let mx = (rb3[i][0] + rb3[j][0]) * 0.5;
+                                let mz = (rb3[i][2] + rb3[j][2]) * 0.5;
+                                if (mx - rcx) * (eye[0] - mx) + (mz - rcz) * (eye[2] - mz) <= 0.0 {
+                                    continue;
+                                }
                                 let (q, _) = project_poly_target(
                                     camera,
                                     &[rb3[i], rb3[j], rt3[j], rt3[i]],
@@ -2512,9 +2536,9 @@ pub fn layout_repo_vitrification(
                             });
                         }
 
-                        // Interior Hallway Arcs (Call = warm gold, TypeRef = cool cyan)
+                        // Interior Hallway Arcs (top 24 highest-signal calls/type refs)
                         let mut hall_draw = Vec::new();
-                        for h in bp.hallways.iter().take(48) {
+                        for h in bp.hallways.iter().take(24) {
                             let (Some(&a3), Some(&b3)) =
                                 (room_tops_3d.get(&h.from), room_tops_3d.get(&h.to))
                             else {
@@ -2586,100 +2610,91 @@ pub fn layout_repo_vitrification(
                             });
                         }
 
-                        // Compact LOD 2 House Floorplan Summary Card
-                        let hazard_count = bp.rooms.iter().filter(|r| r.has_hazard).count();
-                        let mut summary_lines: Vec<String> = vec![format!(
-                            "{} wings · {} rooms · {} hallways · {} hazards",
-                            bp.wings.len(),
-                            bp.rooms.len(),
-                            bp.hallways.len(),
-                            hazard_count
-                        )];
-                        for &gid in bp.god_rooms.iter().take(4) {
-                            let r = &bp.rooms[gid];
-                            let flag = if r.has_hazard { " [!]" } else { "" };
-                            summary_lines.push(format!(
-                                "* {} ({}L · {} br · in:{}){}",
-                                r.name, r.loc, r.branches, r.fan_in, flag
-                            ));
-                        }
-                        if let Some(seam) = &bp.split_seam {
-                            summary_lines.push(format!(
-                                "| seam: {} / {} ({} cut of {} edges)",
-                                seam.cluster_a.len(),
-                                seam.cluster_b.len(),
-                                seam.cut_edges,
-                                seam.total_edges
-                            ));
-                        }
-                        let card_w = 282.0_f32;
-                        let card_h = 34.0 + summary_lines.len() as f32 * 14.5;
-                        let min_x = (210.0 + card_w * 0.5).min(frame.w * 0.5);
-                        let max_x = (frame.w - 210.0 - card_w * 0.5).max(min_x);
-                        let cx_card = f_top_p.x.clamp(min_x, max_x);
-                        let min_y = (48.0 + card_h * 0.5).min(frame.h * 0.5);
-                        let max_y = (frame.h - 48.0 - card_h * 0.5).max(min_y);
-                        let cy_card = (f_top_p.y - card_h * 0.5 - 52.0).clamp(min_y, max_y);
-                        let x0 = cx_card - card_w * 0.5;
-                        let y0 = cy_card - card_h * 0.5;
-                        let mut card_draw = vec![
-                            Drawing::HexPath {
-                                points: vec![[f_top_p.x, f_top_p.y], [cx_card, y0 + card_h]],
-                                hex: 0x5ce1e6,
-                                alpha: 0.78,
-                                width: 1.3,
-                                dash: Some([3.0, 3.0]),
-                            },
-                            Drawing::Poly {
-                                points: vec![
-                                    [x0, y0],
-                                    [x0 + card_w, y0],
-                                    [x0 + card_w, y0 + card_h],
-                                    [x0, y0 + card_h],
-                                ],
-                                fill_hex: 0x101410,
-                                fill_alpha: 0.96,
-                                stroke_hex: Some(0x5ce1e6),
-                                stroke_alpha: 0.92,
-                                stroke_width: 1.5,
-                            },
-                            Drawing::Text {
-                                at: [x0 + 10.0, y0 + 15.0],
-                                text: format!(
-                                    "LOD 2 HOUSE · {} ({} L)",
-                                    rel_path.rsplit('/').next().unwrap_or(rel_path),
-                                    floc
-                                ),
-                                ink: Ink::ApricotBright,
-                                font: Font::Mono,
-                                size: 10.2,
-                                centered: false,
-                            },
-                        ];
-                        for (si, line) in summary_lines.iter().enumerate() {
-                            card_draw.push(Drawing::Text {
-                                at: [x0 + 10.0, y0 + 33.0 + si as f32 * 14.5],
-                                text: line.clone(),
-                                ink: if line.contains("[!]") {
-                                    Ink::Rubric
-                                } else if line.starts_with('|') {
-                                    Ink::Violet
-                                } else {
-                                    Ink::Ink2
+                        // Dock LOD 2 House Summary Card to the bottom-left corner so it never
+                        // blocks the floorplan, and fade it out automatically when zoomed in tight.
+                        let card_alpha = ((camera.dist - 220.0) / 140.0).clamp(0.0, 1.0);
+                        if card_alpha > 0.04 {
+                            let hazard_count = bp.rooms.iter().filter(|r| r.has_hazard).count();
+                            let mut summary_lines: Vec<String> = vec![format!(
+                                "{} wings · {} rooms · {} hallways · {} hazards",
+                                bp.wings.len(),
+                                bp.rooms.len(),
+                                bp.hallways.len(),
+                                hazard_count
+                            )];
+                            for &gid in bp.god_rooms.iter().take(4) {
+                                let r = &bp.rooms[gid];
+                                let flag = if r.has_hazard { " [!]" } else { "" };
+                                summary_lines.push(format!(
+                                    "* {} ({}L · {} br · in:{}){}",
+                                    r.name, r.loc, r.branches, r.fan_in, flag
+                                ));
+                            }
+                            if let Some(seam) = &bp.split_seam {
+                                summary_lines.push(format!(
+                                    "| seam: {} / {} ({} cut of {} edges)",
+                                    seam.cluster_a.len(),
+                                    seam.cluster_b.len(),
+                                    seam.cut_edges,
+                                    seam.total_edges
+                                ));
+                            }
+                            let card_w = 282.0_f32;
+                            let card_h = 34.0 + summary_lines.len() as f32 * 14.5;
+                            let x0 = 18.0_f32;
+                            let y0 = (frame.h - card_h - 18.0).max(48.0);
+                            let mut card_draw = vec![
+                                Drawing::Poly {
+                                    points: vec![
+                                        [x0, y0],
+                                        [x0 + card_w, y0],
+                                        [x0 + card_w, y0 + card_h],
+                                        [x0, y0 + card_h],
+                                    ],
+                                    fill_hex: 0x101410,
+                                    fill_alpha: 0.92 * card_alpha,
+                                    stroke_hex: Some(0x5ce1e6),
+                                    stroke_alpha: 0.88 * card_alpha,
+                                    stroke_width: 1.4,
                                 },
-                                font: Font::Mono,
-                                size: 9.6,
-                                centered: false,
+                                Drawing::Text {
+                                    at: [x0 + 10.0, y0 + 15.0],
+                                    text: format!(
+                                        "LOD 2 HOUSE · {} ({} L)",
+                                        rel_path.rsplit('/').next().unwrap_or(rel_path),
+                                        floc
+                                    ),
+                                    ink: Ink::ApricotBright,
+                                    font: Font::Mono,
+                                    size: 10.2,
+                                    centered: false,
+                                },
+                            ];
+                            for (si, line) in summary_lines.iter().enumerate() {
+                                card_draw.push(Drawing::Text {
+                                    at: [x0 + 10.0, y0 + 33.0 + si as f32 * 14.5],
+                                    text: line.clone(),
+                                    ink: if line.contains("[!]") {
+                                        Ink::Rubric
+                                    } else if line.starts_with('|') {
+                                        Ink::Violet
+                                    } else {
+                                        Ink::Ink2
+                                    },
+                                    font: Font::Mono,
+                                    size: 9.6,
+                                    centered: false,
+                                });
+                            }
+                            items.push(SceneItem {
+                                target: Some(Target::Outpost(fi)),
+                                depth: -1200.0,
+                                alpha: card_alpha,
+                                centre: [x0 + card_w * 0.5, y0 + card_h * 0.5],
+                                hit_radius: 0.0,
+                                drawings: card_draw,
                             });
                         }
-                        items.push(SceneItem {
-                            target: Some(Target::Outpost(fi)),
-                            depth: -1200.0,
-                            alpha: 1.0,
-                            centre: [cx_card, cy_card],
-                            hit_radius: 0.0,
-                            drawings: card_draw,
-                        });
                     } else {
                         let card_w = 230.0_f32;
                         let card_h = 48.0_f32;
