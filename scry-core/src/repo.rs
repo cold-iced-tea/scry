@@ -2341,8 +2341,12 @@ pub fn layout_repo_vitrification(
                     let card_w = 248.0_f32;
                     let rows = syms.len().clamp(1, 7);
                     let card_h = 34.0 + rows as f32 * 14.5;
-                    let cx_card = (f_top_p.x).clamp(210.0 + card_w * 0.5, (frame.w - 210.0 - card_w * 0.5).max(220.0));
-                    let cy_card = (f_top_p.y - card_h * 0.5 - 38.0).clamp(48.0 + card_h * 0.5, frame.h - 48.0 - card_h * 0.5);
+                    let min_x = (210.0 + card_w * 0.5).min(frame.w * 0.5);
+                    let max_x = (frame.w - 210.0 - card_w * 0.5).max(min_x);
+                    let cx_card = f_top_p.x.clamp(min_x, max_x);
+                    let min_y = (48.0 + card_h * 0.5).min(frame.h * 0.5);
+                    let max_y = (frame.h - 48.0 - card_h * 0.5).max(min_y);
+                    let cy_card = (f_top_p.y - card_h * 0.5 - 38.0).clamp(min_y, max_y);
                     let x0 = cx_card - card_w * 0.5;
                     let y0 = cy_card - card_h * 0.5;
                     let mut card_draw = vec![
