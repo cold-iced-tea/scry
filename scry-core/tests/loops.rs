@@ -407,6 +407,31 @@ mod keystones {
     }
 
     #[test]
+    fn rounds_of_one_step_template_are_one_consumer_of_an_outpost() {
+        // Twenty rounds of a two-step body; every round's first step uses the same outpost.
+        let mut nodes = vec![json!({"id": "0", "kind": "Root", "title": "run"})];
+        for round in 0..20 {
+            let id = nodes.len();
+            nodes.push(json!({"id": id.to_string(), "title": "read · op", "detail": format!("item {round}"), "tethers": ["file.read"]}));
+            let id = nodes.len();
+            nodes.push(json!({"id": id.to_string(), "title": "count · op", "detail": format!("item {round}")}));
+        }
+        let end = nodes.len();
+        nodes.push(json!({"id": end.to_string(), "kind": "Qed", "title": "Qed"}));
+        let links: Vec<Value> = (1..=end)
+            .map(|i| json!({"from": (i - 1).to_string(), "to": i.to_string(), "style": "supports"}))
+            .collect();
+        let p = strand(nodes.clone(), links.clone(), vec![json!({"id": "file.read"})]);
+        assert!(diagnose(&p).keystones.is_empty());
+        // A second, different step resting on it makes it shared evidence.
+        nodes[2]["tethers"] = json!(["file.read"]);
+        let p = strand(nodes, links, vec![json!({"id": "file.read"})]);
+        let d = diagnose(&p);
+        assert_eq!(d.keystones.len(), 1);
+        assert!(format!("{:?}", d.keystones[0].1).contains("Outpost(0)"));
+    }
+
+    #[test]
     fn a_dispute_and_the_premises_of_its_attack_are_keystones() {
         // 0 -> 1 -> 2 -> ... -> 9 (Qed). Node 12 attacks step 4; node 13, resting on premise
         // 11, attacks 12 and so defends the chain.

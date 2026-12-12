@@ -469,7 +469,9 @@ pub fn taint_roots(p: &ProofStrand) -> Vec<(usize, Vec<usize>)> {
 /// A node is not plain when it takes part in a dispute (an `Opposes` endpoint, an open Hold,
 /// a gate with voters), depends on such a node through any chain of links, or is a premise
 /// of an attack (something an attacking node depends on). An outpost is not plain when it
-/// feeds two or more nodes or feeds a node that is not plain.
+/// feeds nodes with at least two different step templates (titles) or feeds a node that is
+/// not plain. Any number of rounds of one template resting on it, as in a for-each body,
+/// count as a single consumer.
 ///
 /// Redundant support paths cannot exist here, because support is conjunctive; the only
 /// disjunctions are among a Hold's voters and among the attackers of an attacker, and both
@@ -518,10 +520,14 @@ fn nontrivial(c: &Circuit, p: &ProofStrand) -> (Vec<bool>, Vec<bool>) {
         }
     }
     let plain_node: Vec<bool> = (0..n).map(|i| !marked[i] && !premise[i]).collect();
+    // Rounds of one step template (the same title, item after item) are one consumer.
+    let distinct_templates = |nodes: &[usize]| {
+        nodes.iter().any(|&i| p.nodes[i].title != p.nodes[nodes[0]].title)
+    };
     let plain_outpost = c
         .tethers
         .iter()
-        .map(|nodes| nodes.len() < 2 && nodes.iter().all(|&i| plain_node[i]))
+        .map(|nodes| !distinct_templates(nodes) && nodes.iter().all(|&i| plain_node[i]))
         .collect();
     (plain_node, plain_outpost)
 }

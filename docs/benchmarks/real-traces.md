@@ -79,7 +79,7 @@ What this does not show:
 
 ## Keystones: only non-trivial bottlenecks
 
-In this solver a node holds only if every supporter does, so in a conflict-free pipeline every step is a cut for everything after it. The first survey's keystones, on 307 of 379 runs, included every such step. The digest now lists a node only if it takes part in a dispute, depends on one, or is a premise of an attack, and an outpost only if it feeds two or more nodes or feeds such a node (`nontrivial` in `scry-core/src/diagnostics.rs`). Tests: `keystones::a_conflict_free_pipeline_has_no_keystones_and_spends_no_pair_search`, `a_shared_outpost_is_a_keystone_and_the_steps_between_are_not`, `a_dispute_and_the_premises_of_its_attack_are_keystones`, `asking_about_one_verdict_still_lists_every_cut`.
+In this solver a node holds only if every supporter does, so in a conflict-free pipeline every step is a cut for everything after it. The first survey's keystones, on 307 of 379 runs, included every such step. The digest now lists a node only if it takes part in a dispute, depends on one, or is a premise of an attack, and an outpost only if it feeds nodes with at least two different step templates or feeds such a node (`nontrivial` in `scry-core/src/diagnostics.rs`). Rounds of one template count as one consumer (`rounds_of_one_step_template_are_one_consumer_of_an_outpost`). Tests: `keystones::a_conflict_free_pipeline_has_no_keystones_and_spends_no_pair_search`, `a_shared_outpost_is_a_keystone_and_the_steps_between_are_not`, `a_dispute_and_the_premises_of_its_attack_are_keystones`, `asking_about_one_verdict_still_lists_every_cut`.
 
 | | Before | After |
 |---|---:|---:|
@@ -90,6 +90,7 @@ In this solver a node holds only if every supporter does, so in a conflict-free 
 | Slowest compact digest (CLI, whole process) | 135 ms | 55 ms |
 
 - The 186 remaining are operations used by two or more steps (for example a `data.*` operation in every round of an iteration). Summonr exports each operation as an outpost, so "this run depends on an operation it uses repeatedly" is reported as a shared bottleneck. That follows the rule as specified; whether it is useful for these traces is doubtful.
+- Counting rounds of one template as a single consumer did not change this number. In all 200 traces that have an outpost with two or more consumers, some outpost is used by steps with different titles (one trace uses `git.ahead_behind` in a step named `ff` and a step named `upstream`). The cause is on the producer side: an operation name is exported as an outpost, where an outpost is meant to be a piece of external state. Exporting the operation as the step's kind and keeping outposts for concrete targets (paths, artifacts, leases) would remove these.
 - `keystone_pairs_truncated` never fired on this corpus, before or after: the earlier pruning of single cuts had already emptied the pair search on chains. The time went into one solver run per step, which the filter removes.
 - On the largest trace the digest is now 29 ms in-process: terrain 24 ms, persistence 2 ms, diagnostics 0.5 ms.
 
