@@ -1,12 +1,97 @@
-//! Streaming $\beta_1$ Persistent Homology for `scry-trace/1` and Lean 4 traces.
+//! Loop detection for `scry-trace/1` and Lean traces. Two mechanisms, reported together:
 //!
-//! Uses dual-source sparse 2-skeleton filtration (explicit structural/attack links +
-//! Jaccard state-return edges + temporal-span weighted 3-clique flag triangles) and
-//! Kruskal Spanning Forest + Chen–Kerber $\partial_2$ twist reduction over $\mathbb{Z}_2$
-//! to extract high-persistence retry loops and Condorcet cycles in `<1 ms`.
+//! 1. **Undirected $H_1$ persistence over $\mathbb{Z}_2$** of a weighted flag 2-complex: explicit
+//!    links and all-pairs Jaccard state-return edges (so $\Theta(n^2)$ comparisons), 3-clique
+//!    triangles weighted by temporal span, a Kruskal forest to find cycle-creating edges, and
+//!    $\partial_2$ column reduction restricted to those edges. These loops carry a computed
+//!    birth and death and are marked `essential: false`.
+//! 2. **Directed feedback cycles**, found by a bounded search and *not* by homology (homology
+//!    over $\mathbb{Z}_2$ has no orientation): simple cycles of at most
+//!    [`MAX_CYCLE_VERTICES`] vertices through `Opposes` and backward `Supports` links, and the
+//!    interval spanned by each backward `Supports` link. These are marked `essential: true`
+//!    and their "persistence" is an assigned score per kind ([`SCORE_CYCLE`], [`SCORE_TWO_CYCLE`],
+//!    [`SCORE_HELIX`]), not a measured lifetime.
+//!
+//! Measured cost is reported by the `pressure` example; no latency is promised here.
 
 use crate::scene::{LinkStyle, Node, ProofStrand};
 use std::collections::{HashMap, HashSet};
+
+/// Longest directed feedback cycle the bounded search reports.
+pub const MAX_CYCLE_VERTICES: usize = 6;
+/// Assigned score of a directed cycle on three or more vertices (birth 0.06, death 1).
+pub const SCORE_CYCLE: f32 = 0.94;
+/// Assigned score of a mutual two-cycle (birth 0.14, death 1).
+pub const SCORE_TWO_CYCLE: f32 = 0.86;
+/// Assigned score of a backward-`Supports` retry interval (birth 0.22, death 1).
+pub const SCORE_HELIX: f32 = 0.78;
+
+fn short_title(proof: &ProofStrand, id: usize) -> &str {
+    let t = proof.nodes[id].title.as_str();
+    t.split('·').next().unwrap_or(t).trim()
+}
+
+/// The essential loop for a directed cycle given as its vertex path.
+pub(crate) fn cycle_loop(proof: &ProofStrand, path: &[usize]) -> PersistenceLoop {
+    let names: Vec<&str> = path.iter().map(|&id| short_title(proof, id)).collect();
+    let persistence = if path.len() >= 3 { SCORE_CYCLE } else { SCORE_TWO_CYCLE };
+    PersistenceLoop {
+        id: 0,
+        birth: 1.0 - persistence,
+        death: 1.0,
+        persistence,
+        label: format!("β₁ ({}v) {}", path.len(), names.join(" → ")),
+        vertices: path.to_vec(),
+        essential: true,
+    }
+}
+
+/// The essential loop for a backward `Supports` link `from -> to` (`from > to`).
+pub(crate) fn helix_loop(proof: &ProofStrand, from: usize, to: usize) -> PersistenceLoop {
+    let vertices: Vec<usize> = (to..=from).collect();
+    PersistenceLoop {
+        id: 0,
+        birth: 1.0 - SCORE_HELIX,
+        death: 1.0,
+        persistence: SCORE_HELIX,
+        label: format!("β₁ ({}v helix) {}", vertices.len(), short_title(proof, to)),
+        vertices,
+        essential: true,
+    }
+}
+
+/// Simple directed cycles of at most [`MAX_CYCLE_VERTICES`] vertices that use the edge
+/// `from -> to`, each as a vertex path starting at its smallest vertex. Cost depends on the
+/// out-degrees near the edge, not on the size of the graph.
+pub(crate) fn cycles_through(dir_adj: &[Vec<usize>], from: usize, to: usize) -> Vec<Vec<usize>> {
+    let mut out = vec![];
+    if from == to || from >= dir_adj.len() || to >= dir_adj.len() {
+        return out;
+    }
+    // Paths `to -> ... -> from`; the new edge closes each into a cycle.
+    let mut stack = vec![vec![to]];
+    while let Some(path) = stack.pop() {
+        let cur = path[path.len() - 1];
+        if cur == from {
+            let start = (0..path.len()).min_by_key(|&i| path[i]).unwrap_or(0);
+            let mut cycle = path[start..].to_vec();
+            cycle.extend_from_slice(&path[..start]);
+            out.push(cycle);
+            continue;
+        }
+        if path.len() == MAX_CYCLE_VERTICES {
+            continue;
+        }
+        for &nxt in &dir_adj[cur] {
+            if nxt < dir_adj.len() && !path.contains(&nxt) {
+                let mut longer = path.clone();
+                longer.push(nxt);
+                stack.push(longer);
+            }
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct PersistenceLoop {
@@ -133,7 +218,8 @@ fn extract_tree_cycle(u: usize, v: usize, adj: &[Vec<usize>]) -> Vec<usize> {
 /// Compute dual-source streaming $\beta_1$ persistence pairs for `proof`.
 pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
     let n = proof.nodes.len();
-    if n < 3 {
+    // Two nodes cannot bound a homology class, but they can still attack each other.
+    if n < 2 {
         return Vec::new();
     }
     let w_norm = (1.0 + n as f32).ln().max(1.0);
@@ -325,7 +411,7 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
     for start in 0..n {
         let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
         while let Some((cur, path)) = stack.pop() {
-            if path.len() > 6 {
+            if path.len() > MAX_CYCLE_VERTICES {
                 continue;
             }
             for &nxt in &dir_adj[cur] {
@@ -336,29 +422,9 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                         for &vid in &path {
                             cycle_nodes.insert(vid);
                         }
-                        let names: Vec<&str> = path
-                            .iter()
-                            .map(|&id| {
-                                proof.nodes[id]
-                                    .title
-                                    .split('·')
-                                    .next()
-                                    .unwrap_or(&proof.nodes[id].title)
-                                    .trim()
-                            })
-                            .collect();
-                        let birth = if path.len() >= 3 { 0.06 } else { 0.14 };
-                        let death = 1.0_f32;
-                        let label = format!("β₁ ({}v) {}", path.len(), names.join(" → "));
-                        loops.push(PersistenceLoop {
-                            id: loops.len(),
-                            birth,
-                            death,
-                            persistence: death - birth,
-                            label,
-                            vertices: path.clone(),
-                            essential: true,
-                        });
+                        let mut lp = cycle_loop(proof, &path);
+                        lp.id = loops.len();
+                        loops.push(lp);
                     }
                 } else if nxt > start && !path.contains(&nxt) {
                     let mut p2 = path.clone();
@@ -379,21 +445,9 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                 for &vid in &verts {
                     cycle_nodes.insert(vid);
                 }
-                let u_short = proof.nodes[l.to]
-                    .title
-                    .split('·')
-                    .next()
-                    .unwrap_or(&proof.nodes[l.to].title)
-                    .trim();
-                loops.push(PersistenceLoop {
-                    id: loops.len(),
-                    birth: 0.22,
-                    death: 1.0,
-                    persistence: 0.78,
-                    label: format!("β₁ ({}v helix) {u_short}", verts.len()),
-                    vertices: verts,
-                    essential: true,
-                });
+                let mut lp = helix_loop(proof, l.from, l.to);
+                lp.id = loops.len();
+                loops.push(lp);
             }
         }
     }

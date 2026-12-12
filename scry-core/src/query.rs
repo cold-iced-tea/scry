@@ -178,7 +178,7 @@ pub fn counterfactual(p: &ProofStrand, poison: &[&str]) -> Result<Value, String>
 pub fn keystones(p: &ProofStrand, target: &str) -> Result<Value, String> {
     let i = node(p, target)?;
     let d = audit(p, Scope::Cuts(i));
-    let mut result = digest::encode_diagnostics(&d);
+    let mut result = digest::encode_diagnostics(p, &d);
     Ok(result["keystones"]
         .as_array_mut()
         .unwrap()
@@ -186,7 +186,8 @@ pub fn keystones(p: &ProofStrand, target: &str) -> Result<Value, String> {
         .unwrap_or_else(|| json!({"verdict":i,"clauses":[],"total_combinations":0})))
 }
 pub fn resurrection_hazards(p: &ProofStrand) -> Value {
-    digest::encode_diagnostics(&audit(p, Scope::Hazards))["resurrection_hazards"].take()
+    let mut d = digest::encode_diagnostics(p, &audit(p, Scope::Hazards));
+    json!({"reinstatements": d["reinstatements"].take(), "expiry_hazards": d["expiry_hazards"].take()})
 }
 pub fn resolve_hold(p: &ProofStrand, gate: &str) -> Result<Value, String> {
     let i = node(p, gate)?;
@@ -197,7 +198,7 @@ pub fn resolve_hold(p: &ProofStrand, gate: &str) -> Result<Value, String> {
     let base = c.solve(&[], &[]);
     let mut d = Diagnostics::default();
     c.ties(i, &base, &mut d);
-    Ok(digest::encode_diagnostics(&d)["hold_tie_breakers"]
+    Ok(digest::encode_diagnostics(p, &d)["hold_tie_breakers"]
         .as_array_mut()
         .unwrap()
         .pop()

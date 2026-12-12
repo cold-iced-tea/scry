@@ -321,6 +321,7 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
     // An OUT attack participant can be reinstated. A rejected anchor
     // cannot participate even if the producer serialized intended attacks.
     let rejected: Vec<_> = raw_nodes.iter().map(rejected_anchor).collect();
+    identity.rejected = (0..rejected.len()).filter(|&i| rejected[i]).collect();
     let mut nodes = Vec::with_capacity(raw_nodes.len());
     let mut tethers = Vec::new();
     let mut has_hole = false;
@@ -404,6 +405,9 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
                 _ => LinkStyle::Supports,
             };
             if rejected[t] || (rejected[f] && style == LinkStyle::Opposes) {
+                if rejected[t] && style == LinkStyle::Supports && f != t {
+                    identity.rejected_inputs.push((f, t));
+                }
                 continue;
             }
             links.push(Link {

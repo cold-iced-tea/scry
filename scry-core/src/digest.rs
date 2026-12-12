@@ -520,18 +520,34 @@ pub fn digest_trace_with_baseline_json(
     phase_field: Option<&PhaseField>,
     baseline: Option<&ProofStrand>,
 ) -> Value {
-    trace_json(proof, phase_field, baseline, false)
+    trace_json(proof, phase_field, baseline, false, false)
 }
 
-pub fn compact_digest(proof: &ProofStrand, field: Option<&PhaseField>) -> Value {
-    compact_trace(&trace_json(proof, field, None, true))
+/// The full digest with every producer-supplied string removed: no titles, labels, state
+/// IDs, outpost names or compartments. Nodes, outposts and states are named by index only
+/// (`n3`, `o1`), and `status` is passed through only when it is one of [`KNOWN_STATUSES`].
+pub fn digest_trace_redacted_json(proof: &ProofStrand, phase_field: Option<&PhaseField>) -> Value {
+    trace_json(proof, phase_field, None, false, true)
 }
+
+/// The compact digest. Always payload-free: it is built from the redacted digest, so it
+/// carries indices, numbers, booleans and a whitelisted status, never producer text.
+pub fn compact_digest(proof: &ProofStrand, field: Option<&PhaseField>) -> Value {
+    compact_trace(&trace_json(proof, field, None, true, true))
+}
+
+/// Status words that reveal no payload. Anything else is reported as `"other"` when redacting.
+pub const KNOWN_STATUSES: [&str; 10] = [
+    "proved", "held", "running", "quarantine", "quarantined", "abstained", "failed", "refuted",
+    "error", "timeout",
+];
 
 fn trace_json(
     proof: &ProofStrand,
     phase_field: Option<&PhaseField>,
     baseline: Option<&ProofStrand>,
     brief: bool,
+    redacted: bool,
 ) -> Value {
     let visible_ids: HashSet<usize> = proof.nodes.iter().map(|n| n.id).collect();
     let (bays, _) = build_meta_chassis(proof, &visible_ids, [0.0, 0.0, 0.0]);
@@ -543,20 +559,32 @@ fn trace_json(
         &fallback
     };
     let round = |x: f32| (x as f64 * 1000.).round() / 1000. + 0.;
-    let samples:Vec<_>=terrain.graph.steps(proof).into_iter().enumerate().map(|(i,(s,crossed))|{
-        json!({"node_id":i,"state_id":crate::terrain::state_key(proof,i), "potential_phi":round(s.potential_phi),
-            "curl_density":round(s.curl_density), "basin_fate_entropy":round(s.basin_fate_entropy),
-            "crossed_separatrix":crossed})
-    }).collect();
+    let samples: Vec<_> = terrain
+        .graph
+        .steps(proof)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (s, crossed))| {
+            let mut step = json!({"node_id":i, "potential_phi":round(s.potential_phi),
+                "curl_density":round(s.curl_density), "basin_fate_entropy":round(s.basin_fate_entropy),
+                "crossed_separatrix":crossed});
+            if !redacted {
+                step["state_id"] = json!(crate::terrain::state_key(proof, i));
+            }
+            step
+        })
+        .collect();
     let bays_json: Vec<Value> = bays
         .iter()
         .map(|b| {
             let mut bay = json!({
                 "id": format!("act-{}", b.id + 1),
-                "label": b.label,
                 "steps": b.nodes.len(),
                 "settled": b.is_settled,
             });
+            if !redacted {
+                bay["label"] = json!(b.label);
+            }
             bay.as_object_mut()
                 .unwrap()
                 .extend(region(&samples, &b.nodes).as_object().unwrap().clone());
@@ -564,26 +592,25 @@ fn trace_json(
         })
         .collect();
 
-    let loops = if brief {
-        vec![]
-    } else {
-        compute_beta1_persistence(proof)
-    };
+    let loops = compute_beta1_persistence(proof);
     let loops_json: Vec<Value> = loops
         .iter()
         .filter(|l| l.essential || l.persistence >= 0.25)
         .take(6)
         .enumerate()
         .map(|(i, l)| {
-            json!({
+            let mut lp = json!({
                 "id": format!("L{}", i + 1),
-                "label": l.label,
                 "birth": ((l.birth as f64) * 100.0).round() / 100.0,
                 "death": ((l.death as f64) * 100.0).round() / 100.0,
                 "persistence": ((l.persistence as f64) * 100.0).round() / 100.0,
                 "essential": l.essential,
                 "vertices": l.vertices,
-            })
+            });
+            if !redacted {
+                lp["label"] = json!(l.label);
+            }
+            lp
         })
         .collect();
 
@@ -593,18 +620,18 @@ fn trace_json(
         .filter(|n| n.open_hole)
         .enumerate()
         .map(|(i, n)| {
-            let ops: Vec<&str> = proof
+            let ops: Vec<String> = proof
                 .tethers
                 .iter()
                 .filter(|t| t.node_id == n.id)
-                .filter_map(|t| proof.outposts.get(t.outpost_id).map(|o| o.name.as_str()))
+                .filter_map(|t| proof.outposts.get(t.outpost_id))
+                .map(|o| if redacted { format!("o{}", o.id) } else { o.name.clone() })
                 .collect();
-            json!({
-                "id": format!("H{}", i + 1),
-                "node_id": n.id,
-                "title": n.title,
-                "outposts": ops,
-            })
+            let mut hold = json!({"id": format!("H{}", i + 1), "node_id": n.id, "outposts": ops});
+            if !redacted {
+                hold["title"] = json!(n.title);
+            }
+            hold
         })
         .collect();
 
@@ -615,13 +642,16 @@ fn trace_json(
         cf.toggle_target(Target::Outpost(op.id));
         let rep = cf.evaluate(proof);
         if rep.collapsed_count > 0 || rep.resurrected_count > 0 {
-            spofs.push(json!({
-                "outpost": op.name,
-                "compartment": op.library,
+            let mut spof = json!({
+                "outpost": if redacted { format!("o{}", op.id) } else { op.name.clone() },
                 "poisoned": rep.poisoned_count,
                 "collapsed": rep.collapsed_count,
                 "resurrected": rep.resurrected_count,
-            }));
+            });
+            if !redacted {
+                spof["compartment"] = json!(op.library);
+            }
+            spofs.push(spof);
         }
     }
 
@@ -644,11 +674,19 @@ fn trace_json(
         })
     });
 
+    let taint: Vec<Value> = crate::taint_roots(proof)
+        .into_iter()
+        .map(|(rejected, roots)| json!({"rejected": rejected, "roots": roots}))
+        .collect();
+    let status = if !redacted || KNOWN_STATUSES.contains(&proof.status.as_str()) {
+        proof.status.as_str()
+    } else {
+        "other"
+    };
     let mut out = json!({
         "format": "scry-digest/1",
         "kind": "trace",
-        "title": proof.theorem,
-        "status": proof.status,
+        "status": status,
         "steps": proof.nodes.len(),
         "dead_ends": proof.nodes.iter().filter(|n| n.dead_end).count(),
         "bays": bays_json,
@@ -656,11 +694,28 @@ fn trace_json(
         "step_fields": samples,
         "diagnostics": diagnostics_json(proof),
         "beta1_loops": loops_json,
+        "taint_roots": taint,
         "open_holds": holds_json,
         "counterfactual_spofs": spofs,
         "ashby_phase": ashby_json,
     });
+    if !redacted {
+        out["title"] = json!(proof.theorem);
+    }
     if !brief {
+        // Redacted, a state is named by the first node that carries it (`n4`), or `s?` when it
+        // only occurs in other runs of the ensemble.
+        let mut first: std::collections::HashMap<String, usize> = Default::default();
+        for i in (0..proof.nodes.len()).rev() {
+            first.insert(crate::terrain::state_key(proof, i).into_owned(), i);
+        }
+        let name = |state: &str| -> Value {
+            if !redacted {
+                json!(state)
+            } else {
+                first.get(state).map_or(json!("s?"), |i| json!(format!("n{i}")))
+            }
+        };
         out["transition_fields"] = Value::Array(
             terrain
                 .graph
@@ -668,7 +723,8 @@ fn trace_json(
                 .iter()
                 .map(|e| {
                     json!({
-                        "from":e.from,"to":e.to,"flux":e.flux,"curl_magnitude":e.circulation.abs(),
+                        "from":name(&e.from),"to":name(&e.to),"flux":e.flux,
+                        "curl_magnitude":e.circulation.abs(),
                         "harmonic":e.harmonic,"crossed_separatrix":e.crossed_separatrix
                     })
                 })
@@ -698,9 +754,17 @@ pub fn digest_trace_pretty(
 }
 
 fn diagnostics_json(proof: &ProofStrand) -> Value {
-    encode_diagnostics(&crate::diagnose(proof))
+    encode_diagnostics(proof, &crate::diagnose(proof))
 }
-pub(crate) fn encode_diagnostics(d: &crate::Diagnostics) -> Value {
+
+/// Serialize an audit. Resurrection hazards are split by what has to happen for the blocked
+/// node to go live, because the two are easily conflated and call for different responses:
+///
+/// - `reinstatements`: defeating **node** `target` reinstates `revives`. This is ordinary
+///   dialectics, an argument coming back once its attacker falls.
+/// - `expiry_hazards`: losing **evidence** `outpost` (revoked, expired, stale) makes `revives`
+///   go live with nobody arguing for it. `anchors` are the nodes resting on that evidence.
+pub(crate) fn encode_diagnostics(proof: &ProofStrand, d: &crate::Diagnostics) -> Value {
     use crate::diagnostics::Product;
     fn clauses<T>(p: &Product<T>, encode: impl Fn(&T) -> Value) -> Vec<Value> {
         p.clauses
@@ -721,17 +785,51 @@ pub(crate) fn encode_diagnostics(d: &crate::Diagnostics) -> Value {
         Target::Outpost(i) => json!(format!("o{i}")),
     };
     let cuts:Vec<_>=d.keystones.iter().map(|(i,p)|json!({"verdict":i,"total_combinations":p.total_combinations,"clauses":clauses(p,id)})).collect();
-    let hazards: Vec<_> = d
-        .resurrection_hazards
-        .iter()
-        .map(|(t, live)| json!({"target":id(t),"resurrected":live.len(),"nodes":live}))
-        .collect();
+    let mut reinstatements = vec![];
+    let mut expiry = vec![];
+    for (t, live) in &d.resurrection_hazards {
+        match *t {
+            Target::Node(_) => reinstatements.push(json!({"target":id(t),"revives":live})),
+            Target::Outpost(o) => {
+                let mut anchors: Vec<usize> = proof
+                    .tethers
+                    .iter()
+                    .filter(|x| x.outpost_id == o && !x.dead_end && x.node_id < proof.nodes.len())
+                    .map(|x| x.node_id)
+                    .collect();
+                anchors.sort_unstable();
+                anchors.dedup();
+                expiry.push(json!({"outpost":id(t),"anchors":anchors,"revives":live}))
+            }
+        }
+    }
     let fix = |r: &crate::Resolution| match r {
         crate::Resolution::Pin(i) => json!({"pin":i}),
         crate::Resolution::Edge(a, b) => json!({"edge":[a,b]}),
     };
-    let ties:Vec<_>=d.hold_tie_breakers.iter().map(|(i,p)|json!({"hold":i,"total_combinations":p.total_combinations,"clauses":clauses(p,fix)})).collect();
-    json!({"keystones":cuts,"resurrection_hazards":hazards,"hold_tie_breakers":ties})
+    let ties: Vec<_> = d
+        .hold_tie_breakers
+        .iter()
+        .map(|(i, p)| {
+            let mut tie = json!({"hold":i,"total_combinations":p.total_combinations,"clauses":clauses(p,fix)});
+            if d.search_truncated.contains(i) {
+                // One verified repair, not every minimum-size one: the search hit its budget.
+                tie["truncated"] = json!(true);
+            }
+            tie
+        })
+        .collect();
+    let unresolved: Vec<_> = d
+        .search_truncated
+        .iter()
+        .filter(|g| !d.hold_tie_breakers.iter().any(|(i, _)| i == *g))
+        .collect();
+    let mut out = json!({"keystones":cuts,"reinstatements":reinstatements,"expiry_hazards":expiry,
+        "hold_tie_breakers":ties});
+    if !unresolved.is_empty() {
+        out["hold_search_gave_up"] = json!(unresolved);
+    }
+    out
 }
 
 // In the compact dialect a cycle [a,b,c] means remove one of a→b,b→c,c→a.
@@ -760,19 +858,23 @@ fn compact_clause(clause: &Value) -> Value {
     }
 }
 
+/// Reduce a redacted digest to the compact form.
+///
+/// Kept, because each is the answer to a diagnostic question that the counts alone cannot
+/// give: which nodes form a loop, where a rejected value came from, which Holds are open,
+/// what one more lost piece of evidence would let through, and how to break a deadlock.
 pub(crate) fn compact_trace(out: &Value) -> Value {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let d = &out["diagnostics"];
-    let ties = d["hold_tie_breakers"].as_array().unwrap();
+    let ties = list(&d["hold_tie_breakers"]);
     let mut examples = vec![];
     let mut bytes = 0;
-    for gate in ties {
-        let clauses: Vec<_> = gate["clauses"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(compact_clause)
-            .collect();
+    for gate in &ties {
+        let clauses: Vec<_> = list(&gate["clauses"]).iter().map(compact_clause).collect();
         let mut item = json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"clauses":clauses});
+        if gate["truncated"] == true {
+            item["truncated"] = json!(true);
+        }
         if bytes + item.to_string().len() > 350 {
             item = json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"query":"resolve-hold"});
         }
@@ -782,19 +884,58 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
         }
         examples.push(item);
     }
-    let cuts = d["keystones"].as_array().unwrap();
-    let hazards = d["resurrection_hazards"].as_array().unwrap();
+    let cuts = list(&d["keystones"]);
+    let reinstatements = list(&d["reinstatements"]);
+    let expiry = list(&d["expiry_hazards"]);
+    let total = |items: &[Value]| {
+        items
+            .iter()
+            .map(|v| v["total_combinations"].as_u64())
+            .try_fold(0u64, |n, x| n.checked_add(x?))
+    };
+    // A long run of consecutive nodes is written as its two ends.
+    let nodes = |ids: &Value| -> (&'static str, Value) {
+        let v: Vec<u64> = list(ids).iter().filter_map(Value::as_u64).collect();
+        if v.len() > 4 && v.windows(2).all(|w| w[1] == w[0] + 1) {
+            ("span", json!([v[0], v[v.len() - 1]]))
+        } else if v.len() > 12 {
+            ("first_nodes", json!(v[..12]))
+        } else {
+            ("nodes", json!(v))
+        }
+    };
+    let loops: Vec<Value> = list(&out["beta1_loops"])
+        .iter()
+        .take(3)
+        .map(|l| {
+            let (key, ids) = nodes(&l["vertices"]);
+            json!({"persistence": l["persistence"], "essential": l["essential"], key: ids})
+        })
+        .collect();
+    let holds: Vec<Value> = list(&out["open_holds"]).iter().map(|h| h["node_id"].clone()).collect();
+    let taint = list(&out["taint_roots"]);
+    let mut active = out["active_step"].clone();
+    if let Some(a) = active.as_object_mut() {
+        a.remove("state_id");
+    }
+    let mut diagnostics = json!({
+        "keystones":{"count":total(&cuts),"verdicts":cuts.iter().take(6).map(|x|&x["verdict"]).collect::<Vec<_>>()},
+        "reinstatements":{"count":reinstatements.len(),"targets":reinstatements.iter().take(3).map(|x|&x["target"]).collect::<Vec<_>>()},
+        "expiry_hazards":{"count":expiry.len(),"first":expiry.iter().take(2).collect::<Vec<_>>()},
+        "hold_tie_breakers":{"count":total(&ties),"gates":ties.len(),"examples":examples}});
+    if !d["hold_search_gave_up"].is_null() {
+        diagnostics["hold_search_gave_up"] = d["hold_search_gave_up"].clone();
+    }
     let mut summary = json!({"format":out["format"],"status":out["status"],"steps":out["steps"],
-        "active_step":out["active_step"],"ashby_phase":out["ashby_phase"],
-        "bay_count":out["bays"].as_array().unwrap().len(),
-        "diagnostics":{"keystones":{"count":cuts.iter().map(|v|v["total_combinations"].as_u64()).try_fold(0u64,|n,x|n.checked_add(x?)),"verdicts":cuts.iter().take(6).map(|x|&x["verdict"]).collect::<Vec<_>>()},
-        "resurrection_hazards":{"count":hazards.len(),"targets":hazards.iter().take(3).map(|x|&x["target"]).collect::<Vec<_>>()},
-        "hold_tie_breakers":{"count":ties.iter().map(|g|g["total_combinations"].as_u64()).try_fold(0u64,|n,x|n.checked_add(x?)),"gates":ties.len(),"examples":examples}}});
-    if bytes < 150 {
+        "active_step":active,"ashby_phase":out["ashby_phase"],
+        "bay_count":list(&out["bays"]).len(),
+        "loops":{"count":list(&out["beta1_loops"]).len(),"top":loops},
+        "open_holds":{"count":holds.len(),"nodes":holds.iter().take(6).collect::<Vec<_>>()},
+        "taint":{"count":taint.len(),"first":taint.iter().take(3).collect::<Vec<_>>()},
+        "diagnostics":diagnostics});
+    if bytes < 150 && loops.is_empty() && taint.is_empty() {
         summary["bays"] = Value::Array(
-            out["bays"]
-                .as_array()
-                .unwrap()
+            list(&out["bays"])
                 .iter()
                 .take(6)
                 .map(|b| {
@@ -826,17 +967,20 @@ fn region(steps: &[Value], ids: &[usize]) -> Value {
         "curl_density":peak,"basin_fate_entropy":entropy,"crossed_separatrix":crossed})
 }
 
+/// Serialize a trace for the CLI. `compact` is always payload-free; `redacted` strips producer
+/// text from the full digest or DOM as well.
 pub fn trace_export(
     proof: &ProofStrand,
     field: Option<&PhaseField>,
     base: Option<&ProofStrand>,
     dom: bool,
     compact: bool,
+    redacted: bool,
 ) -> String {
     if compact {
         return compact_digest(proof, field).to_string();
     }
-    let mut out = digest_trace_with_baseline_json(proof, field, base);
+    let mut out = trace_json(proof, field, base, false, redacted);
     if dom {
         out["format"] = json!("scry-dom/1")
     }

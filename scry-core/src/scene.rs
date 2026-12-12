@@ -189,6 +189,11 @@ pub struct TraceIdentity {
     pub states: Vec<String>,
     pub outposts: Vec<String>,
     pub ordered: bool,
+    /// Nodes the producer marked quarantined, abstained, unverified or pruned.
+    pub rejected: Vec<usize>,
+    /// `Supports` links `(from, to)` into a rejected node. They are withheld from `links` so a
+    /// rejected node justifies nothing, but kept here so its taint can be traced to a source.
+    pub rejected_inputs: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

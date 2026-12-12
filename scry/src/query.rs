@@ -128,11 +128,9 @@ mod tests {
                 .len(),
             12
         );
-        assert!(!invoke("resurrection-hazards", &[])
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .is_empty());
+        let hazards = invoke("resurrection-hazards", &[]).unwrap();
+        assert!(!hazards["expiry_hazards"].as_array().unwrap().is_empty());
+        assert!(hazards["reinstatements"].is_array());
         assert!(!invoke("detect-cycles", &[]).unwrap()["beta1_loops"]
             .as_array()
             .unwrap()

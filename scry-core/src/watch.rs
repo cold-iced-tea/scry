@@ -11,8 +11,8 @@
 //! interrupt per distinct topological anomaly.
 
 use crate::digest::digest_trace_json;
+use crate::persistence::{cycle_loop, cycles_through, helix_loop};
 use crate::lean_search::normalize_lean_goal;
-use crate::persistence::compute_beta1_persistence;
 use crate::scene::{Link, LinkStyle, Node, NodeKind, Outpost, ProofStrand, Tether};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +24,9 @@ pub struct WatchConfig {
     pub beta1_threshold: f32,
     /// Emit an interrupt when an open `Hole` (`Hold` / `sorry`) arrives (default `true`).
     pub interrupt_on_hold: bool,
+    /// Payload-free interrupts and final digest: indices and numbers only, no titles, loop
+    /// labels or outpost names (default `false`).
+    pub strip_titles: bool,
 }
 
 impl Default for WatchConfig {
@@ -31,11 +34,13 @@ impl Default for WatchConfig {
         Self {
             beta1_threshold: 0.75,
             interrupt_on_hold: true,
+            strip_titles: false,
         }
     }
 }
 
-/// A compact, payload-free `scry-interrupt/1` circuit-breaker alert emitted mid-run.
+/// A `scry-interrupt/1` alert emitted mid-run. It carries step titles and outpost names unless
+/// [`WatchConfig::strip_titles`] is set.
 #[derive(Debug, Clone)]
 pub struct InterruptEvent {
     pub kind: &'static str,
@@ -53,6 +58,11 @@ pub struct LiveWatcher {
     fired_loops: HashSet<Vec<usize>>,
     fired_holds: HashSet<usize>,
     rejected: HashSet<usize>,
+    /// `Opposes` links and backward `Supports` links, the graph feedback cycles live in.
+    dir_adj: Vec<Vec<usize>>,
+    /// How many of `strand.links` / `strand.nodes` the interrupt check has already examined.
+    links_seen: usize,
+    nodes_seen: usize,
 }
 
 impl LiveWatcher {
@@ -78,6 +88,9 @@ impl LiveWatcher {
             fired_loops: HashSet::new(),
             fired_holds: HashSet::new(),
             rejected: HashSet::new(),
+            dir_adj: Vec::new(),
+            links_seen: 0,
+            nodes_seen: 0,
         }
     }
 
@@ -131,7 +144,11 @@ impl LiveWatcher {
 
     /// Emit the final `scry-digest/1` summary of the observed live stream.
     pub fn final_digest_json(&self) -> Value {
-        digest_trace_json(&self.strand, None)
+        if self.cfg.strip_titles {
+            crate::digest::digest_trace_redacted_json(&self.strand, None)
+        } else {
+            digest_trace_json(&self.strand, None)
+        }
     }
 
     fn ingest_outpost(&mut self, v: &Value) {
@@ -174,6 +191,7 @@ impl LiveWatcher {
         let rejected = crate::lean::rejected_anchor(v);
         if rejected {
             self.rejected.insert(idx);
+            self.strand.identity.rejected.push(idx);
         }
         let dead_end = rejected
             || v["dead_end"].as_bool().unwrap_or(false)
@@ -322,75 +340,117 @@ impl LiveWatcher {
             "opposes" | "Opposes" => LinkStyle::Opposes,
             _ => LinkStyle::Supports,
         };
-        if from >= self.strand.nodes.len()
-            || to >= self.strand.nodes.len()
-            || self.rejected.contains(&to)
-            || (style == LinkStyle::Opposes && self.rejected.contains(&from))
-        {
+        if from >= self.strand.nodes.len() || to >= self.strand.nodes.len() {
+            return;
+        }
+        if self.rejected.contains(&to) {
+            if style == LinkStyle::Supports && from != to {
+                self.strand.identity.rejected_inputs.push((from, to));
+            }
+            return;
+        }
+        if style == LinkStyle::Opposes && self.rejected.contains(&from) {
             return;
         }
         self.strand.links.push(Link { from, to, style });
     }
 
+    /// Interrupts caused by what arrived since the last call.
+    ///
+    /// Only essential loops can trip the breaker, and those are exactly the directed cycles and
+    /// backward-`Supports` intervals of `persistence.rs`. A new one can only be closed by a new
+    /// link, so each link is examined once, when it arrives: a bounded search for cycles of at
+    /// most six vertices through it, plus its retry interval. The work per event depends on
+    /// the out-degrees around the new link, not on how long the stream has run. The undirected
+    /// homology is not recomputed here; it never produces an essential loop.
     fn check_interrupts(&mut self) -> Vec<InterruptEvent> {
         let mut alerts = Vec::new();
-        let step_index = self.strand.nodes.len().saturating_sub(1);
+        let n = self.strand.nodes.len();
+        let step_index = n.saturating_sub(1);
+        self.dir_adj.resize(n, Vec::new());
 
-        // 1. Streaming `β₁` Persistence Loop Check (<50 µs).
-        let loops = compute_beta1_persistence(&self.strand);
-        for lp in loops {
-            if !lp.essential || lp.persistence < self.cfg.beta1_threshold {
+        let mut found = Vec::new();
+        for i in self.links_seen..self.strand.links.len() {
+            let l = self.strand.links[i].clone();
+            if l.from >= n || l.to >= n || l.from == l.to {
+                continue;
+            }
+            let backward_support = l.style == LinkStyle::Supports && l.from > l.to;
+            if l.style != LinkStyle::Opposes && !backward_support {
+                continue;
+            }
+            if !self.dir_adj[l.from].contains(&l.to) {
+                self.dir_adj[l.from].push(l.to);
+            }
+            for path in cycles_through(&self.dir_adj, l.from, l.to) {
+                found.push(cycle_loop(&self.strand, &path));
+            }
+            if backward_support {
+                found.push(helix_loop(&self.strand, l.from, l.to));
+            }
+        }
+        self.links_seen = self.strand.links.len();
+
+        for lp in found {
+            if lp.persistence < self.cfg.beta1_threshold {
                 continue;
             }
             let mut key = lp.vertices.clone();
             key.sort_unstable();
             if self.fired_loops.insert(key) {
-                let titles: Vec<&str> = lp
-                    .vertices
-                    .iter()
-                    .filter_map(|&id| self.strand.nodes.get(id).map(|n| n.title.as_str()))
-                    .collect();
-                alerts.push(InterruptEvent {
-                    kind: "beta1_cycle",
-                    step_index,
-                    payload: json!({
-                        "format": "scry-interrupt/1",
-                        "action": "halt_and_pivot",
-                        "reason": "beta1_cycle",
-                        "step_index": step_index,
-                        "persistence": ((lp.persistence as f64) * 100.0).round() / 100.0,
-                        "loop_label": lp.label,
-                        "vertices": lp.vertices,
-                        "vertex_titles": titles,
-                    }),
+                let mut payload = json!({
+                    "format": "scry-interrupt/1",
+                    "action": "halt_and_pivot",
+                    "reason": "beta1_cycle",
+                    "step_index": step_index,
+                    "persistence": ((lp.persistence as f64) * 100.0).round() / 100.0,
+                    "vertices": lp.vertices,
                 });
+                if !self.cfg.strip_titles {
+                    let titles: Vec<&str> = lp
+                        .vertices
+                        .iter()
+                        .filter_map(|&id| self.strand.nodes.get(id).map(|n| n.title.as_str()))
+                        .collect();
+                    payload["loop_label"] = json!(lp.label);
+                    payload["vertex_titles"] = json!(titles);
+                }
+                alerts.push(InterruptEvent { kind: "beta1_cycle", step_index, payload });
             }
         }
 
-        // 2. Open `Hole` (`Hold` / `sorry` airlock) Check.
+        // Open `Hole` (`Hold` / `sorry` airlock): a node is a Hole from the moment it arrives.
+        let first_new = self.nodes_seen.min(n);
+        self.nodes_seen = n;
         if self.cfg.interrupt_on_hold {
-            for n in &self.strand.nodes {
+            for n in &self.strand.nodes[first_new..] {
                 if n.open_hole && self.fired_holds.insert(n.id) {
-                    let ops: Vec<&str> = self
+                    let ops: Vec<String> = self
                         .strand
                         .tethers
                         .iter()
                         .filter(|t| t.node_id == n.id)
-                        .filter_map(|t| self.strand.outposts.get(t.outpost_id).map(|o| o.name.as_str()))
+                        .filter_map(|t| self.strand.outposts.get(t.outpost_id))
+                        .map(|o| {
+                            if self.cfg.strip_titles {
+                                format!("o{}", o.id)
+                            } else {
+                                o.name.clone()
+                            }
+                        })
                         .collect();
-                    alerts.push(InterruptEvent {
-                        kind: "open_hold",
-                        step_index,
-                        payload: json!({
-                            "format": "scry-interrupt/1",
-                            "action": "pause_for_permit",
-                            "reason": "open_hold",
-                            "step_index": step_index,
-                            "node_id": n.id,
-                            "title": n.title,
-                            "outposts": ops,
-                        }),
+                    let mut payload = json!({
+                        "format": "scry-interrupt/1",
+                        "action": "pause_for_permit",
+                        "reason": "open_hold",
+                        "step_index": step_index,
+                        "node_id": n.id,
+                        "outposts": ops,
                     });
+                    if !self.cfg.strip_titles {
+                        payload["title"] = json!(n.title);
+                    }
+                    alerts.push(InterruptEvent { kind: "open_hold", step_index, payload });
                 }
             }
         }

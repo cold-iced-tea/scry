@@ -27,7 +27,7 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <query OP TRACE_OR_REPO [OPTIONS] | lean [--demo | --erdos | FILE] [--ensemble DIR] | raft | siege | repo [PATH] [--commits N] | dom|digest [--compact] <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE [--ensemble DIR] | FILE>>";
+const USAGE: &str = "usage: scry <query OP TRACE_OR_REPO [OPTIONS] | lean [--demo | --erdos | FILE] [--ensemble DIR] | raft | siege | repo [PATH] [--commits N] | dom|digest [--compact] [--redacted] <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE [--ensemble DIR] | FILE> | watch [--threshold P] [--sock PATH] [--redacted]>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
@@ -62,6 +62,7 @@ enum CliMode {
     Watch {
         threshold: f32,
         sock: Option<String>,
+        redacted: bool,
     },
 }
 
@@ -201,9 +202,13 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
         "watch" => {
             let mut threshold = 0.75_f32;
             let mut sock: Option<String> = None;
+            let mut redacted = false;
             let mut i = 0;
             while i < rest.len() {
-                if rest[i] == "--threshold" {
+                if rest[i] == "--redacted" {
+                    redacted = true;
+                    i += 1;
+                } else if rest[i] == "--threshold" {
                     let Some(val) = rest.get(i + 1).and_then(|s| s.parse::<f32>().ok()) else {
                         return Err(USAGE.to_string());
                     };
@@ -219,7 +224,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                     return Err(USAGE.to_string());
                 }
             }
-            Ok(CliMode::Watch { threshold, sock })
+            Ok(CliMode::Watch { threshold, sock, redacted })
         }
         _ => Err(USAGE.to_string()),
     }
@@ -1582,7 +1587,7 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
     }
 }
 
-fn run_headless_digest(mode: &CliMode, dom: bool, compact: bool, ensemble: Option<Vec<ProofStrand>>) -> Result<(String, bool), String> {
+fn run_headless_digest(mode: &CliMode, dom: bool, compact: bool, redacted: bool, ensemble: Option<Vec<ProofStrand>>) -> Result<(String, bool), String> {
     match mode {
         CliMode::DigestRepo {
             path,
@@ -1622,7 +1627,7 @@ fn run_headless_digest(mode: &CliMode, dom: bool, compact: bool, ensemble: Optio
             };
             let pf = trace_field(&proof, ensemble);
             let json = scry_core::digest::trace_export(
-                &proof, Some(&pf), baseline.as_ref(), dom, compact,
+                &proof, Some(&pf), baseline.as_ref(), dom, compact, redacted,
             );
             Ok((json, true))
         }
@@ -1646,12 +1651,13 @@ fn window_options(title: &str, app_id: &str, cx: &App) -> WindowOptions {
     }
 }
 
-fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> {
+fn run_headless_watch(threshold: f32, sock: Option<&str>, redacted: bool) -> Result<(), String> {
     use std::io::{BufRead, BufReader, Write};
 
     let cfg = WatchConfig {
         beta1_threshold: threshold,
         interrupt_on_hold: true,
+        strip_titles: redacted,
     };
     let mut watcher = LiveWatcher::new("live-stream", cfg);
     let mut stdout = std::io::stdout().lock();
@@ -1720,6 +1726,11 @@ fn main() {
     let compact = raw_args.first().is_some_and(|s| s == "digest")
         && raw_args.iter().any(|s| s == "--compact");
     if compact { raw_args.retain(|s| s != "--compact"); }
+    // `--redacted` on a trace digest or DOM strips every producer string (the compact digest
+    // is always payload-free). `scry watch --redacted` is parsed with the other watch flags.
+    let redacted = matches!(raw_args.first().map(String::as_str), Some("dom" | "digest"))
+        && raw_args.iter().any(|s| s == "--redacted");
+    if redacted { raw_args.retain(|s| s != "--redacted"); }
     let ensemble = raw_args.iter().position(|s| s == "--ensemble").map(|i| {
         let Some(path) = raw_args.get(i+1) else {
             eprintln!("--ensemble requires a trace directory");
@@ -1751,8 +1762,8 @@ fn main() {
         std::process::exit(2);
     }
     // Headless live streaming β₁ circuit breaker (`scry watch`) runs with ZERO display/GPU.
-    if let CliMode::Watch { threshold, sock } = &mode {
-        if let Err(e) = run_headless_watch(*threshold, sock.as_deref()) {
+    if let CliMode::Watch { threshold, sock, redacted } = &mode {
+        if let Err(e) = run_headless_watch(*threshold, sock.as_deref(), *redacted) {
             eprintln!("scry: {e}");
             std::process::exit(1);
         }
@@ -1763,7 +1774,7 @@ fn main() {
         mode,
         CliMode::DigestRepo { .. } | CliMode::CheckDiff { .. } | CliMode::DigestTrace(_)
     ) {
-        match run_headless_digest(&mode, dom, compact, ensemble) {
+        match run_headless_digest(&mode, dom, compact, redacted, ensemble) {
             Ok((json, ok)) => {
                 println!("{json}");
                 if !ok {

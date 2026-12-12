@@ -134,7 +134,7 @@ fn pair_is_minimal_and_unknown_pins_require_both() {
 fn headless_contract() {
     let p = paradox();
     for (dom, compact) in [(true, false), (false, false), (false, true)] {
-        let raw = digest::trace_export(&p, None, None, dom, compact);
+        let raw = digest::trace_export(&p, None, None, dom, compact, false);
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(
             v["format"],

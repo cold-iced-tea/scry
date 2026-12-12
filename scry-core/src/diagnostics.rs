@@ -407,6 +407,44 @@ impl Circuit {
     }
 }
 
+/// For each rejected node (quarantined, abstained, unverified or pruned), the sources of the
+/// support chain that fed it: every ancestor through `Supports` links that itself has no
+/// supporting input. A rejected node with no inputs is its own root.
+///
+/// This is graph reachability over the links the producer declared, nothing more: it names
+/// where the rejected value came from, not why it was rejected.
+pub fn taint_roots(p: &ProofStrand) -> Vec<(usize, Vec<usize>)> {
+    let n = p.nodes.len();
+    let mut parents = vec![vec![]; n];
+    let supports = p
+        .links
+        .iter()
+        .filter(|l| l.style == LinkStyle::Supports)
+        .map(|l| (l.from, l.to));
+    for (from, to) in supports.chain(p.identity.rejected_inputs.iter().copied()) {
+        if from < n && to < n && from != to {
+            parents[to].push(from)
+        }
+    }
+    let mut out = vec![];
+    for &t in p.identity.rejected.iter().filter(|&&t| t < n) {
+        let mut seen = vec![false; n];
+        let mut stack = vec![t];
+        let mut roots = vec![];
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            if parents[i].is_empty() {
+                roots.push(i)
+            }
+            stack.extend(&parents[i]);
+        }
+        roots.sort_unstable();
+        out.push((t, roots))
+    }
+    out
+}
 pub fn diagnose(p: &ProofStrand) -> Diagnostics {
     audit(p, Scope::Full)
 }

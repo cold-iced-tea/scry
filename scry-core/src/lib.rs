@@ -24,11 +24,12 @@ pub use boundary::{
 };
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
-pub use diagnostics::{diagnose, Diagnostics, DisputeClause, Product, Resolution};
+pub use diagnostics::{diagnose, taint_roots, Diagnostics, DisputeClause, Product, Resolution};
 pub use digest::{
     digest_check_diff_json, digest_check_diff_pretty, digest_repo_file_json,
     digest_repo_file_pretty, digest_repo_focused_json, digest_repo_json, digest_repo_pretty,
-    digest_trace_json, digest_trace_pretty, digest_trace_with_baseline_json,
+    digest_trace_json, digest_trace_pretty, digest_trace_redacted_json,
+    digest_trace_with_baseline_json,
 };
 pub use house::{
     parse_rust_house, seed_house_sites, Hallway, HallwayKind, HouseBlueprint, HouseRoom, RoomKind,
