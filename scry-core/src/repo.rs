@@ -1,4 +1,6 @@
-use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel, RailSide};
+use crate::boundary::{
+    layout_rail_temporally_stable, BoundaryState, LodTier, RailLabel, RailSide,
+};
 use crate::color::{edge_hex, keycap_patina_colors, oklch_to_hex, PaletteHue};
 use crate::graph_math::{
     condensation_dag_depths, fixed_length_particle, holten_bundle_points, spectrum, Spectrum,
@@ -1246,7 +1248,10 @@ fn module_texton(kind: ModuleKind) -> &'static str {
 /// - **Dim 4 + 5:** 6 isoluminant OKLCH hues + dual-polarity opaque Lit-Keycap freshness patina.
 /// - **Dim 6 + 7:** Damped screen-space Stevens-corrected (`N=0.70`) keycaps + Julesz textons.
 /// - **Dim 8 + 9:** Holten B-spline bundles (`beta = 0.85 -> 0.25`) + fixed-length laminar particles.
-/// - **3-Tier Semantic LOD:** `r < 18px` texton only -> `18..56px` pill + files -> `>= 56px` symbols.
+/// - **3-tier semantic LOD** ([`LodTier`]): glyph only below an 18 px badge radius; a name
+///   caption from 18 px (kept down to 15 px once shown) for modules without a rail label;
+///   files and symbols for the focused module or the nearest one inside camera depth 820
+///   (kept out to 900).
 pub fn layout_repo_fly(
     atlas: &RepoAtlas,
     camera: &OrbitCamera,
@@ -1533,17 +1538,18 @@ pub fn layout_repo_fly(
 
     // Determine which single cluster (if any) earns LOD 2 full file+symbol unfold:
     // either the explicitly focused cluster, or the single closest cluster when zoomed in tightly.
-    let nearest_close = commit
+    let depths: Vec<(usize, f32)> = commit
         .modules
         .iter()
         .filter(|m| m.loc > 0)
         .filter_map(|m| {
             let p = project_target(camera, positions[&m.id], frame.w, frame.h)?;
-            (p.depth < 820.0).then_some((m.id, p.depth))
+            Some((m.id, p.depth))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(id, _)| id);
+        .collect();
+    let nearest_close = boundary.unfold_by_proximity(&depths);
     let unfold_id = frame.focused.or(nearest_close);
+    let mut tiers: HashMap<usize, LodTier> = HashMap::new();
 
     // Track occupied 2D screen rects `[x0, y0, x1, y1]` (nearest-first) to cull overlapping labels.
     let mut placed_boxes: Vec<[f32; 4]> = Vec::new();
@@ -1588,14 +1594,8 @@ pub fn layout_repo_fly(
         let persp_damped = (proj.scale / 0.42).clamp(0.65, 2.2);
         let r_px = (stevens_r * persp_damped).clamp(11.0, 44.0);
 
-        // LOD 2 = focused (or zoomed-in nearest) cluster; LOD 1 = pill badge; LOD 0 = texton only.
-        let _lod = if unfold_id == Some(m.id) {
-            2
-        } else if r_px >= 16.0 {
-            1
-        } else {
-            0
-        };
+        // Tier with per-module hysteresis; captions and the unfold below branch on it.
+        tiers.insert(m.id, boundary.lod_tier(m.id as u64, r_px, unfold_id == Some(m.id)));
 
         // Floor drop-shadow anchor on `PLAIN_Y` (Piringer et al. 2004).
         let mut drawings = Vec::new();
@@ -1846,6 +1846,41 @@ pub fn layout_repo_fly(
     layout_rail_temporally_stable(&mut right_rail, right_edge_x, y_min, y_max, 26.0);
     boundary.record_rail(&left_rail);
     boundary.record_rail(&right_rail);
+
+    // Pill tier: a module large enough on screen that lost the contest for a rail slot gets
+    // its name as a caption under the keycap. Texton-tier modules stay glyph-only.
+    let railed: HashSet<u64> = left_rail.iter().chain(&right_rail).map(|l| l.id).collect();
+    for &(mid, proj) in &projected_mods {
+        if tiers.get(&mid) != Some(&LodTier::Pill) || railed.contains(&(mid as u64)) {
+            continue;
+        }
+        let m = &commit.modules[mid];
+        let short_name = m.name.rsplit('/').next().unwrap_or(&m.name);
+        let w = short_name.chars().count() as f32 * 6.4 + 14.0;
+        let at = [proj.x, proj.y + 26.0];
+        let rect = [at[0] - w * 0.5, at[1] - 8.0, at[0] + w * 0.5, at[1] + 8.0];
+        if overlaps_any(&placed_boxes, rect) {
+            continue;
+        }
+        placed_boxes.push(rect);
+        let kc = keycap_patina_colors(module_palette_hue(&m.name, m.kind), patina_of(mid).max(0.18));
+        items.push(SceneItem {
+            target: Some(Target::Node(mid)),
+            depth: proj.depth - 1.0,
+            alpha: if m.loc <= 0 { 0.25 } else { 0.92 },
+            centre: at,
+            hit_radius: 0.0,
+            drawings: vec![Drawing::Keycap {
+                at,
+                size: [w, 16.0],
+                plate_hex: kc.plate_hex,
+                border_hex: kc.border_hex,
+                fg_hex: kc.fg_hex,
+                glyph: short_name.to_string(),
+                font_size: 9.5,
+            }],
+        });
+    }
 
     for (labels, is_left) in [(&left_rail, true), (&right_rail, false)] {
         for lbl in labels {

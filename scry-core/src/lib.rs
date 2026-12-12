@@ -19,7 +19,9 @@ pub mod terrain;
 pub mod voronoi;
 pub mod watch;
 
-pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
+pub use boundary::{
+    layout_rail_temporally_stable, segments_intersect, BoundaryState, LodTier, RailLabel, RailSide,
+};
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
 pub use diagnostics::{diagnose, Diagnostics, DisputeClause, Product, Resolution};

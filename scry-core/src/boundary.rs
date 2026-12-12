@@ -31,7 +31,31 @@ pub struct BoundaryState {
     pub sides: std::collections::HashMap<u64, RailSide>,
     pub prev_y: std::collections::HashMap<u64, f32>,
     pub prev_rank: std::collections::HashMap<u64, usize>,
+    /// Last level-of-detail tier per module, the memory behind [`BoundaryState::lod_tier`].
+    pub lod: std::collections::HashMap<u64, LodTier>,
+    /// Module currently unfolded by proximity, kept until it clearly stops being nearest.
+    pub unfold: Option<usize>,
 }
+
+/// Semantic level of detail of one module badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LodTier {
+    /// Category glyph only.
+    Texton,
+    /// Glyph plus a name caption when the module did not win a rail label.
+    Pill,
+    /// Files and public symbols unfolded (one module at a time).
+    Unfold,
+}
+
+/// A badge gains its caption when its on-screen radius reaches this many pixels...
+pub const LOD_PILL_ENTER_PX: f32 = 18.0;
+/// ...and loses it only after shrinking below this. The gap is the hysteresis band.
+pub const LOD_PILL_EXIT_PX: f32 = 15.0;
+/// A module unfolds by proximity inside this camera depth...
+pub const LOD_UNFOLD_ENTER_DEPTH: f32 = 820.0;
+/// ...and folds again only beyond this one.
+pub const LOD_UNFOLD_EXIT_DEPTH: f32 = 900.0;
 
 impl BoundaryState {
     /// Schmitt-trigger left/right rail assignment with `±0.08 * viewport_w` deadband.
@@ -51,6 +75,43 @@ impl BoundaryState {
         };
         self.sides.insert(id, side);
         side
+    }
+
+    /// Schmitt trigger on badge radius: `Texton -> Pill` at [`LOD_PILL_ENTER_PX`], back at
+    /// [`LOD_PILL_EXIT_PX`]. A radius inside the band keeps whatever tier the module had, so a
+    /// badge sitting on a threshold does not flicker. `unfold` overrides both.
+    pub fn lod_tier(&mut self, id: u64, r_px: f32, unfold: bool) -> LodTier {
+        let was_pill = self.lod.get(&id).is_some_and(|&t| t >= LodTier::Pill);
+        let tier = if unfold {
+            LodTier::Unfold
+        } else if r_px >= LOD_PILL_ENTER_PX || (was_pill && r_px >= LOD_PILL_EXIT_PX) {
+            LodTier::Pill
+        } else {
+            LodTier::Texton
+        };
+        self.lod.insert(id, tier);
+        tier
+    }
+
+    /// Choose the module unfolded by proximity from `(id, camera depth)` candidates. The
+    /// nearest one inside [`LOD_UNFOLD_ENTER_DEPTH`] wins, except that the current holder keeps
+    /// the unfold while it is inside [`LOD_UNFOLD_EXIT_DEPTH`] and no rival is 10% nearer.
+    pub fn unfold_by_proximity(&mut self, depths: &[(usize, f32)]) -> Option<usize> {
+        let nearest = depths
+            .iter()
+            .filter(|d| d.1 < LOD_UNFOLD_ENTER_DEPTH)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .copied();
+        let held = self
+            .unfold
+            .and_then(|id| depths.iter().find(|d| d.0 == id).copied())
+            .filter(|d| d.1 < LOD_UNFOLD_EXIT_DEPTH);
+        self.unfold = match (held, nearest) {
+            (Some(h), Some(n)) if n.1 < h.1 * 0.9 => Some(n.0),
+            (Some(h), _) => Some(h.0),
+            (None, n) => n.map(|n| n.0),
+        };
+        self.unfold
     }
 
     pub fn record_rail(&mut self, labels: &[RailLabel]) {

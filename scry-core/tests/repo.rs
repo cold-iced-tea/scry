@@ -448,3 +448,89 @@ mod rails {
         }
     }
 }
+
+mod lod {
+    use scry_core::boundary::{
+        LOD_PILL_ENTER_PX, LOD_PILL_EXIT_PX, LOD_UNFOLD_ENTER_DEPTH, LOD_UNFOLD_EXIT_DEPTH,
+    };
+    use scry_core::{
+        layout_repo_fly, parse_git_numstat, BoundaryState, Drawing, LodTier, OrbitCamera,
+        RepoFlyFrame,
+    };
+
+    #[test]
+    fn badge_tier_has_a_hysteresis_band() {
+        let mut b = BoundaryState::default();
+        let mid = (LOD_PILL_ENTER_PX + LOD_PILL_EXIT_PX) / 2.0;
+        // Rising through the band stays a texton; falling through it stays a pill.
+        assert_eq!(b.lod_tier(7, mid, false), LodTier::Texton);
+        assert_eq!(b.lod_tier(7, LOD_PILL_ENTER_PX, false), LodTier::Pill);
+        assert_eq!(b.lod_tier(7, mid, false), LodTier::Pill);
+        assert_eq!(b.lod_tier(7, LOD_PILL_EXIT_PX - 0.01, false), LodTier::Texton);
+        assert_eq!(b.lod_tier(7, mid, false), LodTier::Texton);
+        // A radius jittering inside the band never changes the tier.
+        for start in [LodTier::Texton, LodTier::Pill] {
+            let mut b = BoundaryState::default();
+            b.lod.insert(1, start);
+            let seen: Vec<_> = (0..200)
+                .map(|i| b.lod_tier(1, mid + ((i * 37 % 11) as f32 - 5.0) * 0.25, false))
+                .collect();
+            assert!(seen.iter().all(|&t| t == start), "{start:?} flickered");
+        }
+        // Modules are independent, and unfolding overrides the radius.
+        assert_eq!(b.lod_tier(8, mid, false), LodTier::Texton);
+        assert_eq!(b.lod_tier(8, 1.0, true), LodTier::Unfold);
+        assert_eq!(b.lod_tier(8, mid, false), LodTier::Pill, "leaving unfold lands in the band as a pill");
+    }
+
+    #[test]
+    fn proximity_unfold_does_not_flap_between_two_near_modules() {
+        let mut b = BoundaryState::default();
+        assert_eq!(b.unfold_by_proximity(&[(1, 830.0), (2, 2000.0)]), None);
+        assert_eq!(b.unfold_by_proximity(&[(1, 800.0), (2, 2000.0)]), Some(1));
+        // Held past the enter depth, released past the exit depth.
+        assert_eq!(b.unfold_by_proximity(&[(1, LOD_UNFOLD_ENTER_DEPTH + 40.0)]), Some(1));
+        assert_eq!(b.unfold_by_proximity(&[(1, LOD_UNFOLD_EXIT_DEPTH + 1.0)]), None);
+        // Two modules trading the lead by a few percent: the holder keeps it.
+        assert_eq!(b.unfold_by_proximity(&[(1, 500.0), (2, 510.0)]), Some(1));
+        for i in 0..50 {
+            let wobble = if i % 2 == 0 { 20.0 } else { -20.0 };
+            assert_eq!(b.unfold_by_proximity(&[(1, 500.0 + wobble), (2, 500.0 - wobble)]), Some(1));
+        }
+        assert_eq!(b.unfold_by_proximity(&[(1, 500.0), (2, 400.0)]), Some(2), "a clearly nearer rival takes over");
+        assert_eq!(b.unfold_by_proximity(&[(2, f32::NAN)]), None);
+    }
+
+    /// The tier must change what is drawn: zooming in gives unrailed modules a name caption.
+    #[test]
+    fn rendering_branches_on_the_tier() {
+        let mut log = String::new();
+        for i in 0..60 {
+            log += &format!("COMMIT|h{i}|{i}|c\n{}\t0\tcrates/m{i:02}/src/lib.rs\n", 50 + i * 40);
+        }
+        let atlas = parse_git_numstat("r", "/nonexistent", &log);
+        let captions = |dist: f32, b: &mut BoundaryState| {
+            let cam = OrbitCamera { dist, ..OrbitCamera::default() };
+            let frame = RepoFlyFrame {
+                w: 1280.0, h: 720.0, t: 0.0, reduced_motion: true, commit_idx: 59, focused: None,
+                camera_moving: false, scan: None, blast_source: None, morph: 1.0, selected_file: None,
+            };
+            let (scene, _) = layout_repo_fly(&atlas, &cam, &frame, b);
+            let n = scene
+                .items
+                .iter()
+                .flat_map(|i| &i.drawings)
+                .filter(|d| matches!(d, Drawing::Keycap { size, .. } if size[1] == 16.0))
+                .count();
+            let pills = b.lod.values().filter(|&&t| t == LodTier::Pill).count();
+            (n, pills)
+        };
+        let (far_caps, far_pills) = captions(5600.0, &mut BoundaryState::default());
+        let (near_caps, near_pills) = captions(1500.0, &mut BoundaryState::default());
+        // Perspective is damped (0.65x..2.2x), so the largest modules are pills at any zoom;
+        // zooming in promotes more of them, and only pills are ever captioned.
+        assert!(far_pills < near_pills, "far {far_pills} pills, near {near_pills}");
+        assert!(far_caps <= far_pills && near_caps > far_caps, "captions far {far_caps}, near {near_caps}");
+        assert!(near_caps <= near_pills);
+    }
+}
