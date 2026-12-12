@@ -481,7 +481,12 @@ pub fn parse_lean_search_json(source_label: &str, raw: &str) -> Result<ProofStra
                 .map(String::from)
                 .unwrap_or(default_title);
             let id = nodes.len();
-            let side_of = st["branch_of"].as_u64().map(|n| n as usize);
+            // A branch can only hang off a step that already exists; a forward, self or
+            // out-of-range index would leave every downstream `nodes[side_of]` lookup dangling.
+            let side_of = st["branch_of"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n < id);
             let open_hole = kind == NodeKind::Hole;
 
             for r in extract_mathlib_refs(&tactic) {

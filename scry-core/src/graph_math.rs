@@ -3,67 +3,64 @@
 //! - Normalized Graph Laplacian Fiedler vector `v2` (`X` axis, with TF-IDF hub down-weighting)
 //! - Holten cubic B-spline edge bundling (`beta in [0, 1]`) + fixed-length laminar particles
 
+/// Tarjan's strongly connected components, iteratively: traces and dependency chains can be
+/// hundreds of thousands of nodes deep, far past what the call stack holds.
+///
+/// Components are numbered in completion order, so every edge between distinct components
+/// goes from a higher number to a lower one (sinks first).
 pub(crate) fn components(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
+    const UNSEEN: usize = usize::MAX;
     let n = adj.len();
-    // Tarjan's strongly connected components.
-    struct Tarjan<'a> {
-        adj: &'a [Vec<usize>],
-        index: usize,
-        indices: Vec<Option<usize>>,
-        lowlink: Vec<usize>,
-        stack: Vec<usize>,
-        on_stack: Vec<bool>,
-        comp: Vec<usize>,
-        comp_count: usize,
-    }
-    impl<'a> Tarjan<'a> {
-        fn dfs(&mut self, v: usize) {
-            self.indices[v] = Some(self.index);
-            self.lowlink[v] = self.index;
-            self.index += 1;
-            self.stack.push(v);
-            self.on_stack[v] = true;
-
-            for &w in &self.adj[v] {
-                if self.indices[w].is_none() {
-                    self.dfs(w);
-                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
-                } else if self.on_stack[w] {
-                    self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap());
-                }
+    let mut index = vec![UNSEEN; n];
+    let mut lowlink = vec![0; n];
+    let mut on_stack = vec![false; n];
+    let mut stack = Vec::new();
+    let mut comp = vec![0; n];
+    let (mut next, mut count) = (0, 0);
+    // (vertex, position of the next neighbour to visit)
+    let mut work: Vec<(usize, usize)> = Vec::new();
+    for root in 0..n {
+        if index[root] != UNSEEN {
+            continue;
+        }
+        work.push((root, 0));
+        while let Some(&mut (v, ref mut at)) = work.last_mut() {
+            if *at == 0 {
+                index[v] = next;
+                lowlink[v] = next;
+                next += 1;
+                stack.push(v);
+                on_stack[v] = true;
             }
-
-            if self.lowlink[v] == self.indices[v].unwrap() {
-                let cid = self.comp_count;
-                self.comp_count += 1;
-                while let Some(w) = self.stack.pop() {
-                    self.on_stack[w] = false;
-                    self.comp[w] = cid;
+            if let Some(&w) = adj[v].get(*at) {
+                *at += 1;
+                if w >= n {
+                    continue;
+                }
+                if index[w] == UNSEEN {
+                    work.push((w, 0));
+                } else if on_stack[w] {
+                    lowlink[v] = lowlink[v].min(index[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                lowlink[parent] = lowlink[parent].min(lowlink[v]);
+            }
+            if lowlink[v] == index[v] {
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    comp[w] = count;
                     if w == v {
                         break;
                     }
                 }
+                count += 1;
             }
         }
     }
-
-    let mut t = Tarjan {
-        adj,
-        index: 0,
-        indices: vec![None; n],
-        lowlink: vec![0; n],
-        stack: Vec::new(),
-        on_stack: vec![false; n],
-        comp: vec![0; n],
-        comp_count: 0,
-    };
-    for v in 0..n {
-        if t.indices[v].is_none() {
-            t.dfs(v);
-        }
-    }
-
-    (t.comp, t.comp_count)
+    (comp, count)
 }
 
 /// Compute normalized Condensation-DAG topological depth for `n` nodes given directed
@@ -94,25 +91,14 @@ pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
         }
     }
 
-    fn depth_of(c: usize, dag: &[Vec<usize>], memo: &mut [Option<u32>]) -> u32 {
-        if let Some(d) = memo[c] {
-            return d;
-        }
-        let d = dag[c]
-            .iter()
-            .map(|&nxt| 1 + depth_of(nxt, dag, memo))
-            .max()
-            .unwrap_or(0);
-        memo[c] = Some(d);
-        d
-    }
-
-    let mut memo = vec![None; c_n];
+    // `components` numbers sinks first, so every successor of `c` is already final.
+    let mut memo: Vec<Option<u32>> = vec![None; c_n];
     let mut max_d = 0u32;
     for c in 0..c_n {
-        max_d = max_d.max(depth_of(c, &dag, &mut memo));
+        let d = dag[c].iter().map(|&nxt| 1 + memo[nxt].unwrap_or(0)).max().unwrap_or(0);
+        memo[c] = Some(d);
+        max_d = max_d.max(d);
     }
-
     let denom = max_d.max(1) as f32;
     (0..n)
         .map(|v| memo[comp[v]].unwrap_or(0) as f32 / denom)

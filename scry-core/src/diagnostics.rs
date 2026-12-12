@@ -75,7 +75,13 @@ pub struct Diagnostics {
     pub keystones: Vec<(usize, Product<Target>)>,
     pub resurrection_hazards: Vec<(Target, Vec<usize>)>,
     pub hold_tie_breakers: Vec<(usize, Product<Resolution>)>,
+    /// Holds whose coupled dispute exceeded [`TIE_SEARCH_BUDGET`]. Their clause, if any, holds
+    /// one inclusion-minimal repair rather than every minimum-size one.
+    pub search_truncated: Vec<usize>,
 }
+/// Fixpoint evaluations spent on one coupled dispute before giving up on exhaustive search.
+/// 4096 covers every pair among 90 options and every triple among 30.
+pub const TIE_SEARCH_BUDGET: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Resolution {
     Pin(usize),
@@ -301,6 +307,7 @@ impl Circuit {
         }
         let mut visited = vec![false; count];
         let mut clauses = vec![];
+        let mut truncated = false;
         for &root in if split {
             &deps[gate][..]
         } else {
@@ -338,9 +345,20 @@ impl Circuit {
                 }
             };
             let mut alternatives = vec![];
-            for k in 1..=local.len() {
+            // Exact smallest-cardinality search, capped. Settling is not monotone in the fix set,
+            // so nothing short of enumeration proves minimum size; past the cap we fall back to
+            // one verified, inclusion-minimal repair and say so in `search_truncated`.
+            let mut trials = 0usize;
+            let mut exhausted = false;
+            'sizes: for k in 1..=local.len() {
                 let mut idx: Vec<_> = (0..k).collect();
                 loop {
+                    trials += 1;
+                    if trials > TIE_SEARCH_BUDGET {
+                        exhausted = true;
+                        alternatives.clear();
+                        break 'sizes;
+                    }
                     let fixes: Vec<_> = idx.iter().map(|&i| local[i]).collect();
                     if settles(&fixes) {
                         alternatives.push(fixes)
@@ -357,10 +375,31 @@ impl Circuit {
                     break;
                 }
             }
+            if exhausted {
+                truncated = true;
+                if settles(&local) {
+                    let mut keep = local.clone();
+                    let mut i = 0;
+                    while i < keep.len() {
+                        let dropped = keep.remove(i);
+                        if !settles(&keep) {
+                            keep.insert(i, dropped);
+                            i += 1;
+                        }
+                    }
+                    alternatives.push(keep);
+                }
+            }
             if alternatives.is_empty() {
+                if truncated {
+                    out.search_truncated.push(gate);
+                }
                 return;
             }
             clauses.push(DisputeClause { alternatives });
+        }
+        if truncated {
+            out.search_truncated.push(gate);
         }
         if !clauses.is_empty() {
             out.hold_tie_breakers.push((gate, Product::new(clauses)))
@@ -396,11 +435,15 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
         }
     }
     let mut source = vec![false; base.len()];
+    // Indices come from parsers, but `ProofStrand` fields are public: ignore dangling ones
+    // exactly as `Circuit::new` does.
     for l in &p.links {
-        source[l.from] = true
+        if l.from < base.len() && l.to < base.len() {
+            source[l.from] = true
+        }
     }
     for t in &p.tethers {
-        if !t.dead_end {
+        if !t.dead_end && t.node_id < base.len() && t.outpost_id < c.tethers.len() {
             source[t.node_id] = true
         }
     }
@@ -525,5 +568,174 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Deterministic pseudo-random argument graph as a `scry-trace/1` document.
+    fn random_trace(seed: u64, n: usize, posts: usize) -> ProofStrand {
+        let mut x = seed.wrapping_mul(0x9e3779b97f4a7c15) | 1;
+        let mut next = move |m: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % m as u64) as usize
+        };
+        let outposts: Vec<_> = (0..posts).map(|i| format!(r#"{{"id":"o{i}"}}"#)).collect();
+        let mut nodes = vec![];
+        let mut links = vec![];
+        for i in 0..n {
+            let kind = match next(9) {
+                0 => "Qed",
+                1 => "Hole",
+                _ => "Auto",
+            };
+            let tether = if posts > 0 && next(3) == 0 {
+                format!(r#","tethers":["o{}"]"#, next(posts))
+            } else {
+                String::new()
+            };
+            nodes.push(format!(r#"{{"id":"x{i}","kind":"{kind}"{tether}}}"#));
+            if i > 0 {
+                for _ in 0..next(3) {
+                    let (j, style) = (next(i), if next(3) == 0 { "opposes" } else { "supports" });
+                    links.push(format!(r#"{{"from":"x{j}","to":"x{i}","style":"{style}"}}"#));
+                }
+                if next(6) == 0 {
+                    links.push(format!(r#"{{"from":"x{i}","to":"x{}","style":"opposes"}}"#, next(i)));
+                }
+            }
+        }
+        let raw = format!(
+            r#"{{"format":"scry-trace/1","outposts":[{}],"nodes":[{}],"links":[{}]}}"#,
+            outposts.join(","),
+            nodes.join(","),
+            links.join(",")
+        );
+        crate::parse_scry_trace_json("random", &raw).unwrap()
+    }
+
+    fn expand(p: &Product<Target>) -> std::collections::BTreeSet<Vec<Target>> {
+        let mut out = vec![vec![]];
+        for c in &p.clauses {
+            out = out
+                .iter()
+                .flat_map(|head: &Vec<Target>| {
+                    c.alternatives.iter().map(move |alt| {
+                        let mut v = head.clone();
+                        v.extend(alt);
+                        v.sort();
+                        v
+                    })
+                })
+                .collect();
+        }
+        out.into_iter().collect()
+    }
+
+    /// The 16-partners-per-solve packing must agree with one scenario per solve, in particular
+    /// when the number of targets is a multiple of 16 or exceeds one 64-lane word.
+    #[test]
+    fn packed_pair_cuts_match_one_scenario_per_solve() {
+        let mut sizes = std::collections::BTreeSet::new();
+        for seed in 1..=40u64 {
+            let n = 6 + (seed as usize * 13) % 120;
+            let p = random_trace(seed, n, (seed as usize) % 5);
+            let c = Circuit::new(&p);
+            let base = c.solve(&[], &[]);
+            let d = audit(&p, Scope::Full);
+            // Recover the candidate list exactly as `audit` builds it.
+            let mut source = vec![false; n];
+            p.links.iter().for_each(|l| source[l.from] = true); // parser output is in range
+            p.tethers.iter().filter(|t| !t.dead_end).for_each(|t| source[t.node_id] = true);
+            let mut targets: Vec<_> = (0..p.outposts.len())
+                .filter(|&o| !c.tethers[o].is_empty())
+                .map(Target::Outpost)
+                .collect();
+            for a in &p.nodes {
+                if !(a.dead_end && !c.participant[a.id])
+                    && !a.open_hole
+                    && (c.participant[a.id] || source[a.id])
+                {
+                    targets.push(Target::Node(a.id))
+                }
+            }
+            sizes.insert(targets.len());
+            let fails = |i: usize, inj: &[(Target, u64, u64)]| c.solve(inj, &[])[i].yes & 1 == 0;
+            for (i, product) in &d.keystones {
+                let i = *i;
+                assert!(base[i].yes != 0);
+                let usable: Vec<_> = targets.iter().copied().filter(|&t| t != Target::Node(i)).collect();
+                let single: Vec<bool> = usable
+                    .iter()
+                    .map(|&t| fails(i, &[(t, 1, 0)]) || fails(i, &[(t, 0, 1)]))
+                    .collect();
+                let mut want = std::collections::BTreeSet::new();
+                for (a, &ta) in usable.iter().enumerate() {
+                    if single[a] {
+                        want.insert(vec![ta]);
+                        continue;
+                    }
+                    for (b, &tb) in usable.iter().enumerate().skip(a + 1) {
+                        let modes = [(1, 0), (0, 1)];
+                        if !single[b]
+                            && modes.iter().any(|&ma| {
+                                modes.iter().any(|&mb| fails(i, &[(ta, ma.0, ma.1), (tb, mb.0, mb.1)]))
+                            })
+                        {
+                            let mut v = vec![ta, tb];
+                            v.sort();
+                            want.insert(v);
+                        }
+                    }
+                }
+                assert_eq!(expand(product), want, "seed {seed} verdict {i}");
+            }
+        }
+        assert!(sizes.iter().any(|&k| k > 64), "no case exceeded one word: {sizes:?}");
+        assert!(sizes.iter().any(|&k| k % 16 == 1 || k % 16 == 0), "{sizes:?}");
+    }
+
+    /// A coupled dispute that needs many simultaneous fixes must not enumerate 2^N subsets.
+    #[test]
+    fn coupled_dispute_search_is_bounded() {
+        // `s` and `z` attack each other and each needs thirteen unconfirmed inputs, so the
+        // cheapest way to decide the Hold takes fourteen simultaneous fixes out of twenty-eight.
+        let pins: Vec<_> = (0..26)
+            .map(|i| format!(r#"{{"id":"p{i}","meta":{{"truth":"unknown"}}}}"#))
+            .collect();
+        let sup: Vec<_> = (0..26)
+            .map(|i| format!(r#"{{"from":"p{i}","to":"{}"}}"#, if i % 2 == 0 { "s" } else { "z" }))
+            .collect();
+        let raw = format!(
+            r#"{{"format":"scry-trace/1","nodes":[{},{{"id":"z"}},{{"id":"s"}},
+                {{"id":"h","kind":"Hole"}}],
+               "links":[{},{{"from":"s","to":"z","style":"opposes"}},{{"from":"z","to":"s","style":"opposes"}},
+                {{"from":"s","to":"h"}}]}}"#,
+            pins.join(","),
+            sup.join(",")
+        );
+        let p = crate::parse_scry_trace_json("coupled", &raw).unwrap();
+        let t = std::time::Instant::now();
+        let d = audit(&p, Scope::Full);
+        assert!(t.elapsed().as_secs() < 5, "search took {:?}", t.elapsed());
+        assert_eq!(d.search_truncated, vec![28]);
+        assert_eq!(d.hold_tie_breakers.len(), 1);
+        assert_eq!(d.hold_tie_breakers[0].1.clauses[0].alternatives[0].len(), 14);
+        // Whatever is reported must really settle the Hold.
+        let c = Circuit::new(&p);
+        for (gate, product) in &d.hold_tie_breakers {
+            let fixes: Vec<_> = product.clauses.iter().flat_map(|c| c.alternatives[0].clone()).collect();
+            let s = c.solve(&[], &fixes);
+            assert!(s[*gate].yes | s[*gate].no != 0);
+        }
+    }
+
+    #[test]
+    fn out_of_range_links_and_tethers_are_ignored() {
+        let mut p = random_trace(3, 12, 2);
+        p.links.push(crate::Link { from: 999, to: 0, style: LinkStyle::Opposes });
+        p.links.push(crate::Link { from: 0, to: 999, style: LinkStyle::Supports });
+        p.tethers.push(crate::Tether { node_id: 999, outpost_id: 0, dead_end: false });
+        p.tethers.push(crate::Tether { node_id: 0, outpost_id: 999, dead_end: false });
+        let _ = audit(&p, Scope::Full);
     }
 }

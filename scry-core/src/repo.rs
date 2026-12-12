@@ -310,26 +310,38 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         }
     }
 
-    // Build transitive rename map `old_path -> final_head_path` so pre-split churn
-    // (e.g. `src/core/*` -> `crates/summonr-core/src/core/*`) folds into the current module.
-    let mut rename_map: HashMap<String, String> = HashMap::new();
-    for c in &raw_commits {
-        for (old_opt, new_path, _, _) in &c.changes {
-            if let Some(old_p) = old_opt {
-                if old_p != new_path {
-                    for target in rename_map.values_mut() {
-                        if target == old_p {
-                            *target = new_path.clone();
-                        }
-                    }
-                    rename_map.insert(old_p.clone(), new_path.clone());
-                }
+    // Give every file one identity across renames, assigned in commit order, so pre-split churn
+    // (e.g. `src/core/*` -> `crates/summonr-core/src/core/*`) folds into the final path. A path
+    // name is only an alias while a file lives there: a file created later at a vacated path is
+    // a new file, not more history for the one that moved away.
+    {
+        let mut live: HashMap<String, usize> = HashMap::new();
+        let mut final_name: Vec<String> = Vec::new();
+        let mut ids: Vec<Vec<usize>> = Vec::with_capacity(raw_commits.len());
+        for c in &raw_commits {
+            let mut row = Vec::with_capacity(c.changes.len());
+            for (old_opt, new_path, _, _) in &c.changes {
+                let moved = old_opt
+                    .as_ref()
+                    .filter(|old| *old != new_path)
+                    .and_then(|old| live.remove(old));
+                let id = moved.or_else(|| live.get(new_path).copied()).unwrap_or_else(|| {
+                    final_name.push(String::new());
+                    final_name.len() - 1
+                });
+                live.insert(new_path.clone(), id);
+                final_name[id].clone_from(new_path);
+                row.push(id);
+            }
+            ids.push(row);
+        }
+        for (c, row) in raw_commits.iter_mut().zip(ids) {
+            for (change, id) in c.changes.iter_mut().zip(row) {
+                change.1.clone_from(&final_name[id]);
             }
         }
     }
-    let resolve_path = |p: &str| -> String {
-        rename_map.get(p).cloned().unwrap_or_else(|| p.to_string())
-    };
+    let resolve_path = |p: &str| -> String { p.to_string() };
 
     // Assign stable IDs to every canonical module encountered across history.
     let mut mod_ids: BTreeMap<String, usize> = BTreeMap::new();
@@ -688,6 +700,10 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         .arg("-C")
         .arg(repo_path)
         .args([
+            // Without this git C-quotes non-ASCII paths (`"caf\303\251.rs"`), which then match
+            // neither the working tree nor `ls-tree`.
+            "-c",
+            "core.quotePath=false",
             "log",
             &limit,
             "--numstat",
@@ -721,13 +737,12 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
     if let Ok(ls_out) = Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args(["ls-tree", "-r", "--name-only", "HEAD"])
+        .args(["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "HEAD"])
         .output()
     {
         if ls_out.status.success() {
             let head_files: HashSet<String> = String::from_utf8_lossy(&ls_out.stdout)
                 .lines()
-                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from)
                 .collect();

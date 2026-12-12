@@ -235,7 +235,7 @@ pub fn digest_check_diff_json(
     let diff_out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo_root)
-        .args(["diff", "--name-only", &diff_spec])
+        .args(["-c", "core.quotePath=false", "diff", "--name-only", &diff_spec])
         .output()
         .map_err(|e| format!("failed to run git diff: {e}"))?;
     let touched: HashSet<String> = if diff_out.status.success() {
