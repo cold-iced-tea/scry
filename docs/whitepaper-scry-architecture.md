@@ -24,25 +24,27 @@ The following statements are frequently made about Scry. Each is checked against
 
 | Claim | Status in code | Where |
 | --- | --- | --- |
-| "60+ fps `wgpu` cockpit" | The viewer is a GPUI 2D painter driven by a 16 ms timer. `wgpu` renders only the Hodge terrain floor, offscreen, read back to CPU and cached. No frame rate is measured anywhere in the repository. | `scry/src/main.rs:382`, `scry/src/repo_view.rs:124`, `scry/src/terrain.rs` |
-| "~300-token symbolic Scene DOM" | True of the **compact digest** (234 and 290 tokens measured). The document named `scry-dom/1` is the *full* export and measured 41,760–47,608 tokens on the same inputs. | `docs/pressure.md`, `scry-core/src/digest.rs` |
-| "100× reduction vs. raw traces" | Not supported. Compact vs. full DOM is 178×. Compact vs. raw span log is 11× (179.3 vs. 1,989.9 mean tokens). | `docs/pressure.md`, `docs/benchmarks/topographic-assays.md` |
-| "Directed β₁ persistent homology" | Undirected $\mathbb{Z}_2$ $H_1$ of a flag complex, plus a separate depth-bounded directed-cycle search whose "persistence" values are fixed constants (0.94, 0.86, 0.78). No directed homology theory is implemented. | `scry-core/src/persistence.rs` |
-| "$k=12$ nearest state-return edges, $\varepsilon_{\max}=0.45$" | All pairs are compared ($O(n^2)$); the admission threshold is Jaccard distance $<0.48$; `eps_max = 0.92` caps triangle weights. | `scry-core/src/persistence.rs` |
-| "< 5 ms" homology | No benchmark of the homology routine exists. The module comment says `<1 ms`; neither figure is measured. | — |
+| "60+ fps `wgpu` cockpit" | The viewer is a GPUI 2D painter driven by a 16 ms timer. `wgpu` renders only the Hodge terrain floor, offscreen, read back to CPU and cached. No frame rate is measured anywhere in the repository. | `scry/src/main.rs`, `scry/src/repo_view.rs`, `scry/src/terrain.rs` |
+| "~300-token symbolic Scene DOM" | True of the **compact digest**: 273 and 329 tokens on the two review fixtures, 110.6 mean on the Assay 1 corpus. The document named `scry-dom/1` is the *full* export and measured 41,653–47,357 tokens on the same fixtures. | `docs/pressure.md`, `scry-core/src/digest.rs` |
+| "100× reduction vs. raw traces" | Not supported. Compact vs. full DOM is 144–153×. Compact vs. raw span log is 18× (110.6 vs. 1,989.9 mean tokens). | `docs/pressure.md`, `docs/benchmarks/topographic-assays.md` |
+| "Directed β₁ persistent homology" | Undirected $\mathbb{Z}_2$ $H_1$ of a flag complex, plus a separate depth-bounded directed-cycle search whose "persistence" values are fixed, named constants (`SCORE_CYCLE` 0.94, `SCORE_TWO_CYCLE` 0.86, `SCORE_HELIX` 0.78). No directed homology theory is implemented; the module comment now says so. | `scry-core/src/persistence.rs` |
+| "$k=12$ nearest state-return edges, $\varepsilon_{\max}=0.45$" | Every pair of steps sharing a token is compared, through an inverted index (worst case still $O(n^2)$); the admission threshold is Jaccard distance $<0.48$; `eps_max = 0.92` caps triangle weights. | `scry-core/src/persistence.rs` |
+| "< 5 ms" homology | Measured, and false on the review fixtures: 9.1–9.5 ms at 203–236 nodes. A chain of 250 distinct steps takes 0.5 ms, 1,000 takes 9.8 ms, 4,000 takes 270 ms. | `docs/pressure.md`, `scry-core/examples/pressure.rs` |
 | "Helmholtz-Hodge with $\nabla\times\mathbf{A}$" | A graph Hodge-style split on the state-transition multigraph: gradient by a Poisson solve; a "circulation" part by a second Poisson solve on intra-SCC edges; residual called harmonic. No 2-cells and no vector potential are constructed. | `scry-core/src/terrain.rs` |
 | "Morse-Smale separatrix ridges" | No Morse-Smale complex. The ridge is the 0.55 level set of normalized outcome entropy. | `scry-core/src/terrain.rs`, `scry/src/terrain.wgsl` |
 | "Provenance semirings" | Not implemented. The evaluator is a 64-lane bit-parallel Strong Kleene grounded labelling. | `scry-core/src/diagnostics.rs` |
-| "Incremental … sub-50 µs counterfactuals" | Each counterfactual is a full re-solve from scratch. The only measurement is of the *entire* inverse audit: 24–179 µs on 192-job fixtures. A single counterfactual is not timed in isolation. | `scry-core/src/diagnostics.rs`, `docs/pressure.md` |
+| "Incremental … sub-50 µs counterfactuals" | Not incremental: each counterfactual is a full re-solve from scratch. The latency is real: 3.9–5.4 µs for one query, 26–186 µs for the entire inverse audit, on 203–236-node fixtures. | `scry-core/src/diagnostics.rs`, `docs/pressure.md` |
 | "Minimal cut-sets" | Exact for cardinality 1 and 2 only. Larger cuts are not searched. | `scry-core/src/diagnostics.rs` |
 | "Fiedler $\mathbf{v}_2$ × DAG depth" layout | True of the **Mapper Cloud** mode (with $\mathbf{v}_3$ as the third axis). The Voronoi floor is seeded by a Hilbert curve over lexicographic name rank, not by the Fiedler vector. | `scry-core/src/repo.rs`, `scry-core/src/voronoi.rs` |
 | "Vitrification metrics ranking modules for zero-mana transmutation" | Not implemented. No such ranking, and no occurrence of "transmut" in either crate's source. | — |
 | "van Wijk & Nuij logarithmic Focus-Fly" | A 0.52 s smoothstep interpolation with a parabolic distance lift. Not the optimal zoom-pan path of that paper. | `scry/src/repo_view.rs` |
-| "BVH distance-scaled WASD" | Speed scales with distance to the nearest module, found by a linear scan. There is no BVH. | `scry/src/repo_view.rs:114` |
-| "3-tier hysteretic semantic LOD" | Three tiers exist. The tier variable is computed and unused (`_lod`); the pill threshold in code is 16 px (documentation says 18 px); there is no hysteresis on the tier. | `scry-core/src/repo.rs` |
-| "Payload-free" DOM | The compact digest carries only identifiers and numbers. The full digest/DOM and the interrupts carry titles, labels and outpost names. | `scry-core/src/digest.rs`, `scry-core/src/watch.rs` |
-| "Taint flare" detection | No dedicated detector in the serializers. Quarantined/abstained/unverified/pruned nodes are excluded from argumentation at parse time. | `scry-core/src/lean.rs:253` |
-| Fiedler sign-lock across commits | `fiedler_vector` accepts a previous vector, but every caller passes `None`. | `scry-core/src/graph_math.rs`, `repo.rs`, `house.rs` |
+| "BVH distance-scaled WASD" | Speed scales with distance to the nearest module, found by a linear scan. There is no BVH. | `scry/src/repo_view.rs` |
+| "3-tier hysteretic semantic LOD" | True as of this revision. `LodTier` (`Texton`, `Pill`, `Unfold`) is decided per module with Schmitt-trigger bands (pill on at 18 px, off at 15 px; proximity unfold on within depth 820, off beyond 900) and the layout branches on it. Previously the tier was computed into an unused variable. | `scry-core/src/boundary.rs`, `scry-core/src/repo.rs` |
+| "Payload-free" DOM | True of the compact digest, which is built from a redacted digest and carries indices and numbers only (not even `state_id`). True of the full digest/DOM and of interrupts only with `--redacted`; by default they carry titles, labels and outpost names. A test plants sentinel strings in every producer field and checks none survives. | `scry-core/src/digest.rs`, `scry-core/src/watch.rs`, `scry-core/tests/query.rs` |
+| "Taint flare" detection | `taint_roots` reports, for each rejected (quarantined, abstained, unverified or pruned) node, the sources at the head of the support chains that fed it. It depends on the producer marking the node rejected; Scry does not infer taint from content. | `scry-core/src/diagnostics.rs`, `scry-core/src/lean.rs` |
+| Fiedler sign-lock across commits | True as of this revision. `RepoAtlas::spectrum_at` computes one spectrum per commit, each warm-started from and sign-aligned to the previous frame; frame 0 and the house analyzer use a canonical sign (largest-magnitude entry positive). Each eigenpair carries its Rayleigh quotient, residual and a `converged` flag. | `scry-core/src/graph_math.rs`, `repo.rs`, `house.rs` |
+| "`<1%` area error" Voronoi floor | Was false per cell: the smallest cells came out 5–20 times too large while the total error looked small. A Newton refinement of the weights now brings every cell within 0.5% at 12–240 modules. | `scry-core/src/voronoi.rs`, `docs/pressure.md` |
+| "Zero leader-line crossings" | An all-pairs uncrossing sweep with a pass bound. Tests find zero crossings on random and clamped inputs; that is evidence, not a proof for every input. Previously only adjacent leaders were compared and crossings survived. | `scry-core/src/boundary.rs` |
 
 ---
 
@@ -69,8 +71,8 @@ From `docs/pressure.md` (two 192-job review fixtures with 255 historical runs, `
 
 | Fixture | Compact digest tokens | Full DOM tokens | Ratio |
 | --- | ---: | ---: | ---: |
-| review-6 | 234 | 41,760 | 178× |
-| review-12 | 290 | 47,608 | 164× |
+| review-6 | 273 | 41,653 | 153× |
+| review-12 | 329 | 47,357 | 144× |
 
 From `docs/benchmarks/topographic-assays.md`, Assay 1 (36 synthetic single-fault traces of 20–79 steps):
 
@@ -78,14 +80,14 @@ From `docs/benchmarks/topographic-assays.md`, Assay 1 (36 synthetic single-fault
 | --- | ---: | ---: |
 | raw span log | 1,989.9 | 3,424 |
 | last 1,024 tokens | 1,014.8 | 1,024 |
-| compact digest | 179.3 | 206 |
-| focused DOM projection | 132.5 | 353 |
+| compact digest | 110.6 | 195 |
+| focused DOM projection | 136.9 | 349 |
 
-So the compact digest is about one-eleventh the size of the raw log on that corpus, and the "40k tokens" figure belongs to Scry's own full DOM, not to a raw log. On the one example trace run for this document, the raw `scry-trace/1` file is 6,967 bytes, the full DOM 6,525 bytes and the compact digest 772 bytes: the full DOM is roughly the size of its input, because it adds derived fields while dropping free text.
+So the compact digest is about one-eighteenth the size of the raw log on that corpus, and the "40k tokens" figure belongs to Scry's own full DOM, not to a raw log. On the one example trace run for this document, the raw `scry-trace/1` file is 6,967 bytes, the full DOM 12,295 bytes (10,775 redacted) and the compact digest 891 bytes: the full DOM is larger than its input, because it adds derived fields per step and per transition.
 
 ### 1.4 What the renderer is
 
-`scry/src/terrain.rs` opens with the constraint that shapes it: "GPUI-pre on Linux accepts RenderImage, but has no external texture handle." The floor is therefore rendered to an offscreen `Bgra8UnormSrgb` target with a `Depth32Float` attachment, copied to a buffer, mapped, and handed to GPUI as a `RenderImage`. The result is cached and reused while the terrain pointer, camera and viewport size are unchanged. Everything else on screen — strands, glyphs, arches, labels, rails — is GPUI path and text painting sorted by depth on the CPU. The animation loops wake every 16 ms (`scry/src/main.rs:382`, `scry/src/repo_view.rs:124`), which targets about 60 Hz; achieved frame rate is not instrumented.
+`scry/src/terrain.rs` opens with the constraint that shapes it: "GPUI-pre on Linux accepts RenderImage, but has no external texture handle." The floor is therefore rendered to an offscreen `Bgra8UnormSrgb` target with a `Depth32Float` attachment, copied to a buffer, mapped, and handed to GPUI as a `RenderImage`. The result is cached and reused while the terrain pointer, camera and viewport size are unchanged; a failed render is cached too, so it is retried when an input changes and not on every frame. Readback rows are padded to 256 bytes and the padding is stripped; a window larger than the device texture limit is rendered at the limit and stretched. Everything else on screen — strands, glyphs, arches, labels, rails — is GPUI path and text painting sorted by depth on the CPU. The animation loops wake every 16 ms (`scry/src/main.rs`, `scry/src/repo_view.rs`), which targets about 60 Hz; achieved frame rate is not instrumented.
 
 ---
 
@@ -93,7 +95,7 @@ So the compact digest is about one-eleventh the size of the raw log on that corp
 
 ### 2.1 The `scry-trace/1` contract
 
-Parsed by `parse_scry_trace_json` (`scry-core/src/lean.rs:263`). Fields actually read:
+Parsed by `parse_scry_trace_json` (`scry-core/src/lean.rs`). Fields actually read:
 
 ```jsonc
 {
@@ -120,7 +122,7 @@ Parsed by `parse_scry_trace_json` (`scry-core/src/lean.rs:263`). Fields actually
 
 Semantics fixed by the parser:
 
-- **Rejected anchors.** A node is rejected if `meta.quarantined == true`, `meta.status == "abstained"`, `meta.quote_verified == false`, or `meta.arg_status == "pruned"` (`lean.rs:253`). A rejected node becomes a dead end, cannot be an open Hold, and links into it — and its outgoing attacks — are dropped.
+- **Rejected anchors.** A node is rejected if `meta.quarantined == true`, `meta.status == "abstained"`, `meta.quote_verified == false`, or `meta.arg_status == "pruned"` (`lean.rs`). A rejected node becomes a dead end, cannot be an open Hold, and links into it — and its outgoing attacks — are dropped.
 - **Run outcome.** `classify_outcome` (`scry-core/src/phase.rs`): status `quarantine|quarantined|abstained` → Quarantine; else any open Hole or status `held` → Hold; else any `Qed` node or status `proved` → Qed; otherwise Quarantine.
 - **State identity.** `state_key` (`scry-core/src/terrain.rs`) uses `state_id`, falling back to `step:{step_num}`. Stable `state_id`s across runs are what make an ensemble meaningful.
 
@@ -154,17 +156,17 @@ with $\lambda=0.35$ and $\varepsilon_{\max}=0.92$. The term $\lambda\phi$ is the
 1. **Kruskal forest.** A union-find pass over the sorted edges labels each edge as a tree edge (it merges two components, destroying a $\beta_0$ class) or a *creator* (it closes a cycle, creating a $\beta_1$ class).
 2. **Boundary reduction over the co-tree.** Each triangle's $\partial_2$ column is restricted to its creator edges, and columns are reduced left to right over $\mathbb{Z}_2$ by symmetric difference of sorted index lists, with the pivot being the largest remaining edge index. When a column acquires an unclaimed pivot $e$, the class born at $e$ dies at that triangle's weight.
 
-Restricting to creator edges is valid because tree edges never bound a 1-cycle on their own; it is the "twist" economy the module comment refers to. The pairing is the standard persistence pairing for $H_1$ of this filtration.
+Restricting to creator edges is valid because tree edges never bound a 1-cycle on their own. The reduction is the standard left-to-right one; no clearing ("twist") optimisation is applied. The pairing is the standard persistence pairing for $H_1$ of this filtration.
 
 3. **Representative cycle.** For a creator $(u,v)$ the reported vertex ring is the tree path from $u$ to $v$, found by breadth-first search in the Kruskal forest (`extract_tree_cycle`).
 
-Cost. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$; reduction is worst-case $O(T^2\cdot c)$ for column length $c$, and in practice near-linear on sparse traces. The $\Theta(n^2)$ Jaccard pass dominates for long traces of similar steps. **No timing of this routine is recorded in the repository.**
+Cost. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$; reduction is worst-case $O(T^2\cdot c)$ for column length $c$, and in practice near-linear on sparse traces. The token-similarity pass uses an inverted index and visits only pairs of steps that share a token; it is still quadratic when every step shares a word. Measured (`docs/pressure.md`): 9.1–9.5 ms on the 203–236-node review fixtures, where steps with similar titles form many triangles; 0.5 ms, 9.8 ms and 270 ms on plain chains of 250, 1,000 and 4,000 distinct steps. Growth is faster than linear.
 
 ### 2.4 Direction, and what "persistence" means in the output
 
 Homology over $\mathbb{Z}_2$ of an undirected complex cannot tell a feedback cycle from a reconvergent diamond: both are a 1-cycle until something fills them. Scry handles direction outside the homology, in three passes whose results are concatenated and sorted by persistence:
 
-1. **Directed feedback cycles.** A depth-first search on the directed graph of `Opposes` links plus *backward* `Supports` links (`from > to`), from each start vertex, visiting only larger-indexed vertices, and abandoning paths longer than six vertices. Each distinct vertex set found is emitted as `essential: true` with **assigned** values: birth $0.06$ and death $1.0$ (persistence $0.94$) for cycles of three or more vertices; birth $0.14$ (persistence $0.86$) for 2-cycles.
+1. **Directed feedback cycles.** A depth-first search on the directed graph of `Opposes` links plus *backward* `Supports` links (`from > to`), from each start vertex, visiting only larger-indexed vertices, and abandoning paths longer than six vertices (`MAX_CYCLE_VERTICES`). Each distinct vertex set found is emitted as `essential: true` with **assigned** values: birth $0.06$ and death $1.0$ (persistence $0.94$, `SCORE_CYCLE`) for cycles of three or more vertices; birth $0.14$ (persistence $0.86$, `SCORE_TWO_CYCLE`) for 2-cycles, including two nodes that attack each other. A directed cycle of seven or more vertices is not found by this pass.
 2. **Retry helices.** Every backward `Supports` link $t\to u$ emits the interval of nodes $[u,t]$ as `essential: true` with birth $0.22$, death $1.0$, persistence $0.78$.
 3. **Implicit returns from the reduction.** Creator edges that are not `Opposes`, have weight $\ge 0.05$ and span $\ge 2$, and touch no vertex of a cycle already found, are emitted as `essential: false` with birth equal to the edge weight and death equal to the killing triangle's weight — or $0.65$ if the class was never killed. Loops with persistence below $0.02$ are dropped.
 
@@ -278,10 +280,10 @@ From `docs/pressure.md` (release build, medians):
 
 | Runs | Steps | Old phase ms | New phase ms | Graph and mesh ms |
 | ---: | ---: | ---: | ---: | ---: |
-| 16 | 2,478 | 2.645 | 1.083 | 0.460 |
-| 64 | 9,540 | 8.354 | 1.038 | 0.752 |
-| 128 | 19,126 | 14.861 | 1.602 | 1.156 |
-| 256 | 38,254 | 27.135 | 2.477 | 1.900 |
+| 16 | 2,478 | 2.645 | 1.079 | 0.465 |
+| 64 | 9,540 | 8.354 | 1.053 | 0.758 |
+| 128 | 19,126 | 14.861 | 1.526 | 1.169 |
+| 256 | 38,254 | 27.135 | 2.713 | 1.917 |
 
 "Phase" includes both the planar field and the terrain; the last column is the Hodge solve and mesh alone.
 
@@ -345,22 +347,22 @@ Resurrection is the non-monotonic case. Removing evidence can *add* conclusions:
 
 Cut sets of size one and two are exact. **Cut sets of size three or more are not searched.**
 
-**Resurrection hazards.** A target $t$ is a hazard if poisoning it turns some currently blocked node — an open Hold or attack participant that is not IN — to IN on either lane. The output lists the nodes that would come alive.
+**Reinstatements and expiry hazards.** A target $t$ is flagged if poisoning it turns some currently blocked node — an open Hold or attack participant that is not IN — to IN on either lane. The two kinds of target mean different things and are reported under different keys. When $t$ is a node, this is a *reinstatement* in Dung's sense: defeat $t$ and what it was blocking is accepted again (`reinstatements[{target, revives}]`). When $t$ is an outpost, it is an *expiry hazard*: evidence such as a lease can lapse without anyone arguing, and when it does the nodes resting on it fall and something they were blocking — typically a write — goes live (`expiry_hazards[{outpost, anchors, revives}]`, where `anchors` are the nodes tethered to that outpost). An earlier revision mixed both under one `resurrection_hazards` list.
 
-**Hold tie-breakers.** For an UNKNOWN Hold, `ties` collects everything it transitively waits on that is itself UNKNOWN, condenses that dependency graph into strongly connected components, and treats weakly connected groups of the condensation as independent disputes. Within one dispute the options are pins and intra-component attack edges; the search tries all subsets of size $k=1,2,\dots$ and stops at the first $k$ that yields any settling subset, returning every settling subset of that size. Each dispute becomes one clause; a full repair chooses one alternative from each clause, and `total_combinations` is the product (null on `u64` overflow). A support-only dependency DAG takes a shortcut: every reachable pin is required, with no search.
+**Hold tie-breakers.** For an UNKNOWN Hold, `ties` collects everything it transitively waits on that is itself UNKNOWN, condenses that dependency graph into strongly connected components, and treats weakly connected groups of the condensation as independent disputes. Within one dispute the options are pins and intra-component attack edges; the search tries all subsets of size $k=1,2,\dots$ and stops at the first $k$ that yields any settling subset, returning every settling subset of that size. The search is capped at 4,096 candidate solves per dispute (`TIE_SEARCH_BUDGET`, enough for every pair among 90 options or every triple among 30). Past the cap it returns a single repair found greedily and then shrunk until no member can be dropped, verified by re-solving, and marks the gate `truncated`: a real repair that is inclusion-minimal, with no claim that it is a minimum one. Clauses, alternatives and their members are sorted, so the result does not depend on the order in which the producer listed links. Each dispute becomes one clause; a full repair chooses one alternative from each clause, and `total_combinations` is the product (null on `u64` overflow). A support-only dependency DAG takes a shortcut: every reachable pin is required, with no search.
 
 The factoring is the reason cost stays flat as the number of independent disputes grows. From `docs/pressure.md`, a Hold spanning $k$ independent three-cycles has $3^k$ repairs:
 
 | Independent 3-cycles | Repairs | Old solver ms | New solver ms |
 | ---: | ---: | ---: | ---: |
-| 1 | 3 | 0.022 | 0.024 |
-| 6 | 729 | 23.872 | 0.076 |
-| 9 | 19,683 | 7,294.4 (single attempt) | 0.122 |
-| 12 | 531,441 | >12,000 (timeout) | 0.179 |
+| 1 | 3 | 0.022 | 0.026 |
+| 6 | 729 | 23.872 | 0.080 |
+| 9 | 19,683 | 7,294.4 (single attempt) | 0.128 |
+| 12 | 531,441 | >12,000 (timeout) | 0.186 |
 
-These are medians of seven in-memory evaluations of the **whole** inverse audit on fixtures of 192 jobs. The same document cautions that "Connected disputes may still require exponential local search." Within one coupled dispute the subset search is $O\big(\binom{L}{k}\big)$ solves.
+These are medians of seven in-memory evaluations of the **whole** inverse audit on fixtures of 192 jobs. Within one coupled dispute the subset search is $O\big(\binom{L}{k}\big)$ solves up to the cap above; before the cap existed, a 29-node trace with two mutually attacking nodes of thirteen pins each enumerated about $2^{27}$ subsets and did not return.
 
-**On the timing claims.** Comments in `scene.rs` say `<50 µs` and the README says `<10 µs` for a single counterfactual. The only measured figures are the audit totals above (24–179 µs). A single counterfactual is two solves and is necessarily cheaper than the audit, but it has not been timed on its own.
+**On the timing claims.** A single counterfactual query is now timed on its own: 3.9, 4.6 and 5.4 µs on review-1, -6 and -12 (203–236 nodes), with `explain` at 2.8–4.2 µs (`docs/pressure.md`). The comments and README that said `<50 µs` and `<10 µs` now quote the measurement. The query is a full re-solve each time; nothing is incremental.
 
 ### 4.5 The query surface
 
@@ -372,7 +374,7 @@ These are medians of seven in-memory evaluations of the **whole** inverse audit 
 | `explain` | `--target` | `target`, `state_id`, `label`, `support`, `outposts`, `active_blockers`, `unknown` |
 | `counterfactual` | `--poison a,b` | `collapsed`, `survived`, `resurrected` |
 | `keystones` | `--target` | `verdict`, `total_combinations`, `clauses` |
-| `resurrection-hazards` | — | list of `target`, `resurrected`, `nodes` |
+| `resurrection-hazards` | — | `reinstatements[{target, revives}]`, `expiry_hazards[{outpost, anchors, revives}]` |
 | `resolve-hold` | `--gate` | `hold`, `total_combinations`, `clauses` |
 | `detect-cycles` | — | `beta1_loops`, `repeated_regions`, `suggested_checkpoint` |
 | `blast-radius <repo>` | `--file`, `[--commits N]` | Section 5.5 |
@@ -385,7 +387,7 @@ For an IN target, `explain` shrinks the support set greedily: it withholds each 
 
 ### 5.1 Indexing
 
-`index_git_repo` (`scry-core/src/repo.rs:685`) runs
+`index_git_repo` (`scry-core/src/repo.rs`) runs
 
 ```
 git -C <repo> log -n<N> --numstat -M --reverse --format=COMMIT|%h|%at|%s
@@ -393,11 +395,11 @@ git -C <repo> log -n<N> --numstat -M --reverse --format=COMMIT|%h|%at|%s
 
 and `parse_git_numstat` turns the output into a `RepoAtlas`: one `CommitFrame` per commit, each holding a `ModuleSnapshot` for every module ever seen. Details that matter:
 
-- **Rename folding.** `-M` rename specs are parsed and every path is resolved through a rename map to one canonical name before any counting, so a renamed file keeps one identity.
-- **Modules.** `module_for_path` (`repo.rs:196`) maps `crates/<name>/…` → `crates/<name>`, `panels/<name>/…` → `panels/<name>`, `src/<sub>/<file>` → `src/<sub>`, and otherwise the top-level directory; top-level files are `(root)`. Module IDs are assigned once across the whole history and never change.
+- **Rename folding.** `-M` rename specs are parsed and identity is tracked in commit order: a rename moves the file's identity to the new path, and a file later created at the vacated path is a new file. (A single global rename map, used before, merged such a file into the one that had moved away.) Git is run with `core.quotePath=false` so non-ASCII paths are not C-quoted.
+- **Modules.** `module_for_path` (`repo.rs`) maps `crates/<name>/…` → `crates/<name>`, `panels/<name>/…` → `panels/<name>`, `src/<sub>/<file>` → `src/<sub>`, and otherwise the top-level directory; top-level files are `(root)`. Module IDs are assigned once across the whole history and never change.
 - **Size.** File LOC is the running sum of added minus deleted lines, floored at zero. Binary files are skipped. For the latest frame, sizes of surviving files are corrected against `git ls-tree` at HEAD.
-- **Co-change.** Two modules touched by the same commit gain one unit of coupling; each frame keeps couplings of weight $\ge2$, the 24 heaviest. File-level pairs are counted the same way, except that commits touching more than 40 files are skipped; pairs of weight $\ge2$ are kept, the 500 heaviest.
-- **Static dependencies.** `discover_cargo_deps` reads `Cargo.toml` manifests and yields module-level `(from, to)` edges.
+- **Co-change.** Two modules touched by the same commit gain one unit of coupling; each frame keeps couplings of weight $\ge2$, the 24 heaviest. File-level pairs are counted the same way, except that commits touching more than 40 files are skipped; pairs of weight $\ge2$ are kept, ordered by weight and then path, at most 20,000. (The earlier cut at the 500 heaviest was taken from an unordered hash map, so ties at the cut varied between runs.)
+- **Static dependencies.** `discover_cargo_deps` reads `Cargo.toml` manifests with a line scanner and yields crate-level `(from, to)` edges in two lists: `static_deps` from `[dependencies]` and `[build-dependencies]` (target-specific tables and `[dependencies.name]` tables included), and `dev_deps` from `[dev-dependencies]`. `[workspace.dependencies]` declares versions and yields no edge. Scry does not resolve `use` or `mod` paths between files; multi-line inline tables are not parsed.
 
 The default history depth is 300 commits (`--commits N`).
 
@@ -407,7 +409,7 @@ The default history depth is 300 commits (`--commits N`).
 
 **Seeding.** `seed_sites_hilbert` (`scry-core/src/voronoi.rs`) sorts names lexicographically, maps rank $r$ of $n$ to $u=(r+\tfrac12)/n$, evaluates an order-8 ($256\times256$) Hilbert curve at $u$, and scales the result to 84% of the parent polygon's bounding box about its centroid. Sibling names such as `crates/summonr-*` therefore start adjacent. A 64-bit FNV-1a hash of the name is the cell's stable identifier; it does not determine position.
 
-**Solve.** `solve_voronoi_level` iterates a power diagram, up to 65 times:
+**Solve, pass one.** `solve_voronoi_level` iterates a power diagram, up to 65 times:
 
 1. Each cell is the parent polygon clipped by the half-planes $\mathbf n_{ij}\!\cdot\!\mathbf x\le b_{ij}$ of its power bisectors (Sutherland–Hodgman, neighbours sorted by distance with early pruning).
 2. Stop when $\tfrac{1}{2A}\sum_i|A_i-A_i^\ast|<0.005$ and $\max_i|A_i-A_i^\ast|/A_i^\ast<0.01$.
@@ -416,6 +418,14 @@ The default history depth is 300 commits (`--commits N`).
 5. If a cell vanished, reset its weight and cap its neighbours' weights at $0.90$ of their squared distance to it.
 
 The nearest-site search is a double loop, so one iteration is $O(k^2)$ plus clipping. The floor rectangle is $2600\times1800$ world units.
+
+**Solve, pass two.** Pass one alone does not deliver the areas. The cap in step 4 that stops a site swallowing its neighbour also stops a small cell shrinking: measured on skewed weights, the worst cell was 5.0, 8.8 and 19.7 times its target at 12, 60 and 240 modules while the normalized $L_1$ error stayed near 2%. `refine_weights` therefore holds the sites fixed and solves for the weights alone, which are now free reals (only differences matter). With $A(w)$ the cell areas,
+
+$$
+\frac{\partial A_i}{\partial w_j}=-\frac{|e_{ij}|}{2\,d_{ij}}\quad(j\sim i),\qquad \frac{\partial A_i}{\partial w_i}=\sum_{j\sim i}\frac{|e_{ij}|}{2\,d_{ij}},
+$$
+
+for cells sharing an edge of length $|e_{ij}|$ whose sites are $d_{ij}$ apart, so the Jacobian is a weighted Laplacian of the cell-adjacency graph. Each iteration solves $L\,\delta=A^\ast-A$ by preconditioned conjugate gradients and takes the largest step $w+2^{-m}\delta$ that leaves no cell below half its previous relative area and reduces $\sum_i|A_i-A_i^\ast|$. This is the damped Newton method of semi-discrete optimal transport (Kitagawa, Mérigot and Thibert 2019). An empty cell has no edges; it is first restored by the exact condition $w_i>\max_j\,(w_j-d_{ij}^2)$. Iteration stops at 1% per cell, after $\min(40,\max(8,\ 10^7/k^2))$ iterations, or when no step helps. Measured: every cell within 0.5% at 12–240 modules (0.18, 5.5 and 108 ms), within 1% at 1,500 sites (5.7 s). Convergence is what the method is expected to do, not something this implementation proves: coincident sites or a zero-area parent stop early, and the achieved error can be read back from the returned areas.
 
 **Spatial stability.** The tessellation is computed **once per atlas**, from peak weights, and stored in `RepoAtlas::voronoi_cells`. Scrubbing the timeline changes extrusion, colour and labels, never cell geometry — zero reflow follows by construction, not from a warm-started re-solve. A module whose current LOC is zero keeps its cell and is drawn as a recessed dark lot labelled `(extinct)`; the repository digest lists these as `extinct_lots`. The corollary limit: re-indexing with a different `--commits`, or after a new module appears, produces a new floor. Nothing carries cell positions from one indexing run to the next.
 
@@ -431,14 +441,14 @@ The house analyzer groups each type with its `impl` blocks into a wing, free fun
 
 ### 5.3 The Mapper Cloud
 
-Pressing `M` morphs each module from its Voronoi centroid to a three-dimensional spectral position (`layout_repo_fly`, `repo.rs:1186`):
+Pressing `M` morphs each module from its Voronoi centroid to a three-dimensional spectral position (`layout_repo_fly`, `repo.rs`):
 
 - $x = 1250\,v_2$, $z = 680\,v_3$, each plus a small deterministic jitter;
 - $y$ rises with $0.22+0.78\,d$, where $d$ is the module's normalized depth in the condensation DAG of static dependencies (`condensation_dag_depths`: Tarjan components, longest path to a leaf, leaves at 0); modules with no static edge fall back to a fixed architectural layer.
 
-$v_2,v_3$ are eigenvectors of the normalized Laplacian $L=I-D^{-1/2}AD^{-1/2}$ of a graph whose edges are static dependencies (weight 3.0) and co-changes (weight $\max(0.5,\ln w)$), each multiplied by a hub damping $1/\ln(\max(\deg u,\deg v)+2)$. `fiedler_vector` (`scry-core/src/graph_math.rs`) uses 64 rounds of power iteration on $D^{-1/2}AD^{-1/2}+I$ deflated against the trivial eigenvector $\sqrt{d_i}$; `spectral_v2_v3` runs 56 more rounds deflated against both. Results are scaled to $[-1,1]$. A 12-round minimum-distance repulsion in the $xz$ plane then separates coincident modules without changing $y$.
+$v_2,v_3$ are eigenvectors of the normalized Laplacian $L=I-D^{-1/2}AD^{-1/2}$ of a graph whose edges are static dependencies (weight 3.0) and co-changes (weight $\max(0.5,\ln w)$), each multiplied by a hub damping $1/\ln(\max(\deg u,\deg v)+2)$. `spectrum` (`scry-core/src/graph_math.rs`) runs power iteration on $D^{-1/2}AD^{-1/2}+I$ deflated against the trivial eigenvector $\sqrt{d_i}$ for $v_2$, and against both for $v_3$, until the residual $\lVert Lv-\lambda v\rVert_2$ with $\lambda=v^\top Lv$ falls below $10^{-4}$ or 2,000 iterations pass. Each eigenpair is returned with $\lambda$, the residual, the iteration count and a `converged` flag. Isolated vertices get zero rows. Results are scaled to $[-1,1]$. A 12-round minimum-distance repulsion in the $xz$ plane then separates coincident modules without changing $y$.
 
-Two cautions. Power iteration with a fixed round count converges slowly when $\lambda_2\approx\lambda_3$, and no residual is checked. And the sign-lock argument of `fiedler_vector` is passed `None` by every caller, so the axis can mirror between commits.
+Two properties, both tested. *Honest convergence*: when $\lambda_2\approx\lambda_3$ power iteration is slow and any vector in the eigenspace is as good as another; the solver then returns `converged: false` with the residual it reached, and on a disconnected graph it returns a zero eigenvalue. *Stable orientation*: an eigenvector is defined up to sign, so `RepoAtlas::spectrum_at` computes one spectrum per commit, warm-starts each from the previous frame and flips it to have non-negative inner product with that frame; frame 0 takes a canonical sign (largest-magnitude entry positive). Spectra are computed once per atlas and cached; an earlier revision ran the eigen-solve on every rendered frame with no sign reference, so the cloud could mirror between commits. Sign-locking does not help when two eigenvalues cross between commits: the axes can then swap, and nothing detects that.
 
 ### 5.4 Ghost arches
 
@@ -452,9 +462,11 @@ Static edges are module-level `Cargo.toml` dependencies, so within one crate eve
 
 ### 5.5 Blast radius and diff gates
 
-`compute_repo_blast_radius` (`repo.rs:123`) for a source module returns: direct reverse static dependents; transitive reverse dependents by breadth-first search; and ghost peers — co-change partners with no static pair that are not already in the first two sets. `scry query blast-radius` adds the file's own co-change partners. In the viewer this is `Alt-Click` / `x` on a module.
+`compute_repo_blast_radius` for a source module returns: direct reverse static dependents; transitive reverse dependents by breadth-first search; `dev_dependents`, modules whose only path to the source or to one of its dependents is a `[dev-dependencies]` edge (their tests can break, their shipped code cannot); and ghost peers — co-change partners with no static or dev pair that are not already in the other sets. In the viewer this is `Alt-Click` / `x` on a module.
 
-`scry dom check-diff [--base REF] [--min-weight W]` emits `scry-check-diff/1` for the files changed since `REF`: two hard gates (`crate_cycles`, `non_dev_test_support_leaks`) that set `ok` and the exit status, and ranked *omens* — files not in the diff, ordered by their summed co-commit count with files that are.
+**One ranking.** `scry query blast-radius` and `scry dom check-diff` both call `rank_co_changes`: for each file $u$ outside the touched set $\Delta$, $\operatorname{score}(u)=\sum_{t\in\Delta}\operatorname{co}(t,u)$ over pairs with $\operatorname{co}\ge$ `min_weight`, ordered by score and then path. A test builds a repository, touches one file, and checks that the two commands return the same list. This is a raw co-occurrence count with no normalisation for how often either file changes.
+
+`scry dom check-diff [--base REF] [--min-weight W]` emits `scry-check-diff/1` for the files changed since `REF`: two hard gates (`crate_cycles`, `non_dev_test_support_leaks`) that set `ok` and the exit status, and the eight top-ranked *omens* from the ranking above. The cycle gate reads shipping edges only, since Cargo permits a cycle that closes through a dev-dependency; before the two lists were separated such a cycle failed the gate. The leak gate flags `test-support` in any table that ships (normal, build, target-specific, or `[dependencies.name]`) in every manifest the indexer reads, and ignores comments.
 
 ### 5.6 Freshness patina
 
@@ -464,7 +476,7 @@ $$
 p(\Delta t)=\operatorname{clamp}\!\Big(\frac{1}{1+0.65\,\ln(1+\Delta t)},\ 0.06,\ 1\Big),
 $$
 
-and $0.05$ if it was not touched in the window (`repo.rs:1902–1907`). This logarithmic cooling feeds the colour model of Section 6.2.
+and $0.05$ if it was not touched in the window (`repo.rs`). This logarithmic cooling feeds the colour model of Section 6.2.
 
 ### 5.7 Not implemented: vitrification ranking
 
@@ -511,9 +523,9 @@ The ink flips polarity at $L_{\rm plate}>0.54$, i.e. $q>0.6$, $p>0.734$: a fresh
 1. **Side assignment** with a Schmitt trigger: an anchor within $\pm0.08$ of the viewport width of the centre keeps its previous side.
 2. **Ordering**: start from last frame's rank; bubble adjacent labels only if the lower anchor is more than 8 px above the upper, or is above it and the leaders would cross.
 3. **Positions** by pool-adjacent-violators isotonic regression on $z_k=y_k^\ast-k\,h_{\rm slot}$, where $y_k^\ast=(y_k+3Y_k^{\rm prev})/4$ blends the anchor with last frame's slot; then forward and backward clamps keep one slot of separation inside the rail bounds.
-4. **Crossing sweep**: for at most $2m$ passes, any adjacent pair whose leaders intersect swaps labels while keeping the two slot positions.
+4. **Crossing sweep**: for at most $m^2+1$ passes, *any* pair on a rail whose leaders intersect swaps labels while keeping the two slot positions.
 
-Stages 1–3 make the layout temporally stable; stage 4 removes crossings between adjacent leaders. The sweep is bounded, and the code asserts termination by a convexity argument in a comment; there is no test that checks zero crossings over all pairs.
+Stages 1–3 damp frame-to-frame movement; stage 4 removes crossings. Uncrossing two segments shortens their total length, so the sweep cannot cycle, and the pass bound makes termination unconditional. A property test checks every pair of leaders on random and on clamped (crowded) rails and finds none crossing; an earlier revision compared only adjacent leaders and left four crossings in the first random case. The bound is not a proof that every input reaches zero crossings within it.
 
 ### 6.4 Cameras
 
@@ -539,13 +551,13 @@ $$
 
 with $\ell$ the module's share of the largest module's LOC and $s$ its projection scale. The sublinear exponent compensates for the underestimation of area; the damped scale keeps perspective from overwhelming the size encoding.
 
-| Tier | Condition in code | Shown |
-| --- | --- | --- |
-| 0 | otherwise | one category glyph: `■` core, `◆` authority, `▲` UI, `✚` tests, `○` docs, `●` other |
-| 1 | $r_{\rm px}\ge16$ | pill badges for files, culled against already-placed screen rectangles, nearest first |
-| 2 | the focused module, else the single nearest module within depth 820 | files and up to three public symbols each; in terrain mode the selected file opens into its house floorplan |
+| Tier (`LodTier`) | Enter | Leave | Shown |
+| --- | --- | --- | --- |
+| `Texton` | — | — | one category glyph: `■` core, `◆` authority, `▲` UI, `✚` tests, `○` docs, `●` other |
+| `Pill` | $r_{\rm px}\ge18$ | $r_{\rm px}<15$ | the glyph plus a name caption, unless a rail label already names the module |
+| `Unfold` | the focused module; else the nearest module within depth 820 | that module recedes beyond 900, or a rival is nearer by more than the band | files and up to three public symbols each; in terrain mode the selected file opens into its house floorplan |
 
-The tier is assigned to a variable named `_lod` that is not read afterwards; what is drawn follows from the same conditions evaluated inline. The function's own doc comment gives thresholds of 18 and 56 px, which the code does not use, and no hysteresis is applied to the tier. Hysteresis does exist elsewhere: in rail side assignment and rail ordering (Section 6.3).
+`BoundaryState::lod_tier` keeps each module's previous tier and applies the bands as a Schmitt trigger, so a module hovering at a threshold does not flicker between tiers; `unfold_by_proximity` does the same for which single module is unfolded. The layout branches on the returned tier. Tests cover the dead band, two near-equidistant modules, and that rendering differs by tier. In an earlier revision the tier was computed into an unused variable, the thresholds in the comment did not match the code, and tiers 0 and 1 drew the same thing.
 
 ---
 
@@ -557,38 +569,49 @@ The tier is assigned to a variable named `_lod` that is not read afterwards; wha
 | --- | --- | --- |
 | `scry-digest/1` (`kind: trace`) | `scry digest trace FILE [--ensemble DIR]` | full structural export |
 | `scry-dom/1` | `scry dom trace FILE …` | **the same object** with the `format` string replaced (`trace_export`, `digest.rs`) |
-| `scry-digest/1` compact | `scry digest --compact …`, `scry query digest` | the ~300-token summary |
+| `scry-digest/1` compact | `scry digest --compact …`, `scry query digest` | the 100–330-token summary, always payload-free |
 | `scry-digest/1` (`kind: repo`) | `scry digest repo [PATH] [--focus MOD] [--focus-file FILE]` | repository summary |
 | `scry-check-diff/1` | `scry dom check-diff` | diff gates and omens |
 | `scry-interrupt/1` | `scry watch` | mid-run alerts |
 
 ### 7.2 Compact trace digest
 
-Built by `compact_trace` (`scry-core/src/digest.rs`). Actual output for `examples/constellation-paradox.scry-trace.json` against the built-in 40-run demonstration ensemble:
+Built by `compact_trace` (`scry-core/src/digest.rs`) from a *redacted* full digest, so it cannot contain producer text. Actual output for `examples/constellation-paradox.scry-trace.json` against the built-in 40-run demonstration ensemble:
 
 ```json
 {"format":"scry-digest/1","status":"held","steps":15,
- "active_step":{"node_id":14,"state_id":"n_paradox_hole","potential_phi":-0.016,
-                "curl_density":0.0,"basin_fate_entropy":0.0,"crossed_separatrix":false},
- "ashby_phase":{"runs":41,"qed":22,"hold":12,"quarantine":7,"vortices":3,"gravity_wells":1},
- "bay_count":3,
+ "active_step":{"node_id":14,"potential_phi":-0.016,"curl_density":0.0,
+                "basin_fate_entropy":0.0,"crossed_separatrix":false},
+ "bay_count":3,"loops_total":1,"open_holds":[14],
+ "taint":[{"rejected":4,"roots":[4]},{"rejected":10,"roots":[10]}],
  "diagnostics":{
    "keystones":{"count":3,"verdicts":[7,8]},
-   "resurrection_hazards":{"count":8,"targets":["o0","o3","o4"]},
+   "reinstatements":{"count":4,"targets":["n7","n11","n12"]},
+   "expiry_hazards":[{"outpost":"o0","anchors":[2,7,8],"revives":[6]},
+                     {"outpost":"o3","anchors":[11,14],"revives":[12]}],
+   "expiry_hazards_total":4,
    "hold_tie_breakers":{"count":3,"gates":1,
      "examples":[{"hold":14,"total_combinations":3,"clauses":[{"cycle":[11,12,13]}]}]}},
+ "ashby_phase":{"runs":41,"qed":22,"hold":12,"quarantine":7,"vortices":3,"gravity_wells":1},
  "bays":[[-0.0,0.0,0.0,false],[0.004,0.0,0.0,false],[-0.003,0.091,0.0,false]]}
 ```
 
 Field rules:
 
-- `active_step` is the last serialized node with its three Hodge scalars and crossing flag.
-- `keystones.count` and `hold_tie_breakers.count` are **sums of `total_combinations`** (null on overflow), not list lengths; `verdicts` lists at most six; hazard `targets` at most three.
+- **Absent means none.** A section with nothing to report is omitted, and `ashby_phase` and `bays` appear only when there is an ensemble of more than one run. A `<key>_total` appears only when the list beside it was cut short.
+- `active_step` is the last serialized node with its three Hodge scalars and crossing flag. It has no `state_id`; nodes are named by index throughout.
+- `loops` lists up to three persistence loops as `{persistence, essential, nodes}`; a run of more than four consecutive indices is written `span: [first, last]`, and a loop of more than twelve vertices as `first_nodes`. A loop already spelled out as a Hold's `cycle` clause is not repeated (above, the one loop is the clause `[11,12,13]`, so only `loops_total` appears).
+- `open_holds` lists up to six open Hold nodes.
+- `taint` lists up to three `{rejected, roots}`: a rejected node and the sources at the head of the support chains feeding it. A rejected node with nothing upstream is its own root, as in both entries above.
+- `keystones.count` and `hold_tie_breakers.count` are **sums of `total_combinations`** (null on overflow), not list lengths; `verdicts` lists at most six.
+- `reinstatements` gives a count and up to three targets; `expiry_hazards` gives up to two full entries, because the anchor and the revived node are the answer to "what goes live if this lapses".
 - A clause whose alternatives are single attack edges forming a ring is abbreviated `{"cycle":[a,b,c]}`, meaning "withdraw any one of $a\to b$, $b\to c$, $c\to a$."
-- Hold examples are added while their serialized size stays within 350 bytes; an over-budget gate is replaced by `{"hold","total_combinations","query":"resolve-hold"}`, which tells the reader which query returns the rest.
+- Hold examples are added while their serialized size stays within 350 bytes; an over-budget gate is replaced by `{"hold","total_combinations","query":"resolve-hold"}`, which tells the reader which query returns the rest. A gate whose search hit the budget carries `"truncated": true`.
 - `bays` — up to six `[mean potential, peak curl, peak entropy, crossed]` rows — is included only when the examples used under 150 bytes.
 
-Persistence loops are not in the compact form. Assay 1 (Section 8.1) shows what that omission costs.
+**Size.** On the Assay 1 corpus the compact digest averages 110.6 tokens (maximum 195). On the two large review fixtures it is 273 and 329 tokens; the second is over the 300-token target, and nearly half of it is the twelve cycle clauses of one Hold.
+
+**What "lossless" means here.** The previous compact form omitted loop vertices and taint sources, and a fixed decoder could recover the injected fault from it in only 18 of 36 cases. The present form recovers 36 of 36 (Section 8.2). That is parity with the focused projection *on the four fault classes of that corpus*, for a decoder that knows the schema. It is not a claim that the compact digest preserves the trace: it drops every title, every state ID, all per-step fields and all transitions.
 
 ### 7.3 Full trace digest / DOM
 
@@ -600,7 +623,8 @@ Top-level keys emitted by `trace_json`:
 | `bays` | per act: `id` (`act-N`), `label`, `steps`, `settled`, `potential_phi`, `curl_density`, `basin_fate_entropy`, `crossed_separatrix` |
 | `active_step`, `step_fields` | per node: `node_id`, `state_id`, `potential_phi`, `curl_density`, `basin_fate_entropy`, `crossed_separatrix` (three decimals) |
 | `transition_fields` | per state transition: `from`, `to`, `flux`, `curl_magnitude`, `harmonic`, `crossed_separatrix` |
-| `diagnostics` | `keystones[{verdict,total_combinations,clauses[{alternatives}]}]`, `resurrection_hazards[{target,resurrected,nodes}]`, `hold_tie_breakers[{hold,total_combinations,clauses}]`; fixes are `{"pin":i}` or `{"edge":[a,b]}` |
+| `diagnostics` | `keystones[{verdict,total_combinations,clauses[{alternatives}]}]`, `reinstatements[{target,revives}]`, `expiry_hazards[{outpost,anchors,revives}]`, `hold_tie_breakers[{hold,total_combinations,clauses,truncated?}]`, and `hold_search_gave_up` when a search hit its budget; fixes are `{"pin":i}` or `{"edge":[a,b]}` |
+| `taint_roots` | per rejected node: `rejected`, `roots` |
 | `beta1_loops` | up to six: `id` (`L1`…), `label`, `birth`, `death`, `persistence`, `essential`, `vertices` |
 | `open_holds` | `id` (`H1`…), `node_id`, `title`, `outposts` |
 | `counterfactual_spofs` | per outpost with an effect: `outpost`, `compartment`, `poisoned`, `collapsed`, `resurrected` |
@@ -613,36 +637,41 @@ Top-level keys emitted by `trace_json`:
 
 ### 7.5 How much is confidential text
 
-Supervising a run without reading its payloads is possible to the extent that the output carries structure only. The three levels differ:
+Supervising a run without reading its payloads is possible to the extent that the output carries structure only. "Payload-free" has one meaning in the code: no producer-supplied string — title, tactic, goal state, outpost name, state ID, bay label — appears in the output, and nodes are referred to by index.
 
-- **Compact digest.** Integers, floats, booleans, status, and `state_id` strings. No titles, details, or outpost names. If producers choose opaque state IDs, this is free of payload text.
-- **Full digest / DOM.** Adds `title`, bay labels, Hold titles, outpost names, and loop labels built from node titles. It never includes `detail` or `meta`.
-- **Interrupts.** Include `loop_label` and `vertex_titles`, or the Hold's `title` and outpost names.
+- **Compact digest.** Always payload-free. It is derived from the redacted digest, and `status` is passed through only if it is one of a fixed vocabulary (`KNOWN_STATUSES`), otherwise it becomes `"other"`.
+- **Full digest / DOM.** By default it carries `title`, bay labels, Hold titles, outpost names, state IDs and loop labels built from node titles; it never includes `detail` or `meta`. With `--redacted` (`digest_trace_redacted_json`) those are removed or replaced by indices (`n3`, `o0`).
+- **Interrupts.** By default they include `loop_label` and `vertex_titles`, or the Hold's `title` and outpost names. With `scry watch --redacted` (`WatchConfig::strip_titles`) they carry indices only, and the final digest is the redacted one.
 
-So a supervisor confined to the compact digest and the numeric queries (`counterfactual`, `keystones`, `resolve-hold`, `detect-cycles`) sees loops, crossings, cuts and repairs by index alone. A supervisor reading the DOM or the interrupt stream sees step titles. The module comments call all three "payload-free"; that description is accurate only for the first. Quarantine is represented structurally — rejected nodes drop out of the argumentation — and not as a dedicated "taint" field.
+The property is tested rather than asserted: `payload_free_outputs_contain_no_producer_text` plants a distinct sentinel in every producer-controlled field of a trace and checks that none appears in the compact digest, the redacted digest or stripped interrupts — and that the unstripped interrupts do still carry titles, so the test would notice if it were checking nothing. Two limits. Indices, counts and graph shape are still information about the run. And redaction covers trace outputs only: the repository digest and `check-diff` contain file and module paths by design.
 
 ### 7.6 Streaming interrupts
 
-`scry watch [--threshold P] [--sock PATH]` reads NDJSON from standard input or a Unix socket. Events are `meta`, `outpost`, `node` and `link`; an untyped object is classified by its keys. `LiveWatcher::ingest_line` appends to an in-memory `ProofStrand` and re-checks after every node or link.
+`scry watch [--threshold P] [--sock PATH] [--redacted]` reads NDJSON from standard input or a Unix socket. Events are `meta`, `outpost`, `node` and `link`; an untyped object is classified by its keys. `LiveWatcher::ingest_line` appends to an in-memory `ProofStrand` and re-checks after every node or link.
 
 - **Loop.** Any essential loop with persistence at or above the threshold (default 0.75) that has not fired before emits
 
 ```json
 {"format":"scry-interrupt/1","action":"halt_and_pivot","reason":"beta1_cycle","step_index":2,
- "persistence":0.94,"loop_label":"β₁ (3v) a → b → c","vertices":[0,1,2],"vertex_titles":["a","b","c"]}
+ "persistence":0.94,"vertices":[0,1,2],
+ "loop_label":"β₁ (3v) alpha → beta → gamma","vertex_titles":["alpha","beta","gamma"]}
 ```
 
-  (actual output for three nodes joined by a ring of `opposes` links).
+  (actual output for three nodes joined by a ring of `opposes` links; with `--redacted` the last two keys are absent).
 - **Goal restatement.** If a node's normalized resulting goal equals a goal seen earlier, a backward `Supports` link is added. That creates a helix of persistence 0.78, just over the default threshold, so a restated goal trips the same interrupt.
 - **Hold.** Each new open Hole emits `{"action":"pause_for_permit","reason":"open_hold","node_id",…,"title","outposts"}` once.
 
-At end of input the watcher prints the full digest of what it saw. Two limits: the persistence computation is repeated in full on each event (the per-event cost grows with the trace, and the `<50 µs` in the module comment is unmeasured), and the watcher only *emits*. Halting the run is the consumer's job; Scry closes no loop by itself.
+At end of input the watcher prints the full digest of what it saw.
+
+**Cost.** The watcher does not recompute persistence per event. An arriving link can only create cycles that pass through it, so `check_interrupts` searches for directed cycles through each new link (`cycles_through`, at most six vertices) and for the helix a new backward support link creates. A test feeds the same streams to the watcher and to a full recomputation after every event and requires identical interrupts; another ingests a 30,000-node stream containing thirty two-cycles, requires exactly thirty interrupts, and bounds the total time, which a per-event full pass could not meet. Measured cost is under 1 µs per event on the review fixtures. Before this change each event re-ran the whole persistence pass, so a stream of $n$ events cost $O(n)$ full passes.
+
+**Limits.** The live check sees only what the bounded cycle search sees: a directed loop of seven or more vertices, or an implicit state return found only by the homology pass, is reported in the final digest and not as a live interrupt. And the watcher only *emits*. Halting the run is the consumer's job; Scry closes no loop by itself.
 
 ---
 
 ## 8. Empirical Evaluation
 
-Everything in this section is quoted from `docs/benchmarks/topographic-assays.md`, which is generated by `bench/topographic_assays/run`. That report calls itself "an exploratory benchmark on fixtures and real Git histories." It was **not regenerated** for this monograph. The report pins Scry at `39d37ed`; the working tree described here has uncommitted changes on top of that commit.
+Everything in this section is quoted from `docs/benchmarks/topographic-assays.md`, which is generated by `bench/topographic_assays/run`. That report calls itself "an exploratory benchmark on fixtures and real Git histories." It was **regenerated** for this revision, on branch `fix/fidelity-pass`, and `bench/topographic_assays/run --verify` reproduces it byte for byte. The Git-history assay still reads Scry's own history at the pinned commit `39d37ed`; the solver code under test is the current tree, bound by source hashes in the receipt manifest.
 
 ### 8.1 Reproduction
 
@@ -656,7 +685,7 @@ OLLAMA_MODEL=qwen3:4b bench/topographic_assays/run --model live
 bench/topographic_assays/run --repo ~/Work/ripgrep --model replay
 ```
 
-The runner builds `scry-core`'s `assays` example in release mode as a JSON Lines bridge, then runs Python through `uv` with `tiktoken==0.14.0`, `tree-sitter==0.27.0`, `tree-sitter-rust==0.24.2`. Requirements stated by the report: Cargo, Git, uv, `cl100k_base`, and both pinned histories (Scry itself and `~/Work/summonr` at `30aded7`). The published run used Linux x86-64 and Python 3.14. The receipt manifest's SHA-256 is `225cd0a3b284032e3f4fb60a3b4da2d05b2e2e1201c216219dd108349857ad37`. Regeneration overwrites the report and receipts.
+The runner builds `scry-core`'s `assays` example in release mode as a JSON Lines bridge, then runs Python through `uv` with `tiktoken==0.14.0`, `tree-sitter==0.27.0`, `tree-sitter-rust==0.24.2`. Requirements stated by the report: Cargo, Git, uv, `cl100k_base`, and both pinned histories (Scry itself and `~/Work/summonr` at `30aded7`). The published run used Linux x86-64 and Python 3.14. The receipt manifest's SHA-256 is `b66ac09fb1e1088f466a068da9af91cdfa757769c5d2045adaaa14e30dd5b79d`. Regeneration overwrites the report and receipts.
 
 Solver timings in Sections 3.5 and 4.4 come from a different harness:
 
@@ -669,16 +698,18 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 
 **Setup.** Seed 723; 36 single-fault traces of 20–79 steps, nine in each of four classes: retry (an exact state repeated), taint chain (external source read through to an `abstain_if` guard), deadlock (a Hold waiting on a directed ring of voters), and lease (a revocable evidence outpost anchoring an attacker that blocks a write). Only the lease class is positive for write resurrection. Four cases adapt the Raft, Siege, constellation-paradox and Kant fixtures; the other 32 are seeded. Ground truth comes from construction.
 
-**Views.** *raw*: every span as sorted compact JSON Lines. *tail*: the last 1,024 tokens. *compact*: the stock compact digest. *focused*: an additional projection of `scry-dom/1` keeping three persistence loops, Holds, six hazards, typed state IDs and sixteen transitions.
+**Views.** *raw*: every span as sorted compact JSON Lines. *tail*: the last 1,024 tokens. *compact*: the stock compact digest (payload-free; Section 7.2). *focused*: an additional projection of `scry-dom/1` keeping three persistence loops, Holds, three taint roots, three expiry hazards, six reinstatements, typed state IDs and sixteen transitions.
+
+**A change to the adapter, stated because it matters.** The benchmark's adapter translates each span log into `scry-trace/1`. It now marks the fired `abstain_if` guard node with `status: abstained`, which is how that vocabulary expresses "this step was rejected". Without that mark Scry has no rejected node and reports no taint root; with it, the taint cases become recoverable. This is a producer obligation, not inference by Scry, and the taint column below should be read with that in mind. The prompt given to the model also gained four sentences defining the new keys, so the model rows for every view were re-run and differ from the earlier report.
 
 **Fixed decoders** (schema-specific recovery programs, not information bounds):
 
 | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Total tokens | Mean tokens | Max | Bits/token | Build ms | Decode ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0638 | 0.0316 |
-| tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3881 | 0.0244 |
-| compact | 50.0% | 57.9% | 100.0% | 100.0% | 50.0% | 6456 | 179.3 | 206 | 0.008364 | 0.1960 | 0.0031 |
-| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4769 | 132.5 | 353 | 0.011323 | 0.3275 | 0.0024 |
+| raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0632 | 0.0318 |
+| tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3829 | 0.0245 |
+| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3981 | 110.6 | 195 | 0.013564 | 0.2438 | 0.0022 |
+| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4928 | 136.9 | 349 | 0.010958 | 0.3130 | 0.0023 |
 
 **Complete tuples recovered out of nine, by fault class:**
 
@@ -688,7 +719,7 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | raw | model | 0 | 0 | 0 | 0 |
 | tail | oracle | 4 | 4 | 7 | 4 |
 | tail | model | 0 | 0 | 0 | 0 |
-| compact | oracle | 0 | 0 | 9 | 9 |
+| compact | oracle | 9 | 9 | 9 | 9 |
 | compact | model | 0 | 0 | 0 | 0 |
 | focused | oracle | 9 | 9 | 9 | 9 |
 | focused | model | 0 | 0 | 0 | 0 |
@@ -697,16 +728,19 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 
 | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Invalid | Input tokens | Median ms | Total s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| raw | 0.0% | 11.2% | 66.7% | 19.4% | 0.0% | 18 | 95297 | 973.9 | 32.30 |
-| tail | 5.6% | 11.2% | 100.0% | 27.8% | 0.0% | 2 | 52006 | 798.4 | 25.21 |
-| compact | 13.9% | 57.9% | 100.0% | 75.0% | 0.0% | 0 | 13528 | 191.0 | 7.43 |
-| focused | 41.7% | 43.2% | 100.0% | 55.6% | 0.0% | 0 | 12055 | 187.0 | 7.61 |
+| raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
+| tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 8.69 |
+| focused | 86.1% | 57.9% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.53 |
 
 **Reading.**
 
 - The raw log contains everything: a program that knows what to look for recovers all 36 answers from it. The digest's value is not information the log lacks.
-- The focused projection keeps full recoverability at one-fifteenth of the tokens. The stock compact digest does not: it recovers deadlocks and leases completely and **no** retry or taint case, because it omits persistence vertices and most state IDs.
-- With the 2B model, structured views cut invalid replies from 18 to 0 and raise root accuracy from 0% to 41.7% and cycle F1 from 11.2% to 57.9%. Joint exact match is **0% for every view**: this model never produced a fully correct answer from any representation.
+- Both structured views now keep full recoverability: the compact digest at one-eighteenth of the raw tokens (110.6 mean), the focused projection at one-fifteenth (136.9). **Before this revision the compact digest recovered 18 of 36** — every deadlock and lease, no retry and no taint case — at 179.3 mean tokens, because it listed neither loop vertices nor taint sources. It now recovers 36 of 36 with fewer tokens, the saving coming from omitting empty sections and single-run ensemble fields.
+- "Recovers" is a statement about a hand-written decoder that knows the schema and tries cycle clauses, then taint roots, then expiry hazards, then loops. The taint column additionally depends on the adapter change described above.
+- With the 2B model, structured views cut invalid replies from 12 to 0. Root accuracy rises from 0% (raw) to 30.6% (compact) and 86.1% (focused); cycle F1 from 8.3% to 76.7% and 57.9%. The focused view's typed state IDs help the model name the root; the compact view's explicit loop lists help it name the cycle.
+- Two results cut the other way. Revival *accuracy* is 63.9% for compact and 38.9% for focused, against 75.0% and 55.6% in the previous report: with reinstatements and expiry hazards now both on the page, this model more often answers "yes" to write resurrection when it should not. And joint exact match is **0% for every view**: this model never produced a fully correct answer from any representation.
+- Model rows are single-model, single-prompt observations at $n=36$. Differences of a few cases are not distinguishable from noise, and the prompt changed between reports.
 
 ### 8.3 Assay 2 — rolling co-change prediction
 
@@ -723,8 +757,8 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | churn | 39 | 19.5% | 12.9% | 15.5% | 33/277 | 11.9% | 38.1 |
 | pairs | 35 | 17.5% | 11.6% | 13.9% | 30/277 | 10.8% | 39.9 |
 | ghost | 31 | 15.5% | 10.2% | 12.3% | 31/277 | 11.2% | 37.5 |
-| geometry | 18 | 9.0% | 5.9% | 7.2% | 14/277 | 5.1% | 54.4 |
-| scry | 40 | 20.0% | 13.2% | 15.9% | 36/277 | 13.0% | 102.7 |
+| geometry | 17 | 8.5% | 5.6% | 6.8% | 13/277 | 4.7% | 54.1 |
+| scry | 40 | 20.0% | 13.2% | 15.9% | 36/277 | 13.0% | 103.1 |
 
 **scry** — 45 first-parent commits, 31 warm-up, 9 eligible, 9 evaluated, 0 renames, 6 unseen target paths:
 
@@ -736,7 +770,7 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | pairs | 15 | 33.3% | 48.4% | 39.5% | 6/16 | 37.5% | 48.8 |
 | ghost | 7 | 15.6% | 22.6% | 18.4% | 7/16 | 43.8% | 41.1 |
 | geometry | 7 | 15.6% | 22.6% | 18.4% | 1/16 | 6.2% | 54.0 |
-| scry | 10 | 22.2% | 32.3% | 26.3% | 7/16 | 43.8% | 101.6 |
+| scry | 10 | 22.2% | 32.3% | 26.3% | 7/16 | 43.8% | 101.7 |
 
 **Reading.**
 
@@ -744,6 +778,9 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 - History finds them. On summonr the combined scorer is best by one hit over **plain churn** (40 vs. 39; F1 15.9% vs. 15.5%) at 2.7 times the tokens. On Scry's own history churn wins outright (F1 42.1% vs. 26.3%), with nine evaluated commits.
 - The geometric term alone is at or below the static baselines on both repositories. The combined scorer's advantage, where it has one, comes from the ghost count.
 - The supported conclusion is narrow: *co-change history predicts co-change, including across pairs with no static edge.* These data do not show that the spectral-plus-Voronoi layout adds predictive power beyond the counts it is built from.
+- Only the geometry row moved in this revision (18 to 17 hits on summonr), because the Voronoi cells changed when the solver began meeting its area targets. Every count-based row is identical to the previous report.
+
+**Why the CLI and the benchmark rank differently.** They are three different things, and the difference is by construction. (1) *Static edges*: the CLI reads crate-level edges from Cargo manifests; the benchmark resolves file-level `use` and `mod` paths with tree-sitter. Inside one crate the CLI therefore has no static signal at all. (2) *Co-change counts*: the CLI counts pairs in commits of at most 40 files and keeps pairs seen at least twice; the benchmark counts commits of at most 15 files with no minimum. (3) *The score*: what the CLI ships is `rank_co_changes`, a plain co-commit count — the benchmark's *pairs* row is the closest analogue — while the *scry* row is a benchmark-only composite. A real defect was found while tracing this: the CLI kept the 500 heaviest pairs out of an unordered hash map, so ties at the cut-off, and with them the reported peers, could differ between runs of the same command. The table is now ordered and both CLI commands share one tested ranking (Section 5.5).
 
 ### 8.4 Assay 3 — separatrix lead time
 
@@ -778,7 +815,8 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 **Construct.**
 
 - Assay 1's faults are injected into fixtures; they are "controlled fixture adaptations and injections, not production incidents." The decoders are hand-written for a known schema, so "100%" means *recoverable by a program that knows the encoding*, not *understood by an agent*.
-- The compact decoder's lease recovery "relies on the corpus having only one revocable outpost."
+- The compact decoder reads an expiry hazard's `anchors` and `revives` directly, so lease recovery no longer relies on the corpus having only one revocable outpost. It does rely on the decoder's fixed priority (cycle clause, taint root, expiry hazard, loop), which suits a corpus with exactly one fault per trace.
+- Taint recovery relies on the adapter marking the fired guard as abstained. A producer that does not mark rejected steps gets no taint roots.
 - Bits per token is a plug-in mutual-information estimate between fault class and a four-valued answer shape that merges retries with deadlocks; it is biased at $n=36$ and says nothing about semantic content.
 - In Assay 2, "hidden" means no *detected* adjacency. Macros, re-exports, aliases, nested modules and non-Rust imports are missed, so some hidden pairs are statically related.
 - Assay 3's generator conditions route and loop probability on the outcome. The report says so: "These outcome-conditioned synthetic distributions intentionally embed signal. They do not establish real-world prediction."
@@ -789,6 +827,8 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 - Timing columns are medians of seven warm in-process runs including bridge IPC and are replayed separately from the deterministic scores.
 - Model outputs are replayed from a cassette keyed by model digest and request hash; live inference can differ.
 - The persistence scores for directed cycles are constants (Section 2.4). The 0.75 threshold in Assay 3 therefore selects *kinds* of loop, and its numeric value carries less meaning than it appears to.
+- Approximations that are stated as such in the code and should be read as such here: directed cycles are found only up to six vertices; cut sets only up to size two; a Hold repair past the search budget is inclusion-minimal, not minimum; the spectral axes report non-convergence instead of hiding it; the Voronoi and rail solvers are iterative with bounds, not proofs.
+- The regression tests added in this revision are deterministic property and example tests on synthetic inputs. They show the specific defects are fixed and stay fixed; they are not a proof of absence of others.
 
 **External.**
 
@@ -798,9 +838,11 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 
 **Gaps in the evaluation itself.**
 
-- No measurement of frame rate, of the homology routine, or of a single counterfactual query.
+- No measurement of frame rate, GPU readback time or memory. The homology routine, a single counterfactual, the watcher, the Voronoi solve and the spectra are now timed (`docs/pressure.md`), on one machine in one run.
 - No comparison against screenshot-plus-vision input, although that contrast motivates the design.
-- No test of the label rails' zero-crossing property, and no convergence check on the spectral embedding.
+- The label rails' zero-crossing property and the spectral convergence check are now tested on random inputs, not proved.
+- The Hodge conjugate-gradient solve needs iterations proportional to the longest chain of states. A single unbranched trace of tens of thousands of states is slow, and the tests stop at 3,000.
+- The optional third repository (ripgrep) is still absent: the only local clone is a 150-commit shallow copy, and the published configuration verifies against the two pinned histories.
 
 ---
 
@@ -808,9 +850,9 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 
 1. **One structure, two projections** is real and enforced by code sharing: the viewer and every headless command read the same `ProofStrand`, the same Hodge field and the same circuit.
 2. **The Hodge field is layout-invariant** and cheap: under 2 ms for 256 runs and 38,000 steps, unchanged under node, link and run permutation.
-3. **Inverse repair synthesis factors independent disputes**, holding the audit under 0.2 ms where enumeration exceeded twelve seconds.
-4. **A 130–290-token structural view can preserve what a 2,000-token log contains** for the four fault classes tested — when it includes loop vertices and state IDs. The stock compact digest omits them and loses half the cases.
+3. **Inverse repair synthesis factors independent disputes**, holding the audit under 0.2 ms where enumeration exceeded twelve seconds; within one coupled dispute the search is budgeted and says when it stopped short.
+4. **A 110-token, payload-free structural view can preserve what a 2,000-token log contains** for the four fault classes tested, for a decoder that knows the schema, and provided the producer marks rejected steps. The stock compact digest now does this (36 of 36, up from 18 of 36). A 2B model reading it still gets no case fully right.
 5. **Entropy-ridge crossings give earlier warning than a fixed budget** on a synthetic ensemble built to contain that signal.
 6. **Co-change history predicts co-change across statically unrelated files;** the layout geometry has not been shown to add to that.
 
-Items in the fidelity ledger marked as unimplemented or unmeasured are the honest boundary of the system today.
+Items in the fidelity ledger marked as unimplemented, unmeasured or approximate are the honest boundary of the system today. Several rows moved in this revision from "claimed" to "true and tested" (LOD hysteresis, sign-locking, payload-freedom, per-cell Voronoi area, taint roots); none moved by rewording a claim.

@@ -26,8 +26,8 @@ Seed 723 produced 36 single-fault cases, 20–79 steps, nine per class. Four cas
 A retry repeats an exact state after intervening operations. Its vertices include both endpoints and the intervening interval. A taint chain follows reads from an external source to an abstain_if check. The guard observation is a Leap. A Hold depends on voters in a directed odd or even ring. A revocable evidence outpost anchors an attacker blocking a write. Only the last class is positive for write resurrection. The root is the earliest cycle vertex, external source or revocable attacker. Ground truth comes from construction before adaptation.
 
 * Raw is sorted compact-key JSON Lines with every span. Tail retains the final 1,024 cl100k_base tokens or the entire shorter log. The decoder skips a broken leading line.
-* Compact uses the stock scry-digest/1 compact function. Focused is an additional projection of scry-dom/1 retaining three persistence loops, holds, six hazards, typed state IDs and sixteen transitions. The adapter preserves state titles, reads, votes, attack links, lease tethers and typed guard/source/action states. It supplies no answer labels. The stock compact path omits persistence vertices and most state IDs.
-* Raw and tail decoders check repeated states, complete read chains, directed cycles and lease-to-write attacks. Compact decodes cycle clauses and paired outpost/node hazards. This proxy relies on the corpus having only one revocable outpost. Focused follows typed state paths, matches hazards to writes and takes the leading persistence loop. These are fixed schema-specific recovery tests, not optimal information bounds.
+* Compact uses the stock scry-digest/1 compact function, which is payload-free: node indices only, no titles or state IDs. It carries loop vertices, open holds, taint roots, expiry hazards and factored hold repairs. Focused is an additional projection of scry-dom/1 retaining three persistence loops, holds, three taint roots, three expiry hazards, six reinstatements, typed state IDs and sixteen transitions. The adapter preserves state titles, reads, votes, attack links, lease tethers and typed guard/source/action states, and marks the fired abstain_if guard as abstained. It supplies no answer labels.
+* Raw and tail decoders check repeated states, complete read chains, directed cycles and lease-to-write attacks. Compact decodes cycle clauses, then taint roots, then expiry hazards (anchor and revived node), then the leading loop. Focused does the same from the full DOM and additionally requires the revived node to be a typed write. Taint recovery depends on the producer marking the fired guard as abstained, which the adapter does. These are fixed schema-specific recovery tests, not optimal information bounds.
 * Root EM scores node ID. Cycle F1 pools vertex TP, FP and FN over all cases. Revival recall uses nine positives. Accuracy uses all cases. Joint EM requires all three answers. Invalid replies miss joint, root and accuracy and predict no vertices. Signal density is plug-in mutual information in bits between fault class and answer shape (unknown, lease, cycle, source), divided by mean view tokens. This coarse shape merges retries and deadlocks. Small-sample MI is biased and does not measure general semantic information.
 * Canonical view bytes are UTF-8 with sorted keys, compact separators and unescaped Unicode. Token counts exclude instructions. Build and decode times are medians across cases of seven warm in-process timings per unique view, including Rust bridge IPC for reductions. Timing is replayed separately from deterministic scores.
 
@@ -35,10 +35,10 @@ A retry repeats an exact state after intervening operations. Its vertices includ
 
 | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Total tokens | Mean tokens | Max | Bits/token | Build ms | Decode ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0638 | 0.0316 |
-| tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3881 | 0.0244 |
-| compact | 50.0% | 57.9% | 100.0% | 100.0% | 50.0% | 6456 | 179.3 | 206 | 0.008364 | 0.1960 | 0.0031 |
-| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4769 | 132.5 | 353 | 0.011323 | 0.3275 | 0.0024 |
+| raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0632 | 0.0318 |
+| tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3829 | 0.0245 |
+| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3981 | 110.6 | 195 | 0.013564 | 0.2438 | 0.0022 |
+| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4928 | 136.9 | 349 | 0.010958 | 0.3130 | 0.0023 |
 
 ### Ollama
 
@@ -46,10 +46,10 @@ Model `granite3.3:2b`, digest `07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7
 
 | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Invalid | Input tokens | Median ms | Total s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| raw | 0.0% | 11.2% | 66.7% | 19.4% | 0.0% | 18 | 95297 | 973.9 | 32.30 |
-| tail | 5.6% | 11.2% | 100.0% | 27.8% | 0.0% | 2 | 52006 | 798.4 | 25.21 |
-| compact | 13.9% | 57.9% | 100.0% | 75.0% | 0.0% | 0 | 13528 | 191.0 | 7.43 |
-| focused | 41.7% | 43.2% | 100.0% | 55.6% | 0.0% | 0 | 12055 | 187.0 | 7.61 |
+| raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
+| tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 8.69 |
+| focused | 86.1% | 57.9% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.53 |
 
 ### Complete tuples recovered out of nine
 
@@ -59,7 +59,7 @@ Model `granite3.3:2b`, digest `07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7
 | raw | model | 0 | 0 | 0 | 0 |
 | tail | oracle | 4 | 4 | 7 | 4 |
 | tail | model | 0 | 0 | 0 | 0 |
-| compact | oracle | 0 | 0 | 9 | 9 |
+| compact | oracle | 9 | 9 | 9 | 9 |
 | compact | model | 0 | 0 | 0 | 0 |
 | focused | oracle | 9 | 9 | 9 | 9 |
 | focused | model | 0 | 0 | 0 | 0 |
@@ -84,8 +84,8 @@ Head `30aded7c773f53b60e26990a75ab208ed415478d`. 288 first-parent commits, 201 w
 | churn | 39 | 19.5% | 12.9% | 15.5% | 33/277 | 11.9% | 38.1 |
 | pairs | 35 | 17.5% | 11.6% | 13.9% | 30/277 | 10.8% | 39.9 |
 | ghost | 31 | 15.5% | 10.2% | 12.3% | 31/277 | 11.2% | 37.5 |
-| geometry | 18 | 9.0% | 5.9% | 7.2% | 14/277 | 5.1% | 54.4 |
-| scry | 40 | 20.0% | 13.2% | 15.9% | 36/277 | 13.0% | 102.7 |
+| geometry | 17 | 8.5% | 5.6% | 6.8% | 13/277 | 4.7% | 54.1 |
+| scry | 40 | 20.0% | 13.2% | 15.9% | 36/277 | 13.0% | 103.1 |
 
 ### scry
 
@@ -99,7 +99,7 @@ Head `39d37edf69fed3e457207e476fac2f7bcebb9a52`. 45 first-parent commits, 31 war
 | pairs | 15 | 33.3% | 48.4% | 39.5% | 6/16 | 37.5% | 48.8 |
 | ghost | 7 | 15.6% | 22.6% | 18.4% | 7/16 | 43.8% | 41.1 |
 | geometry | 7 | 15.6% | 22.6% | 18.4% | 1/16 | 6.2% | 54.0 |
-| scry | 10 | 22.2% | 32.3% | 26.3% | 7/16 | 43.8% | 101.6 |
+| scry | 10 | 22.2% | 32.3% | 26.3% | 7/16 | 43.8% | 101.7 |
 
 ## 3. Separatrix lead time
 
@@ -126,10 +126,10 @@ Savings sum the remaining steps and mana after the first alarm, averaged over ev
 
 ## SHA-256 pins
 
-[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `225cd0a3b284032e3f4fb60a3b4da2d05b2e2e1201c216219dd108349857ad37`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
+[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `b66ac09fb1e1088f466a068da9af91cdfa757769c5d2045adaaa14e30dd5b79d`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
 
-- `history.json`  `9ffb89468d682e612c29d5e0112c298b0497eee5293634fead963f0fd5b389e2`
-- `latency.json`  `247b5ec34e3203e208218c0531623eb7e72ba71331a98998686ce65622983db3`
-- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `1b38e744002da6a48af2eb1c3bee621e3a6fa4a33fb8031bd8c51a7030b0b5bc`
+- `history.json`  `4383f3b56f3f6c61d82936528ad1e0dbbc81da14a6a5ffbe7590179257ab2233`
+- `latency.json`  `3afea3349bc33b36fdf9a6d6a8c538e1424e45c7a653116f936aca21db4d3da7`
+- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `c29d08829105aeef99a0bad4b9d1ad053b0a671efe6a366bfb8303781e711d31`
 - `phase.json`  `b5ab267762a38ee5c05496d63bd4e8f617f4d82b7f764634bdac61d73c5a25f5`
-- `traces.json`  `4b7118459457d64eda578e853bcf32e7e798bf62662443784635894342c28ded`
+- `traces.json`  `444d1020730838d6b5941c34eaf1df4a5b875a5d1135bfaddb21b4611d9490d6`
