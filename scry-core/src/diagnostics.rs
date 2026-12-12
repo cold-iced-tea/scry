@@ -89,7 +89,12 @@ pub struct Diagnostics {
     /// Holds whose coupled dispute exceeded [`TIE_SEARCH_BUDGET`]. Their clause, if any, holds
     /// one inclusion-minimal repair rather than every minimum-size one.
     pub search_truncated: Vec<usize>,
+    /// The search for two-element cut sets stopped at [`PAIR_SOLVE_BUDGET`]: every single
+    /// cut is listed, but some pairs may be missing.
+    pub pair_cuts_truncated: bool,
 }
+/// Packed solver runs (sixteen pairs each) spent looking for two-element cut sets.
+pub const PAIR_SOLVE_BUDGET: usize = 20_000;
 /// Fixpoint evaluations spent on one coupled dispute before giving up on exhaustive search.
 /// 4096 covers every pair among 90 options and every triple among 30.
 pub const TIE_SEARCH_BUDGET: usize = 4096;
@@ -527,12 +532,13 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
         }
     }
     let mut families = vec![vec![]; base.len()];
-    let mut single = vec![vec![false; base.len()]; targets.len()];
+    // `single[a][k]`: target `a` alone is a cut for verdict `verdicts[k]`.
+    let mut single = vec![vec![false; verdicts.len()]; targets.len()];
     for (a, &t) in targets.iter().enumerate() {
         let labels = c.solve(&[(t, 1, 2)], &[]);
-        for &i in &verdicts {
+        for (k, &i) in verdicts.iter().enumerate() {
             if t != Target::Node(i) && labels[i].yes & 3 != 3 {
-                single[a][i] = true;
+                single[a][k] = true;
                 families[i].push(vec![t])
             }
         }
@@ -548,23 +554,33 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
     if verdicts.is_empty() {
         return out;
     }
-    // Four lanes per pair cover FF, FU, UF, UU.
-    for a in 0..targets.len() {
-        for b in (a + 1..targets.len()).step_by(16) {
-            let end = (b + 16).min(targets.len());
+    // Four lanes per pair cover FF, FU, UF, UU. A pair is only minimal for a verdict that
+    // neither member cuts alone, so a target that is a single cut for every verdict (each
+    // step of a plain support chain, say) takes no part and costs nothing.
+    let paired: Vec<usize> = (0..targets.len())
+        .filter(|&a| single[a].iter().any(|&cut| !cut))
+        .collect();
+    let mut solves = 0;
+    'pairs: for (x, &a) in paired.iter().enumerate() {
+        for chunk in paired[x + 1..].chunks(16) {
+            if solves == PAIR_SOLVE_BUDGET {
+                out.pair_cuts_truncated = true;
+                break 'pairs;
+            }
+            solves += 1;
             let mut injections = vec![(targets[a], 0x3333333333333333, 0xcccccccccccccccc)];
-            for (k, &t) in targets[b..end].iter().enumerate() {
-                injections.push((t, 5 << (4 * k), 10 << (4 * k)))
+            for (k, &j) in chunk.iter().enumerate() {
+                injections.push((targets[j], 5 << (4 * k), 10 << (4 * k)))
             }
             let labels = c.solve(&injections, &[]);
-            for &i in &verdicts {
-                if single[a][i] || targets[a] == Target::Node(i) || labels[i].yes == u64::MAX {
+            for (v, &i) in verdicts.iter().enumerate() {
+                if single[a][v] || targets[a] == Target::Node(i) || labels[i].yes == u64::MAX {
                     continue;
                 }
-                for j in b..end {
-                    if !single[j][i]
+                for (k, &j) in chunk.iter().enumerate() {
+                    if !single[j][v]
                         && targets[j] != Target::Node(i)
-                        && (labels[i].yes >> (4 * (j - b))) & 15 != 15
+                        && (labels[i].yes >> (4 * k)) & 15 != 15
                     {
                         families[i].push(vec![targets[a], targets[j]])
                     }

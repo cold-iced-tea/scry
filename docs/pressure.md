@@ -49,10 +49,10 @@ Five separate release invocations per command included process startup and loadi
 
 | Review | Compact tokens | Compact ms | Query digest ms | Full DOM tokens | Full DOM ms | Redacted DOM tokens | Redacted DOM ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 6 | 273 | 60.55 | 60.97 | 41653 | 61.78 | 39191 | 62.86 |
-| 12 | 329 | 63.41 | 61.26 | 47357 | 62.76 | 44481 | 62.57 |
+| 6 | 273 | 52 | 60.97 | 41653 | 61.78 | 39191 | 62.86 |
+| 12 | 329 | 51 | 61.26 | 47357 | 62.76 | 44481 | 62.57 |
 
-Before the fidelity pass the compact digests were 234 and 290 tokens and took about 51 ms. They now also carry open Holds, taint roots and expiry hazards with their anchors, and they compute persistence loops (about 11 ms on these traces), which the old compact path skipped. The loops themselves are not repeated here because every one of them is already spelled out as a `cycle` clause; `loops_total` still counts them. Review-12 is 329 tokens, over the 300-token target.
+Before the fidelity pass the compact digests were 234 and 290 tokens and took about 51 ms. They now also carry open Holds, taint roots and expiry hazards with their anchors, and they compute persistence loops (about 0.2 ms on these traces since returns were bounded; the compact figures in the table were re-measured then, the other columns were not), which the old compact path skipped. The loops themselves are not repeated here because every one of them is already spelled out as a `cycle` clause; `loops_total` still counts them. Review-12 is 329 tokens, over the 300-token target.
 
 ### Review-6
 
@@ -72,19 +72,26 @@ Printed by the same `pressure` example. Each figure is the median of seven sampl
 
 | Fixture | Nodes | Links | β₁ persistence ms | One counterfactual µs | Explain µs | Taint roots µs | Compact digest ms | Redacted digest ms | Watcher µs/event |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| review-1 | 203 | 11 | 10.997 | 3.8 | 2.7 | 0.2 | 11.431 | 11.823 | 0.79 |
-| review-6 | 218 | 41 | 11.346 | 4.5 | 3.5 | 0.3 | 12.064 | 12.146 | 0.76 |
-| review-12 | 236 | 77 | 11.755 | 5.5 | 4.2 | 0.3 | 12.845 | 12.958 | 0.74 |
+| review-1 | 203 | 11 | 0.103 | 3.7 | 2.6 | 0.2 | 0.587 | 0.649 | 0.82 |
+| review-6 | 218 | 41 | 0.206 | 4.5 | 3.5 | 0.3 | 0.961 | 1.034 | 0.79 |
+| review-12 | 236 | 77 | 0.306 | 5.5 | 4.2 | 0.3 | 1.587 | 1.684 | 0.75 |
 
-A single counterfactual is a full re-solve, not an incremental update; it is cheap because the circuit is small. The persistence pass dominates both digests. On these fixtures its cost comes from the flag-complex triangles among steps with similar titles, not from the node count: a plain chain of 250 distinct steps takes 0.497 ms. The loop fixes of 2026-12-12 moved these figures both ways: the fixture rows rose from about 9.2 to about 11.3 ms (one more set lookup per triangle, plus a strongly-connected-components pass), and the chains below fell (9.8 to 6.9 ms at 1,000 steps, 270 to 106 ms at 4,000) because `scry-trace/1` nodes no longer all share a kind token.
+A single counterfactual is a full re-solve, not an incremental update; it is cheap because the circuit is small. Before 2026-12-12 the persistence pass took 9 to 12 ms on these fixtures and dominated both digests, because every pair of similar steps was joined and the pairs formed triangles. Each step now gets at most one return chord.
 
 | Plain chain | β₁ persistence ms | Graph + mesh ms |
 |---:|---:|---:|
-| 250 | 0.497 | 0.319 |
-| 1000 | 6.883 | 1.953 |
-| 4000 | 105.612 | 18.306 |
+| 250 | 0.101 | 0.310 |
+| 1000 | 0.396 | 1.890 |
+| 4000 | 1.571 | 18.067 |
 
-Persistence grows faster than linearly with trace length. The watcher does not run this pass per event. It tests only the cycles an arriving link can close (at most six vertices), which is why its per-event cost stays flat; the full pass runs once for the final digest.
+| Repeated 13-step body | Nodes | β₁ persistence ms | Loops | Compact digest ms |
+|---:|---:|---:|---:|---:|
+| 45 rounds | 586 | 0.203 | 0 | 1.094 |
+| 360 rounds | 4,681 | 1.655 | 0 | 8.695 |
+
+The repeated body is a planned iteration: the same step titles round after round, each on a different item. It is the shape of the real traces in `docs/benchmarks/real-traces.md`, where a 2,000-step prefix took 37 s and 3 GB before returns were bounded.
+
+Persistence now grows about linearly with trace length on these inputs. The watcher does not run this pass per event. It tests only the cycles an arriving link can close (at most six vertices), which is why its per-event cost stays flat; the full pass runs once for the final digest.
 
 | Modules | Voronoi solve ms | Worst cell area error | Blast radius µs | Spectra for all commits ms |
 |---:|---:|---:|---:|---:|

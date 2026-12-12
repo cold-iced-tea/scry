@@ -1,6 +1,6 @@
-# Real traces: first survey
+# Real traces: survey, fixes and re-run
 
-Measured 2026-12-12 with `bench/real_traces/survey.py`. Not part of the published assays or their receipts. `scry-core` was not changed for this survey.
+Measured 2026-12-12 with `bench/real_traces/survey.py`. Not part of the published assays or their receipts. The first survey ("Findings") ran on `scry-core` as it stood; "After the fixes" is the same corpus on the changed code.
 
 ## Why
 
@@ -48,6 +48,34 @@ Across all 108,837 steps there are 105,723 plain operations, about 2,200 child-r
 - The synthetic corpora overstated the digest. On them it is exact; on these traces its precision for loops is zero and its most developed sections are silent.
 - This corpus is a hard case of a particular kind: deterministic pipelines with iteration. It has no free-running agent and no real loop fault, so it measures false alarms and cost, not recall. A corpus of model-driven runs with real retries is still needed to measure recall.
 - Three changes follow directly: bound the persistence pass (it must not take minutes or gigabytes on any input); stop treating a repeated title as a return when the repeats are iterations of one body; and report the failing step of a failed run.
+
+## After the fixes
+
+Four changes, each with regression tests in `scry-core/tests/loops.rs` (and two unit tests in `persistence.rs`):
+
+1. **Bounded returns.** Each step gets at most one implicit return chord, to its most recent predecessor with the same state signature, found in linear time; at most 4,096 chords per strand; triangle enumeration is capped. `a_long_repeated_body_is_cheap_and_reports_nothing`, `at_most_one_chord_per_step_however_often_a_state_repeats`, `the_chord_cap_holds`.
+2. **What counts as a loop.** A loop must contain a directed cycle of `Opposes` or backward `Supports` links, or a return chord; forward reconvergence and error-to-end links never make one. A repeat is a return only after a failure, when a whole round repeats exactly, or when it is a lone return; otherwise it is a planned iteration. The state signature includes the step's detail and state id, and branch nodes never end a return. The exact rules and their known misses are in the doc comment of `state_returns` and in whitepaper Section 2.2. Tests: `planned_iteration_over_items_is_not_a_loop`, `iteration_stays_quiet_when_some_steps_are_identical_every_round`, `iteration_with_branches_of_different_length_is_not_a_loop`, `duplicate_items_in_an_iteration_are_not_a_stuck_run`, `a_nested_iteration_over_duplicate_items_is_not_a_stuck_run`, `a_failed_item_does_not_turn_the_next_items_into_retries`, `several_children_of_one_kind_are_not_a_loop`, `the_same_operation_on_different_inputs_is_not_a_return`, `forward_links_and_error_shortcuts_never_make_a_loop`; and for what must still be reported, `a_round_repeated_exactly_is_a_loop`, `a_changed_retry_after_a_failure_is_a_loop`, `a_repetition_that_lasts_until_a_failed_run_ends_is_always_a_loop`.
+3. **Failing step.** An unsuccessful run carries `failure: {step, after, failed_steps}`. `a_failed_run_names_its_failing_step`.
+4. **Diagnostics cost.** Not in the first findings because the persistence pass hid it: the search for two-element cut sets ran a solver pass for every pair of steps, 12.7 s on a 4,638-step chain. Steps that are already single cuts for every verdict are now left out (which changes no result), and the search stops at 20,000 packed runs and says so (`keystone_pairs_truncated`).
+
+| | First survey | After |
+|---|---:|---:|
+| Traces digested | 329 of 379 (50 too large) | 379 of 379 |
+| Traces reporting a loop | 84 | 0 |
+| Loops reported | 146 | 0 |
+| Unsuccessful runs with a `failure` section | 0 of 26 | 26 of 26 |
+| ... naming a failed step | 0 | 25 (one run exhausted its budget; no step failed) |
+| Slowest digest | over 4 minutes, stopped | 135 ms |
+| Peak memory of the CLI process | over 6.1 GB, stopped | 37 MB |
+| 2,000-step prefix | 37 s, 3.0 GB | 34 ms |
+
+On the largest trace (4,638 steps) the persistence pass takes 1.9 ms, diagnostics 79 ms and the terrain 24 ms. The 37 MB is the whole process, including parsing 1.6 MB of JSON; the persistence pass was not measured separately for memory.
+
+What this does not show:
+
+- **Recall.** The corpus still has no real retry or deadlock, so zero loops is the right answer everywhere and says nothing about faults being found. Recall rests on the synthetic corpora, which were re-scored and did not move (`heldout-assay-1.md`).
+- **Independence.** The return rules were refined against this corpus until it was quiet: four rounds, each removing a class of false alarm (sibling children after a failed one, duplicate items, nested duplicate items, a returning step whose template varies). A second real corpus would be the fair test.
+- **Keystones** still fire on almost every successful run and still say nothing there.
 
 ## Reproduce
 

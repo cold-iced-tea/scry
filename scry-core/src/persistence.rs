@@ -1,12 +1,16 @@
 //! Loop detection for `scry-trace/1` and Lean traces. Two mechanisms, reported together:
 //!
 //! 1. **Undirected $H_1$ persistence over $\mathbb{Z}_2$** of a weighted flag 2-complex: explicit
-//!    links and all-pairs Jaccard state-return edges (so $\Theta(n^2)$ comparisons), 3-clique
+//!    links and implicit state-return chords (at most one per step, found in linear time by
+//!    [`state_returns`], which also decides whether a repeat is a return or one round of a
+//!    planned iteration), 3-clique
 //!    triangles weighted by temporal span (two kinds are deliberately left unfilled, so this
 //!    is not a full flag complex: any triangle with an `Opposes` edge, and the triangle an
-//!    exact state return `u..w` makes with the step between them), a Kruskal forest to find cycle-creating edges, and
-//!    $\partial_2$ column reduction restricted to those edges. These loops carry a computed
-//!    birth and death and are marked `essential: false`.
+//!    implicit return `u..w` makes with the step between them), a Kruskal forest to find cycle-creating edges, and
+//!    $\partial_2$ column reduction restricted to those edges. Only a class born at a return
+//!    chord is reported, so every loop from this mechanism contains an implicit return; a
+//!    cycle of forward links alone is never one. These loops carry a computed birth and death
+//!    and are marked `essential: false`.
 //! 2. **Directed feedback cycles**, found by search and *not* by homology (homology over
 //!    $\mathbb{Z}_2$ has no orientation): every simple cycle of at most
 //!    [`MAX_CYCLE_VERTICES`] vertices through `Opposes` and backward `Supports` links; for
@@ -18,7 +22,7 @@
 //!
 //! Measured cost is reported by the `pressure` example; no latency is promised here.
 
-use crate::scene::{LinkStyle, Node, ProofStrand};
+use crate::scene::{LinkStyle, Node, NodeKind, ProofStrand};
 use std::collections::{HashMap, HashSet};
 
 /// Longest directed feedback cycle the bounded search reports.
@@ -29,6 +33,16 @@ pub const SCORE_CYCLE: f32 = 0.94;
 pub const SCORE_TWO_CYCLE: f32 = 0.86;
 /// Assigned score of a backward-`Supports` retry interval (birth 0.22, death 1).
 pub const SCORE_HELIX: f32 = 0.78;
+/// Most implicit returns one strand contributes; later ones are not looked for.
+pub const MAX_IMPLICIT_CHORDS: usize = 4096;
+/// How far back from a failed step a non-identical retry of it is looked for.
+pub const SIMILAR_WINDOW: usize = 32;
+/// How many identical rounds are walked in each direction to find where a repetition ends.
+pub const MAX_IDENTICAL_ROUNDS: usize = 64;
+/// Most triangles the complex holds, and most candidate triples examined to find them. A
+/// strand whose explicit links exceed either is reduced over the triangles found so far.
+pub const MAX_TRIANGLES: usize = 200_000;
+pub const MAX_TRIANGLE_PROBES: usize = 4_000_000;
 
 fn short_title(proof: &ProofStrand, id: usize) -> &str {
     let t = proof.nodes[id].title.as_str();
@@ -181,67 +195,253 @@ fn node_tokens(n: &Node, title_only: bool) -> HashSet<String> {
 }
 
 /// Token-set Jaccard distance; `1.0` when either set is empty.
-#[cfg(test)]
 fn jaccard_dist(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     if a.is_empty() || b.is_empty() {
         return 1.0;
     }
     let inter = a.intersection(b).count() as f32;
-    let union = (a.len() + b.len()) as f32 - inter;
-    if union <= 0.0 {
-        1.0
-    } else {
-        1.0 - (inter / union)
-    }
+    1.0 - inter / ((a.len() + b.len()) as f32 - inter)
 }
 
-/// Pairs `(u, t, distance)` with `t - u >= 2` whose token sets are closer than `0.48`.
+/// One implicit return: step `t` is taken to come back to the earlier step `u`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Chord {
+    pub u: usize,
+    pub t: usize,
+    /// Filtration weight: `0.05` for an identical state, the Jaccard distance otherwise.
+    pub weight: f32,
+    /// The two steps have the same full state signature.
+    pub exact: bool,
+}
+
+/// The implicit returns of a strand: at most one per step, at most [`MAX_IMPLICIT_CHORDS`]
+/// in all, found in time linear in the strand (plus [`SIMILAR_WINDOW`] set comparisons for a
+/// step that follows a failure).
 ///
-/// Uses an inverted index, so only pairs that share a token are visited: the cost is the sum
-/// of squared posting-list lengths, which is still quadratic when every node shares a word
-/// but with a small constant instead of a set intersection per pair.
-fn state_return_edges(tokens: &[HashSet<String>]) -> Vec<(usize, usize, f32)> {
-    let mut ids: HashMap<&str, usize> = HashMap::new();
-    let mut postings: Vec<Vec<usize>> = Vec::new();
-    let mut shared = vec![0u32; tokens.len()];
-    let mut out = Vec::new();
-    for (t, set) in tokens.iter().enumerate() {
-        let mine: Vec<usize> = set
-            .iter()
-            .map(|tok| {
-                let next = ids.len();
-                *ids.entry(tok.as_str()).or_insert_with(|| {
-                    postings.push(Vec::new());
-                    next
-                })
-            })
-            .collect();
-        let mut seen = Vec::new();
-        for &k in &mine {
-            for &u in &postings[k] {
-                if shared[u] == 0 {
-                    seen.push(u);
-                }
-                shared[u] += 1;
+/// A step's *state signature* is its title, detail, producer state id and, unless they only
+/// hold labels, tactic and goal. Its *template* is the title alone. Root, branch (`Split`),
+/// bundle and conclusion nodes are control structure and never end a return; neither do two
+/// side notes of one parent.
+///
+/// Step `t` returns to `u`, the most recent earlier step with the same signature and
+/// `t - u >= 2`, when one of these holds:
+///
+/// 1. a step strictly between them failed (`dead_end`): a retry after a failure;
+/// 2. the whole round repeats, signature for signature (`[u, t)` equals `[t, 2t - u)`, or the
+///    `t - u` steps ending at `u` equal those ending at `t`): the run is going round without
+///    anything changing. Not when the identical rounds are duplicate items in an iteration:
+///    the run goes on to other work afterwards, and some step of the round is a template
+///    that occurs elsewhere with different state (or the round just before or after has the
+///    same templates with different state). A repetition that lasts until an
+///    unsuccessful run ends is always reported;
+/// 3. neither `u` nor any step between them is an instance of a template that occurs
+///    elsewhere with a different signature: a lone return, not one item of an iteration.
+///
+/// Otherwise the repeat is one round of a planned iteration (a template applied to item
+/// after item, with state advancing) and is not a return.
+///
+/// A step with no identical predecessor, but with a failed step at most [`SIMILAR_WINDOW`]
+/// steps back, returns to the most recent step before that failure with the same template,
+/// or failing that with token Jaccard distance below `0.48`: a retry with changed input.
+/// Not when its template is *iterated* (two consecutive instances differ in state with no
+/// failure between them), because then the next instance after a failure is the next item.
+///
+/// These are rules about what a producer's steps look like, not a theorem. Known misses: a
+/// lone return to a step whose template is used elsewhere with other state, or whose
+/// interval contains such a step (rule 3); a changed retry of a step
+/// whose template is also iterated elsewhere; a run that repeats a round exactly, using a
+/// step it also applies elsewhere with other state, and then gets out of it (from the trace
+/// alone that is the same as an iteration over duplicate items). Known false alarms: an iteration whose only
+/// rounds are two identical ones; an item that fails in an iteration of exactly three.
+pub(crate) fn state_returns(proof: &ProofStrand) -> Vec<Chord> {
+    let n = proof.nodes.len();
+    let labels = proof.identity.label_fields;
+    let mut intern: HashMap<String, u32> = HashMap::new();
+    let mut titles: HashMap<&str, u32> = HashMap::new();
+    let mut sig = Vec::with_capacity(n);
+    let mut template = Vec::with_capacity(n);
+    for (i, nd) in proof.nodes.iter().enumerate() {
+        let mut key = format!("{}\u{1}{}", nd.title, nd.detail);
+        if !labels {
+            key.push_str(&format!("\u{1}{}\u{1}{}", nd.tactic, nd.goal_state));
+        }
+        // A producer state id (it defaults to the node id, which says nothing).
+        if let (Some(state), Some(id)) = (proof.identity.states.get(i), proof.identity.nodes.get(i)) {
+            if state != id {
+                key.push('\u{1}');
+                key.push_str(state);
             }
         }
-        seen.sort_unstable();
-        for u in seen {
-            let inter = std::mem::take(&mut shared[u]) as f32;
-            if u + 2 > t {
-                continue;
-            }
-            let union = (tokens[u].len() + set.len()) as f32 - inter;
-            let d = 1.0 - inter / union;
-            if d < 0.48 {
-                out.push((u, t, d));
-            }
-        }
-        for k in mine {
-            postings[k].push(t);
+        let next = intern.len() as u32;
+        sig.push(*intern.entry(key).or_insert(next));
+        let next = titles.len() as u32;
+        template.push(*titles.entry(nd.title.as_str()).or_insert(next));
+    }
+    // A template is "varied" when it occurs with more than one signature.
+    let mut first_sig: Vec<Option<u32>> = vec![None; titles.len()];
+    let mut varied_template = vec![false; titles.len()];
+    for i in 0..n {
+        match first_sig[template[i] as usize] {
+            None => first_sig[template[i] as usize] = Some(sig[i]),
+            Some(s) if s != sig[i] => varied_template[template[i] as usize] = true,
+            _ => {}
         }
     }
-    out
+    let failed = |i: usize| proof.nodes[i].dead_end;
+    // Prefix counts make "any failed / any varied step in (u, t)" a subtraction.
+    let mut failed_before = vec![0u32; n + 1];
+    let mut varied_before = vec![0u32; n + 1];
+    // Prefix hashes compare two runs of signatures in O(1); a match is then confirmed exactly.
+    const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut hash = vec![0u64; n + 1];
+    let mut power = vec![1u64; n + 1];
+    for i in 0..n {
+        failed_before[i + 1] = failed_before[i] + failed(i) as u32;
+        varied_before[i + 1] = varied_before[i] + varied_template[template[i] as usize] as u32;
+        hash[i + 1] = hash[i].wrapping_mul(BASE).wrapping_add(sig[i] as u64 + 1);
+        power[i + 1] = power[i].wrapping_mul(BASE);
+    }
+    let same_run = |a: usize, b: usize, len: usize| {
+        let h = |x: usize| hash[x + len].wrapping_sub(hash[x].wrapping_mul(power[len]));
+        b + len <= n && h(a) == h(b) && sig[a..a + len] == sig[b..b + len]
+    };
+    let same_templates = |a: usize, b: usize, len: usize| {
+        b + len <= n && template[a..a + len] == template[b..b + len]
+    };
+    // Whether the identical rounds of length `period` starting at `a` are duplicate items
+    // inside an iteration and not a run that is stuck: the run goes on to other work, and
+    // either some step of the round is a template that occurs elsewhere with different
+    // state, or a round just outside the identical ones has the same templates with
+    // different state.
+    let duplicate_items = |a: usize, period: usize| {
+        let (mut left, mut right) = (a, a + 2 * period);
+        for _ in 0..MAX_IDENTICAL_ROUNDS {
+            if left >= period && same_run(left - period, left, period) {
+                left -= period;
+            } else {
+                break;
+            }
+        }
+        for _ in 0..MAX_IDENTICAL_ROUNDS {
+            if same_run(right - period, right, period) {
+                right += period;
+            } else {
+                break;
+            }
+        }
+        // An unsuccessful run that never gets out of the repetition is stuck, whatever its
+        // steps: after the identical rounds comes at most a cut-off round, then failed steps
+        // and the conclusion.
+        let mut end = n;
+        while end > right && (failed(end - 1) || proof.nodes[end - 1].kind == NodeKind::Qed) {
+            end -= 1;
+        }
+        let rest = end - right;
+        let ended_badly = (end..n).any(failed)
+            || !["proved", "returned", "ok"].contains(&proof.status.as_str());
+        if ended_badly
+            && rest < period
+            && sig[right - period..right - period + rest] == sig[right..end]
+        {
+            return false;
+        }
+        // Some step of the round is a template the producer also applies with other state.
+        varied_before[a + period] > varied_before[a]
+            || (left >= period
+            && !same_run(left - period, left, period)
+            && same_templates(left - period, left, period))
+            || (!same_run(right - period, right, period)
+                && same_templates(right - period, right, period))
+    };
+    // A template is "iterated" when two consecutive instances of it differ in state with no
+    // failure between them: the producer applies it to item after item.
+    let mut iterated_template = vec![false; titles.len()];
+    let mut seen_template: Vec<Option<usize>> = vec![None; titles.len()];
+    for i in 0..n {
+        let k = template[i] as usize;
+        if let Some(prev) = seen_template[k] {
+            if sig[prev] != sig[i] && failed_before[i] == failed_before[prev + 1] {
+                iterated_template[k] = true;
+            }
+        }
+        seen_template[k] = Some(i);
+    }
+    let ends_return = |i: usize| {
+        !matches!(
+            proof.nodes[i].kind,
+            NodeKind::Root | NodeKind::Split | NodeKind::Bundle | NodeKind::Qed
+        )
+    };
+    let siblings = |a: usize, b: usize| {
+        proof.nodes[a].side_of.is_some() && proof.nodes[a].side_of == proof.nodes[b].side_of
+    };
+
+    let mut chords = Vec::new();
+    let mut last_sig: HashMap<u32, usize> = HashMap::new();
+    let mut last_template: HashMap<u32, usize> = HashMap::new();
+    let mut previous_template = vec![usize::MAX; n];
+    let mut last_failed: Option<usize> = None;
+    for t in 0..n {
+        if chords.len() >= MAX_IMPLICIT_CHORDS {
+            break;
+        }
+        if ends_return(t) {
+            let identical = last_sig
+                .get(&sig[t])
+                .copied()
+                .filter(|&u| t - u >= 2 && !siblings(u, t));
+            if let Some(u) = identical {
+                let period = t - u;
+                let after_failure = failed_before[t] > failed_before[u + 1];
+                let stalled = (same_run(u, t, period) && !duplicate_items(u, period))
+                    || (u + 1 >= period
+                        && same_run(u + 1 - period, u + 1, period)
+                        && !duplicate_items(u + 1 - period, period));
+                let iteration = varied_before[t] > varied_before[u];
+                if after_failure || stalled || !iteration {
+                    chords.push(Chord { u, t, weight: 0.05, exact: true });
+                }
+            } else if let Some(f) = last_failed.filter(|&f| {
+                t - f <= SIMILAR_WINDOW
+                    && !last_sig.contains_key(&sig[t])
+                    && !iterated_template[template[t] as usize]
+            }) {
+                // The same template before the failure, else the nearest similar step.
+                let mut u = last_template.get(&template[t]).copied().unwrap_or(usize::MAX);
+                let mut hops = 0;
+                while u != usize::MAX && u >= f && hops < SIMILAR_WINDOW {
+                    u = previous_template[u];
+                    hops += 1;
+                }
+                let mut found = (u != usize::MAX && u < f && ends_return(u) && !siblings(u, t))
+                    .then_some((u, 0.05));
+                if found.is_none() {
+                    let mine = node_tokens(&proof.nodes[t], labels);
+                    for u in (f.saturating_sub(SIMILAR_WINDOW)..f).rev() {
+                        if !ends_return(u) || siblings(u, t) || iterated_template[template[u] as usize] {
+                            continue;
+                        }
+                        let d = jaccard_dist(&node_tokens(&proof.nodes[u], labels), &mine);
+                        if d < 0.48 {
+                            found = Some((u, d.max(0.05)));
+                            break;
+                        }
+                    }
+                }
+                if let Some((u, weight)) = found.filter(|&(u, _)| t - u >= 2) {
+                    chords.push(Chord { u, t, weight, exact: false });
+                }
+            }
+            last_sig.insert(sig[t], t);
+        }
+        if let Some(prev) = last_template.insert(template[t], t) {
+            previous_template[t] = prev;
+        }
+        if failed(t) {
+            last_failed = Some(t);
+        }
+    }
+    chords
 }
 
 /// The cycle closed by edge `(u, v)`: the path between them in the Kruskal forest `adj`, found
@@ -331,27 +531,22 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         insert_edge(l.from, l.to, w);
     }
 
-    // 3. Implicit state-return edges via Jaccard token similarity (`t - u >= 2`, `d_S < 0.48`).
-    //    An exact return (identical token sets) through one intermediate step is the smallest
-    //    loop a trace can hold: A, B, A. A flag complex fills every triangle, so
-    //    that loop would die at once; its triangle is left unfilled instead (step 5).
+    // 3. Implicit state returns (`state_returns`): at most one chord per step.
+    //    A return through one intermediate step is the smallest loop a trace can hold
+    //    (A, B, A). A flag complex fills every triangle, so that loop would die at once; its
+    //    triangle is left unfilled instead (step 5).
     let structural: HashSet<(usize, usize)> = edge_map.keys().copied().collect();
-    let mut exact_returns: HashSet<(usize, usize)> = HashSet::new();
-    let title_only = proof.identity.label_fields;
-    let tokens: Vec<HashSet<String>> = proof
-        .nodes
-        .iter()
-        .map(|nd| node_tokens(nd, title_only))
-        .collect();
-    for (u, t, d) in state_return_edges(&tokens) {
-        if d == 0.0 && !structural.contains(&(u, t)) {
-            exact_returns.insert((u, t));
+    let mut return_chords: HashSet<(usize, usize)> = HashSet::new();
+    for chord in state_returns(proof) {
+        let key = (chord.u, chord.t);
+        if structural.contains(&key) {
+            continue;
         }
-        // `u < t < n` by construction.
+        return_chords.insert(key);
         edge_map
-            .entry((u, t))
-            .and_modify(|cur| *cur = cur.min(d.max(0.05)))
-            .or_insert(d.max(0.05));
+            .entry(key)
+            .and_modify(|cur| *cur = cur.min(chord.weight))
+            .or_insert(chord.weight);
     }
 
     // Build sorted edge list (ascending weight, tie-break by smaller temporal span).
@@ -395,7 +590,8 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
 
     // 5. Enumerate 3-clique flag triangles weighted with temporal-span penalty.
     let mut tris: Vec<WeightedTri> = Vec::new();
-    for u in 0..n {
+    let mut probes = 0usize;
+    'triangles: for u in 0..n {
         for &v in &nbrs[u] {
             if v <= u {
                 continue;
@@ -403,6 +599,10 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
             for &w in &nbrs[v] {
                 if w <= v {
                     continue;
+                }
+                probes += 1;
+                if probes > MAX_TRIANGLE_PROBES || tris.len() >= MAX_TRIANGLES {
+                    break 'triangles;
                 }
                 if let (Some(&e_uv), Some(&e_vw), Some(&e_uw)) = (
                     edge_idx_map.get(&(u, v)),
@@ -417,9 +617,9 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                     if has_opposes {
                         continue;
                     }
-                    // Nor the triangle of an exact return `u..w` through the step `v` between
+                    // Nor the triangle of a return chord `u..w` through the step `v` between
                     // them. Two side notes of one step with the same text are not a return.
-                    if exact_returns.contains(&(u, w))
+                    if return_chords.contains(&(u, w))
                         && structural.contains(&(u, v))
                         && structural.contains(&(v, w))
                     {
@@ -578,8 +778,8 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         }
     }
 
-    // Also include genuine implicit state-return retry cycles from Kruskal + twist ∂₂
-    // (skipping edges already covered by a canonical directed feedback cycle or DAG diamond).
+    // Implicit returns that survive the reduction (skipping any that touch a directed
+    // feedback cycle already reported).
     for (ei, e) in edges.iter().enumerate() {
         if !is_creator[ei] {
             continue;
@@ -587,8 +787,9 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
         if cycle_nodes.contains(&e.u) || cycle_nodes.contains(&e.v) {
             continue;
         }
-        let is_state_return = !opposes_edges.contains(&(e.u, e.v)) && e.weight >= 0.05 && e.span >= 2;
-        if !is_state_return {
+        // Only a return chord can close a loop here. A cycle of forward links alone (a
+        // reconverging diamond, an error node pointing at the conclusion) is not feedback.
+        if !return_chords.contains(&(e.u, e.v)) {
             continue;
         }
         let birth = e.weight;
@@ -667,29 +868,27 @@ fn sym_diff_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
 mod tests {
     use super::*;
 
+    fn strand(titles: &[&str]) -> ProofStrand {
+        let nodes: Vec<String> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!(r#"{{"id":"{i}","title":"{t}"}}"#))
+            .collect();
+        let doc = format!(r#"{{"format":"scry-trace/1","nodes":[{}]}}"#, nodes.join(","));
+        crate::lean::parse_scry_trace_json("t", &doc).unwrap()
+    }
+
     #[test]
-    fn indexed_state_returns_equal_the_all_pairs_scan() {
-        let mut seed = 11u64;
-        let mut next = |m: u64| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) % m
-        };
-        for n in [0usize, 1, 2, 3, 40, 170] {
-            let tokens: Vec<HashSet<String>> = (0..n)
-                .map(|_| (0..next(6)).map(|_| format!("tok{}", next(9))).collect())
-                .collect();
-            let mut brute = Vec::new();
-            for t in 2..n {
-                for u in 0..t - 1 {
-                    let d = jaccard_dist(&tokens[u], &tokens[t]);
-                    if d < 0.48 {
-                        brute.push((u, t, d));
-                    }
-                }
-            }
-            let mut fast = state_return_edges(&tokens);
-            fast.sort_by_key(|e| (e.1, e.0));
-            assert_eq!(fast, brute, "n = {n}");
-        }
+    fn at_most_one_chord_per_step_however_often_a_state_repeats() {
+        let titles: Vec<&str> = (0..600).map(|i| if i % 2 == 0 { "ping" } else { "pong" }).collect();
+        let chords = state_returns(&strand(&titles));
+        assert_eq!(chords.len(), 598);
+        assert!(chords.iter().all(|c| c.t - c.u == 2 && c.exact));
+    }
+
+    #[test]
+    fn the_chord_cap_holds() {
+        let titles: Vec<&str> = (0..3 * MAX_IMPLICIT_CHORDS).map(|i| if i % 2 == 0 { "a" } else { "b" }).collect();
+        assert_eq!(state_returns(&strand(&titles)).len(), MAX_IMPLICIT_CHORDS);
     }
 }

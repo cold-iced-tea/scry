@@ -37,8 +37,8 @@ A retry repeats an exact state after intervening operations. Its vertices includ
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0632 | 0.0318 |
 | tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3829 | 0.0245 |
-| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3981 | 110.6 | 195 | 0.013564 | 0.2438 | 0.0022 |
-| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4928 | 136.9 | 349 | 0.010958 | 0.3130 | 0.0023 |
+| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3849 | 106.9 | 145 | 0.014030 | 0.2438 | 0.0022 |
+| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4581 | 127.2 | 308 | 0.011788 | 0.3130 | 0.0023 |
 
 ### Ollama
 
@@ -48,8 +48,8 @@ Model `granite3.3:2b`, digest `07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
 | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
-| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 9.25 |
-| focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.50 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13482 | 222.8 | 9.20 |
+| focused | 86.1% | 57.6% | 100.0% | 38.9% | 0.0% | 0 | 14474 | 243.8 | 8.51 |
 
 ### Complete tuples recovered out of nine
 
@@ -126,10 +126,10 @@ Savings sum the remaining steps and mana after the first alarm, averaged over ev
 
 ## SHA-256 pins
 
-[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `22903723ceacf5e551be93b17e705384f4759ee1b43ffc5ad2e52334c417da11`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
+[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `4d291eb2dc6c3346a95700c85f61df4defb3e2f4d7677a44d7feb73480b1827f`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
 
 - `history.json`  `4383f3b56f3f6c61d82936528ad1e0dbbc81da14a6a5ffbe7590179257ab2233`
-- `latency.json`  `740625760adf7cdfcecb145ec9b18ece7d608e8d5cab3a0e1242e15747fdea34`
-- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `d7cb51ac3f5d234c7922d4903e0f597ede5b003e7be200af19eb6269c545ef4c`
+- `latency.json`  `60b37c809522ed418b49b3c04e3d91ef230e0f8668e52c839d96ec5bb2987ed0`
+- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `7ae56ff3cbf31897ff511e21f3a4d633c44dd9fa676511701bd72b0a57a4e9a5`
 - `phase.json`  `b5ab267762a38ee5c05496d63bd4e8f617f4d82b7f764634bdac61d73c5a25f5`
-- `traces.json`  `61675ed6b4901021cfd174864134c6d57afdeca61b8a5ec94e177a4f76a4a7a1`
+- `traces.json`  `90166700bbff36a6d82930714864e5e276e8132a663c4b13af1a25fb977ad0b2`

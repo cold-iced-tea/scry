@@ -101,30 +101,34 @@ The decoders and the corpus generator were not changed. The first column re-scor
 - The published 36-case report was regenerated: its fixed-decoder rows are unchanged (compact 36 of 36, 110.6 mean tokens) and one model cell moved (focused cycle F1 57.9% to 58.2%).
 - Cost: the persistence pass on the review fixtures rose from about 9.2 to about 11.3 ms, and fell on plain chains (270 to 106 ms at 4,000 steps); see `docs/pressure.md`.
 
+### After the real-trace changes
+
+The return rules were then rewritten against real traces (`docs/benchmarks/real-traces.md`): at most one return chord per step, planned iteration told apart from retry, loops only through a return chord or a directed cycle. Both seed sets above were re-scored with no change to this script: every figure in the table is the same. On the published 36 cases the compact digest still recovers 36 of 36, now at 106.9 mean tokens (maximum 145), because loops that only traced forward links around a Hold are gone.
+
 ## Larger local models on the published 36 cases
 
-Same cases, prompt, JSON schema and settings as the published run (temperature 0, seed 723, 8,192 context, 128 generated tokens). Only the model changes. Scored after the fixes below; before them `mistral:7b` had 12 of 36 from the compact digest and every other joint figure was the same.
+Same cases, prompt, JSON schema and settings as the published run (temperature 0, seed 723, 8,192 context, 128 generated tokens). Only the model changes. Scored on the current digests. Across the three versions of the digest `mistral:7b` had 12, 11 and 13 of 36 from the compact view, which is the size of the run-to-run noise here.
 
 | Model | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Invalid | Median ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | granite3.3:2b | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 679.9 |
 | granite3.3:2b | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 763.6 |
 | granite3.3:2b | compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 226.0 |
-| granite3.3:2b | focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 244.2 |
+| granite3.3:2b | focused | 86.1% | 57.6% | 100.0% | 38.9% | 0.0% | 0 | 244.2 |
 | mistral:7b | raw | 16.7% | 10.1% | 0.0% | 61.1% | 5.6% | 9 | 1561.5 |
 | mistral:7b | tail | 2.8% | 10.7% | 0.0% | 72.2% | 0.0% | 1 | 1238.1 |
-| mistral:7b | compact | 52.8% | 54.0% | 0.0% | 75.0% | 30.6% | 0 | 349.6 |
-| mistral:7b | focused | 8.3% | 6.1% | 0.0% | 75.0% | 2.8% | 0 | 306.9 |
+| mistral:7b | compact | 58.3% | 63.2% | 0.0% | 75.0% | 36.1% | 0 | 349.6 |
+| mistral:7b | focused | 11.1% | 11.7% | 0.0% | 75.0% | 0.0% | 0 | 306.9 |
 | phi4-mini:3.8b | raw | 19.4% | 25.3% | 0.0% | 41.7% | 11.1% | 17 | 1005.2 |
 | phi4-mini:3.8b | tail | 22.2% | 16.0% | 0.0% | 72.2% | 11.1% | 1 | 475.1 |
 | phi4-mini:3.8b | compact | 36.1% | 48.5% | 0.0% | 30.6% | 22.2% | 19 | 763.8 |
-| phi4-mini:3.8b | focused | 83.3% | 57.0% | 0.0% | 61.1% | 16.7% | 5 | 273.4 |
+| phi4-mini:3.8b | focused | 83.3% | 56.7% | 0.0% | 61.1% | 13.9% | 5 | 272.1 |
 | qwen2.5-coder:7b | raw | 22.2% | 22.1% | 0.0% | 66.7% | 11.1% | 5 | 939.2 |
 | qwen2.5-coder:7b | tail | 5.6% | 21.8% | 0.0% | 75.0% | 5.6% | 0 | 548.0 |
-| qwen2.5-coder:7b | compact | 0.0% | 0.0% | 0.0% | 75.0% | 0.0% | 0 | 246.4 |
+| qwen2.5-coder:7b | compact | 0.0% | 0.0% | 0.0% | 75.0% | 0.0% | 0 | 244.2 |
 | qwen2.5-coder:7b | focused | 0.0% | 0.0% | 0.0% | 75.0% | 0.0% | 0 | 240.5 |
 
-- **Zero joint matches was specific to the 2B model, but only partly.** `mistral:7b` gets 11 of 36 fully right from the compact digest against 2 of 36 from the raw log; `phi4-mini:3.8b` gets 8 against 4. For both, the compact digest is the best view.
+- **Zero joint matches was specific to the 2B model, but only partly.** `mistral:7b` gets 13 of 36 fully right from the compact digest against 2 of 36 from the raw log; `phi4-mini:3.8b` gets 8 against 4. For both, the compact digest is the best view.
 - **`qwen2.5-coder:7b` declines on structured input.** It answers root -1 with an empty cycle for 67 of the 72 compact and focused prompts, and scores 0 there while scoring 4 of 36 on the raw log. The representation did not help this model with this prompt.
 - **No larger model ever answers "resurrection: true".** Revival recall is 0% for all three in every view, including the raw log, and no lease case is fully right for any model. The published prompt states the lease rule in one clause; the failure is in the prompt or the task framing as much as in any view.
 - `phi4-mini` runs into the 128-token cap on 42 of 140 requests, at least 21 of them by filling the cycle array with -1.

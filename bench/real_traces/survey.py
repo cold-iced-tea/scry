@@ -5,11 +5,11 @@ Scry knows nothing about where the traces came from. To produce them from Summon
   summonr scry RUN_ID --out DIR/RUN_ID.json  (one run, e.g. a child)
 
 Usage, from the workspace root after `cargo build --release -p scry`:
-  python3 bench/real_traces/survey.py DIR [--max-nodes 400] [--scale FILE]
+  python3 bench/real_traces/survey.py DIR [--max-nodes N] [--scale FILE]
 
-Each digest runs under an 8 GiB address-space limit and a 150 s timeout, because the
-persistence pass is superlinear on traces that repeat step titles. `--scale FILE` digests
-growing prefixes of one large trace to show that growth. Prints aggregate counts only.
+Each digest runs under an 8 GiB address-space limit and a 150 s timeout (before returns were
+bounded, a 4,600-step trace needed more than either). `--scale FILE` digests growing
+prefixes of one large trace. Prints aggregate counts only.
 """
 
 import collections
@@ -55,7 +55,7 @@ def loop_cause(trace, loop):
 
 def main():
     args = sys.argv[1:]
-    cap = int(args[args.index("--max-nodes") + 1]) if "--max-nodes" in args else 400
+    cap = int(args[args.index("--max-nodes") + 1]) if "--max-nodes" in args else 1_000_000
     files = sorted(glob.glob(os.path.join(args[0], "*.json")))
     seen = skipped = crashed = 0
     sizes, times, tokens = [], [], []
@@ -85,9 +85,8 @@ def main():
             causes[loop_cause(trace, loop)] += 1
         if trace.get("status") != "proved":
             failed += 1
-            refused = [i for i, node in enumerate(trace["nodes"]) if "refused" in node["title"] or "error" in node["title"]]
-            text = json.dumps({k: v for k, v in d.items() if k != "active_step"})
-            failed_named += any(f"[{i}]" in text or f"n{i}" in text for i in refused) and not d.get("loops")
+            step = d.get("failure", {}).get("step")
+            failed_named += step is not None and bool(trace["nodes"][step].get("dead_end")) and step != n - 1
     sizes.sort()
     times.sort()
     tokens.sort()
@@ -98,7 +97,8 @@ def main():
         ms=dict(median=round(mid(times), 1), max=round(times[-1], 1)) if times else None,
         compact_bytes=dict(median=mid(tokens), max=tokens[-1]) if tokens else None,
         node_kinds=dict(kinds), sections_present=dict(keys), traces_with_loops=with_loops,
-        loop_causes=dict(causes), runs_not_proved=failed, of_those_digest_names_only_the_failing_step=failed_named,
+        loop_causes=dict(causes), runs_not_proved=failed, of_those_failure_section_names_a_failed_step=failed_named,
+        peak_child_mb=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024,
     ), indent=1))
     if "--scale" in args:
         trace = json.load(open(args[args.index("--scale") + 1]))

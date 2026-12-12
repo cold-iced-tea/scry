@@ -509,6 +509,39 @@ pub fn compact_digest(proof: &ProofStrand, field: Option<&PhaseField>) -> Value 
 }
 
 /// Status words that reveal no payload. Anything else is reported as `"other"` when redacting.
+/// Statuses that do not call for a `failure` section: the run succeeded, is still going, or
+/// is waiting on a Hold (reported under `open_holds`).
+pub const UNFAILED_STATUSES: [&str; 5] = ["proved", "returned", "ok", "held", "running"];
+
+/// Where an unsuccessful run failed, as node indices: `step` is the first failed step
+/// (`dead_end`) with an `Opposes` link to the last node, else the first failed step before
+/// the last node, else the last node itself; `after` is the nearest earlier step that did
+/// not fail; `failed_steps` counts failed steps other than the last node. Present when the
+/// status is not one of [`UNFAILED_STATUSES`] or the last node is a failed step.
+pub fn failure_json(proof: &ProofStrand) -> Option<Value> {
+    let last = proof.nodes.len().checked_sub(1)?;
+    let unsuccessful = !UNFAILED_STATUSES.contains(&proof.status.as_str());
+    if !unsuccessful && !proof.nodes[last].dead_end {
+        return None;
+    }
+    let failed: Vec<usize> = (0..last).filter(|&i| proof.nodes[i].dead_end).collect();
+    let blames_end = |i: &usize| {
+        proof
+            .links
+            .iter()
+            .any(|l| l.style == crate::scene::LinkStyle::Opposes && l.from == *i && l.to == last)
+    };
+    let step = failed.iter().copied().find(blames_end).or(failed.first().copied()).unwrap_or(last);
+    let mut out = json!({"step": step});
+    if let Some(after) = (0..step).rev().find(|&i| !proof.nodes[i].dead_end) {
+        out["after"] = json!(after);
+    }
+    if failed.len() > 1 {
+        out["failed_steps"] = json!(failed.len());
+    }
+    Some(out)
+}
+
 pub const KNOWN_STATUSES: [&str; 10] = [
     "proved", "held", "running", "quarantine", "quarantined", "abstained", "failed", "refuted",
     "error", "timeout",
@@ -674,6 +707,14 @@ fn trace_json(
     if !redacted {
         out["title"] = json!(proof.theorem);
     }
+    if let Some(mut failure) = failure_json(proof) {
+        if !redacted {
+            if let Some(step) = failure["step"].as_u64() {
+                failure["title"] = json!(proof.nodes[step as usize].title);
+            }
+        }
+        out["failure"] = failure;
+    }
     if !brief {
         // Redacted, a state is named by the first node that carries it (`n4`), or `s?` when it
         // only occurs in other runs of the ensemble.
@@ -801,6 +842,9 @@ pub(crate) fn encode_diagnostics(proof: &ProofStrand, d: &crate::Diagnostics) ->
     if !unresolved.is_empty() {
         out["hold_search_gave_up"] = json!(unresolved);
     }
+    if d.pair_cuts_truncated {
+        out["keystone_pairs_truncated"] = json!(true);
+    }
     out
 }
 
@@ -919,6 +963,13 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
     put("loops", loops, list(&out["beta1_loops"]).len());
     put("open_holds", holds.iter().take(6).cloned().collect(), holds.len());
     put("taint", taint.iter().take(3).cloned().collect(), taint.len());
+    if out["failure"].is_object() {
+        let mut failure = out["failure"].clone();
+        if let Some(f) = failure.as_object_mut() {
+            f.remove("title");
+        }
+        summary["failure"] = failure;
+    }
     let mut diagnostics = json!({});
     if !cuts.is_empty() {
         diagnostics["keystones"] = json!({"count":total(&cuts),
@@ -939,6 +990,9 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
     }
     if !d["hold_search_gave_up"].is_null() {
         diagnostics["hold_search_gave_up"] = d["hold_search_gave_up"].clone();
+    }
+    if d["keystone_pairs_truncated"] == true {
+        diagnostics["keystone_pairs_truncated"] = json!(true);
     }
     summary["diagnostics"] = diagnostics;
     // Ensemble fields say something only when there is an ensemble.

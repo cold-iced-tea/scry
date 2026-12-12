@@ -140,7 +140,7 @@ fn main() -> std::io::Result<()> {
             stream(),
         );
     }
-    // The same routines on a long plain chain, where the all-pairs state-return scan dominates.
+    // The same routines on a long plain chain, with distinct step titles.
     for n in [250usize, 1000, 4000] {
         let nodes: Vec<Value> = (0..n)
             .map(|i| serde_json::json!({"id": i, "step_num": i, "title": format!("step {i} shard{}", i % 97)}))
@@ -150,6 +150,26 @@ fn main() -> std::io::Result<()> {
             "chain of {n}: beta1 persistence {:.3} ms, graph + mesh {:.3} ms",
             median_ms(|| scry_core::compute_beta1_persistence(&p)),
             median_ms(|| scry_core::Terrain::compute(std::slice::from_ref(&p))),
+        );
+    }
+    // A planned iteration: one 13-step body repeated, each round on a different item. This
+    // is the shape of the real traces that took minutes before returns were bounded.
+    for rounds in [45usize, 360] {
+        let mut nodes = vec![serde_json::json!({"id": "root", "kind": "Root", "title": "run"})];
+        for r in 0..rounds {
+            for b in 0..13 {
+                let id = nodes.len();
+                nodes.push(serde_json::json!({"id": id, "title": format!("op{b} · op"),
+                    "detail": format!("data.op{b} item {r} -> {}", r * 31 + b)}));
+            }
+        }
+        let p = parse(&serde_json::json!({"format":"scry-trace/1","nodes":nodes,"links":[]}));
+        println!(
+            "repeated body {rounds} x 13 ({} nodes): beta1 persistence {:.3} ms ({} loops), compact digest {:.3} ms",
+            p.nodes.len(),
+            median_ms(|| scry_core::compute_beta1_persistence(&p)),
+            scry_core::compute_beta1_persistence(&p).len(),
+            median_ms(|| scry_core::digest::compact_digest(&p, None)),
         );
     }
     // Power-diagram treemap and blast radius, the two repository-side latency claims.

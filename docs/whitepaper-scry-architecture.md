@@ -25,11 +25,11 @@ The following statements are frequently made about Scry. Each is checked against
 | Claim | Status in code | Where |
 | --- | --- | --- |
 | "60+ fps `wgpu` cockpit" | The viewer is a GPUI 2D painter driven by a 16 ms timer. `wgpu` renders only the Hodge terrain floor, offscreen, read back to CPU and cached. No frame rate is measured anywhere in the repository. | `scry/src/main.rs`, `scry/src/repo_view.rs`, `scry/src/terrain.rs` |
-| "~300-token symbolic Scene DOM" | True of the **compact digest**: 273 and 329 tokens on the two review fixtures, 110.6 mean on the Assay 1 corpus. The document named `scry-dom/1` is the *full* export and measured 41,653–47,357 tokens on the same fixtures. | `docs/pressure.md`, `scry-core/src/digest.rs` |
-| "100× reduction vs. raw traces" | Not supported. Compact vs. full DOM is 144–153×. Compact vs. raw span log is 18× (110.6 vs. 1,989.9 mean tokens). | `docs/pressure.md`, `docs/benchmarks/topographic-assays.md` |
+| "~300-token symbolic Scene DOM" | True of the **compact digest**: 273 and 329 tokens on the two review fixtures, 106.9 mean on the Assay 1 corpus. The document named `scry-dom/1` is the *full* export and measured 41,653–47,357 tokens on the same fixtures. | `docs/pressure.md`, `scry-core/src/digest.rs` |
+| "100× reduction vs. raw traces" | Not supported. Compact vs. full DOM is 144–153×. Compact vs. raw span log is 19× (106.9 vs. 1,989.9 mean tokens). | `docs/pressure.md`, `docs/benchmarks/topographic-assays.md` |
 | "Directed β₁ persistent homology" | Undirected $\mathbb{Z}_2$ $H_1$ of a flag complex, plus a separate depth-bounded directed-cycle search whose "persistence" values are fixed, named constants (`SCORE_CYCLE` 0.94, `SCORE_TWO_CYCLE` 0.86, `SCORE_HELIX` 0.78). No directed homology theory is implemented; the module comment now says so. | `scry-core/src/persistence.rs` |
-| "$k=12$ nearest state-return edges, $\varepsilon_{\max}=0.45$" | Every pair of steps sharing a token is compared, through an inverted index (worst case still $O(n^2)$); the admission threshold is Jaccard distance $<0.48$; `eps_max = 0.92` caps triangle weights. | `scry-core/src/persistence.rs` |
-| "< 5 ms" homology | Measured, and false on the review fixtures: 11.0–11.8 ms at 203–236 nodes. A chain of 250 distinct steps takes 0.5 ms, 1,000 takes 6.9 ms, 4,000 takes 106 ms. | `docs/pressure.md`, `scry-core/examples/pressure.rs` |
+| "$k=12$ nearest state-return edges, $\varepsilon_{\max}=0.45$" | Each step gets at most one implicit return chord, to its most recent predecessor with the same state signature, found in linear time; whether that repeat is a return or a round of a planned iteration is decided by stated rules (Section 2.2). Jaccard distance $<0.48$ is used only to find a changed retry within 32 steps of a failure. `eps_max = 0.92` caps triangle weights. | `scry-core/src/persistence.rs` |
+| "< 5 ms" homology | True since returns were bounded (2026-12-12): 0.1–0.3 ms on the 203–236-node review fixtures, 1.6 ms on a 4,000-step chain and 1.7 ms on a 4,681-step trace that repeats a 13-step body 360 times. Before that it was false: 9–12 ms on the review fixtures, and minutes and gigabytes on a real 4,639-step trace. | `docs/pressure.md`, `scry-core/examples/pressure.rs` |
 | "Helmholtz-Hodge with $\nabla\times\mathbf{A}$" | A graph Hodge-style split on the state-transition multigraph: gradient by a Poisson solve; a "circulation" part by a second Poisson solve on intra-SCC edges; residual called harmonic. No 2-cells and no vector potential are constructed. | `scry-core/src/terrain.rs` |
 | "Morse-Smale separatrix ridges" | No Morse-Smale complex. The ridge is the 0.55 level set of normalized outcome entropy. | `scry-core/src/terrain.rs`, `scry/src/terrain.wgsl` |
 | "Provenance semirings" | Not implemented. The evaluator is a 64-lane bit-parallel Strong Kleene grounded labelling. | `scry-core/src/diagnostics.rs` |
@@ -80,8 +80,8 @@ From `docs/benchmarks/topographic-assays.md`, Assay 1 (36 synthetic single-fault
 | --- | ---: | ---: |
 | raw span log | 1,989.9 | 3,424 |
 | last 1,024 tokens | 1,014.8 | 1,024 |
-| compact digest | 110.6 | 195 |
-| focused DOM projection | 136.9 | 349 |
+| compact digest | 106.9 | 145 |
+| focused DOM projection | 127.2 | 308 |
 
 So the compact digest is about one-eighteenth the size of the raw log on that corpus, and the "40k tokens" figure belongs to Scry's own full DOM, not to a raw log. On the one example trace run for this document, the raw `scry-trace/1` file is 6,967 bytes, the full DOM 12,295 bytes (10,775 redacted) and the compact digest 891 bytes: the full DOM is larger than its input, because it adds derived fields per step and per transition.
 
@@ -136,9 +136,17 @@ Semantics fixed by the parser:
 | `side_of` parent–child | $0.02$ |
 | Explicit `Opposes` link | $0.08$ |
 | Explicit `Supports` link | $0.14$ |
-| Implicit state return between $u<t$ with $t-u\ge 2$ and $d_J(u,t)<0.48$ | $\max(d_J, 0.05)$ |
+| Implicit state return $u<t$, $t-u\ge 2$ (at most one per step $t$; rules below) | $0.05$ for an identical state, else $\max(d_J, 0.05)$ |
 
-$d_J$ is the Jaccard distance between token sets drawn from each node's state text: for a Lean or built-in strand its `title`, `tactic` and `goal_state`; for `scry-trace/1` input the `title` only, because there the other two fields hold producer labels (the node kind and a truth value) that every node shares and that say nothing about state (`TraceIdentity::label_fields`). Tokens are lower-cased ASCII alphanumeric-or-underscore runs of length at least 3; if either set is empty the distance is 1. The state-return pass compares **all** pairs, so it costs $\Theta(n^2)$ set intersections.
+**Implicit returns** (`state_returns`). A step's *state signature* is its title, detail, producer state id and, unless they only hold producer labels (as in `scry-trace/1`, where they carry the node kind and a truth value), its tactic and goal. Its *template* is the title alone. Root, branch (`Split`), bundle and conclusion nodes are control structure and never end a return; neither do two side notes of one parent. Step $t$ is compared only with $u$, the most recent earlier step with the same signature, so a strand contributes at most one chord per step (and at most `MAX_IMPLICIT_CHORDS` = 4,096 in all), found with a hash map in linear time. The chord is admitted when one of these holds:
+
+1. **Retry after a failure.** A step strictly between $u$ and $t$ failed (`dead_end`).
+2. **A round repeated exactly.** The $t-u$ signatures starting at $u$ equal those starting at $t$ (or those ending at $u$ equal those ending at $t$): the run is going round with nothing changing. Not when the identical rounds are duplicate items of an iteration: the run goes on to other work, and some step of the round is a template that occurs elsewhere with a different signature, or the round just outside the identical ones has the same templates with different signatures. A repetition that lasts until an unsuccessful run ends is always admitted.
+3. **A lone return.** Neither $u$ nor any step between is an instance of a template that occurs elsewhere with a different signature.
+
+Otherwise the repeat is one round of a **planned iteration** (a template applied to item after item with state advancing) and contributes nothing. A step with no identical predecessor but with a failed step at most 32 back is matched to the most recent step before that failure with the same template, or failing that with token Jaccard distance $d_J<0.48$ (a retry with changed input), unless its template is *iterated*: two consecutive instances differ in state with no failure between them, in which case the next instance after a failure is the next item.
+
+These rules describe what producers' steps look like; they are not a theorem. Known misses: a lone return to a step whose template is used elsewhere with other state; a changed retry of a step whose template is also iterated; a run that repeats a round exactly using such a step and then gets out of it, which from the trace alone is the same as an iteration over duplicate items. Known false alarms: an item that fails in an iteration of exactly three. Before 2026-12-12 every pair of similar steps was joined, which reported every for-each loop in real traces as a fault and cost $O(n^2)$ edges and $O(n^3)$ triangles (Section 8.6).
 
 Edges are ordered by (weight, temporal span $v-u$, $u$, $v$), which makes the result deterministic.
 
@@ -160,7 +168,7 @@ Restricting to creator edges is valid because tree edges never bound a 1-cycle o
 
 3. **Representative cycle.** For a creator $(u,v)$ the reported vertex ring is the tree path from $u$ to $v$, found by breadth-first search in the Kruskal forest (`extract_tree_cycle`).
 
-Cost. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$; reduction is worst-case $O(T^2\cdot c)$ for column length $c$, and in practice near-linear on sparse traces. The token-similarity pass uses an inverted index and visits only pairs of steps that share a token; it is still quadratic when every step shares a word. Measured (`docs/pressure.md`): 11.0–11.8 ms on the 203–236-node review fixtures, where steps with similar titles form many triangles; 0.5 ms, 6.9 ms and 106 ms on plain chains of 250, 1,000 and 4,000 distinct steps. Growth is faster than linear.
+Cost. Finding returns is linear in the strand. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$ but stops at 200,000 triangles or 4,000,000 candidate triples (`MAX_TRIANGLES`, `MAX_TRIANGLE_PROBES`), which only a strand with very dense explicit links can reach; reduction is worst-case $O(T^2\cdot c)$ for column length $c$. Measured (`docs/pressure.md`): 0.1–0.3 ms on the 203–236-node review fixtures; 0.1 ms, 0.4 ms and 1.6 ms on plain chains of 250, 1,000 and 4,000 distinct steps; 1.7 ms on 4,681 steps that repeat a 13-step body 360 times.
 
 ### 2.4 Direction, and what "persistence" means in the output
 
@@ -168,12 +176,12 @@ Homology over $\mathbb{Z}_2$ of an undirected complex cannot tell a feedback cyc
 
 1. **Directed feedback cycles.** A depth-first search on the directed graph of `Opposes` links plus *backward* `Supports` links (`from > to`), from each start vertex, visiting only larger-indexed vertices, and abandoning paths longer than six vertices (`MAX_CYCLE_VERTICES`). Each distinct vertex set found is emitted as `essential: true` with **assigned** values: birth $0.06$ and death $1.0$ (persistence $0.94$, `SCORE_CYCLE`) for cycles of three or more vertices; birth $0.14$ (persistence $0.86$, `SCORE_TWO_CYCLE`) for 2-cycles, including two nodes that attack each other. Longer cycles are covered by a second step: for every strongly connected component of that graph with more than six vertices, the shortest cycle through its smallest vertex is emitted with the same assigned values (for a plain ring, the ring itself), and the undirected pass below skips every vertex of the component. Other long cycles inside a tangled component are not listed.
 2. **Retry helices.** Every backward `Supports` link $t\to u$ emits the interval of nodes $[u,t]$ as `essential: true` with birth $0.22$, death $1.0$, persistence $0.78$.
-3. **Implicit returns from the reduction.** Creator edges that are not `Opposes`, have weight $\ge 0.05$ and span $\ge 2$, and touch no vertex of a cycle already found, are emitted as `essential: false` with birth equal to the edge weight and death equal to the killing triangle's weight — or $0.65$ if the class was never killed. Loops with persistence below $0.02$ are dropped.
+3. **Implicit returns from the reduction.** Creator edges that are return chords (Section 2.2) and touch no vertex of a cycle already found are emitted as `essential: false` with birth equal to the chord weight and death equal to the killing triangle's weight — or $0.65$ if the class was never killed. Loops with persistence below $0.02$ are dropped. No other edge can close a loop in this pass, so every loop Scry reports contains an `Opposes` link or backward `Supports` link on a directed cycle, or an implicit return.
 
 Consequences worth stating plainly:
 
 - The numbers $0.94$, $0.86$ and $0.78$ are scores for *kinds* of directed cycle, not measured lifetimes. Only pass 3 reports a computed birth–death pair.
-- A reconvergence diamond built from forward `Supports` links has no backward edge and no `Opposes` edge, so passes 1 and 2 ignore it. If it appears at all it is through pass 3, as a non-essential loop with persistence at most $0.65-0.14=0.51$.
+- A reconvergence diamond built from forward `Supports` links has no backward edge, no `Opposes` cycle and no return chord, so no pass reports it. The same holds for an error node with an `Opposes` link to the conclusion. Before 2026-12-12 pass 3 reported both, at persistence up to $0.51$; on real traces that was 23 false loops (Section 8.6).
 - The separation used downstream is therefore the `essential` flag and a threshold: the full digest keeps loops that are essential or have persistence $\ge 0.25$ (at most six); the live watcher interrupts only on essential loops with persistence $\ge 0.75$ (`WatchConfig::default`, `scry-core/src/watch.rs`).
 - A Condorcet 3-cycle of `Opposes` links is caught by pass 1, and its triangle is never filled, so it also survives in the homology.
 
@@ -602,6 +610,8 @@ Field rules:
 - `active_step` is the last serialized node with its three Hodge scalars and crossing flag. It has no `state_id`; nodes are named by index throughout.
 - `loops` lists up to three persistence loops as `{persistence, essential, nodes}`; a run of more than four consecutive indices is written `span: [first, last]`, and a loop of more than twelve vertices as `first_nodes`. A loop already spelled out as a Hold's `cycle` clause is not repeated (above, the one loop is the clause `[11,12,13]`, so only `loops_total` appears).
 - `open_holds` lists up to six open Hold nodes.
+- `failure` appears when the status is not `proved`, `returned`, `ok`, `held` or `running`, or the last node is a failed step. `step` is the first failed step with an `Opposes` link to the last node, else the first failed step, else the last node; `after` is the nearest earlier step that did not fail; `failed_steps` counts failed steps when there is more than one. The full digest adds the step's `title`.
+- `keystone_pairs_truncated: true` appears under `diagnostics` when the search for two-element cut sets stopped at its budget of 20,000 packed solver runs; every single cut is still listed.
 - `taint` lists up to three `{rejected, roots}`: a rejected node and the sources at the head of the support chains feeding it. A rejected node with nothing upstream is its own root, as in both entries above.
 - `keystones.count` and `hold_tie_breakers.count` are **sums of `total_combinations`** (null on overflow), not list lengths; `verdicts` lists at most six.
 - `reinstatements` gives a count and up to three targets; `expiry_hazards` gives up to two full entries, because the anchor and the revived node are the answer to "what goes live if this lapses".
@@ -609,7 +619,7 @@ Field rules:
 - Hold examples are added while their serialized size stays within 350 bytes; an over-budget gate is replaced by `{"hold","total_combinations","query":"resolve-hold"}`, which tells the reader which query returns the rest. A gate whose search hit the budget carries `"truncated": true`.
 - `bays` — up to six `[mean potential, peak curl, peak entropy, crossed]` rows — is included only when the examples used under 150 bytes.
 
-**Size.** On the Assay 1 corpus the compact digest averages 110.6 tokens (maximum 195). On the two large review fixtures it is 273 and 329 tokens; the second is over the 300-token target, and nearly half of it is the twelve cycle clauses of one Hold.
+**Size.** On the Assay 1 corpus the compact digest averages 106.9 tokens (maximum 145). On the two large review fixtures it is 273 and 329 tokens; the second is over the 300-token target, and nearly half of it is the twelve cycle clauses of one Hold.
 
 **What "lossless" means here.** The previous compact form omitted loop vertices and taint sources, and a fixed decoder could recover the injected fault from it in only 18 of 36 cases. The present form recovers 36 of 36 (Section 8.2). That is parity with the focused projection *on the four fault classes of that corpus*, for a decoder that knows the schema. It is not a claim that the compact digest preserves the trace: it drops every title, every state ID, all per-step fields and all transitions.
 
@@ -708,8 +718,8 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 71637 | 1989.9 | 3424 | 0.000754 | 0.0632 | 0.0318 |
 | tail | 52.8% | 69.4% | 44.4% | 86.1% | 52.8% | 36532 | 1014.8 | 1024 | 0.000792 | 0.3829 | 0.0245 |
-| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3981 | 110.6 | 195 | 0.013564 | 0.2438 | 0.0022 |
-| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4928 | 136.9 | 349 | 0.010958 | 0.3130 | 0.0023 |
+| compact | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 3849 | 106.9 | 145 | 0.014030 | 0.2438 | 0.0022 |
+| focused | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4581 | 127.2 | 308 | 0.011788 | 0.3130 | 0.0023 |
 
 **Complete tuples recovered out of nine, by fault class:**
 
@@ -730,15 +740,15 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
 | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
-| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 9.25 |
-| focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.50 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13482 | 222.8 | 9.20 |
+| focused | 86.1% | 57.6% | 100.0% | 38.9% | 0.0% | 0 | 14474 | 243.8 | 8.51 |
 
 **Reading.**
 
 - The raw log contains everything: a program that knows what to look for recovers all 36 answers from it. The digest's value is not information the log lacks.
-- Both structured views now keep full recoverability: the compact digest at one-eighteenth of the raw tokens (110.6 mean), the focused projection at one-fifteenth (136.9). **Before this revision the compact digest recovered 18 of 36** — every deadlock and lease, no retry and no taint case — at 179.3 mean tokens, because it listed neither loop vertices nor taint sources. It now recovers 36 of 36 with fewer tokens, the saving coming from omitting empty sections and single-run ensemble fields.
+- Both structured views now keep full recoverability: the compact digest at one-nineteenth of the raw tokens (106.9 mean), the focused projection at one-sixteenth (127.2). **Before this revision the compact digest recovered 18 of 36** — every deadlock and lease, no retry and no taint case — at 179.3 mean tokens, because it listed neither loop vertices nor taint sources. It now recovers 36 of 36 with fewer tokens, the saving coming from omitting empty sections and single-run ensemble fields.
 - "Recovers" is a statement about a hand-written decoder that knows the schema and tries cycle clauses, then taint roots, then expiry hazards, then loops. The taint column additionally depends on the adapter change described above.
-- With the 2B model, structured views cut invalid replies from 12 to 0. Root accuracy rises from 0% (raw) to 30.6% (compact) and 86.1% (focused); cycle F1 from 8.3% to 76.7% and 58.2%. The focused view's typed state IDs help the model name the root; the compact view's explicit loop lists help it name the cycle.
+- With the 2B model, structured views cut invalid replies from 12 to 0. Root accuracy rises from 0% (raw) to 30.6% (compact) and 86.1% (focused); cycle F1 from 8.3% to 76.7% and 57.6%. The focused view's typed state IDs help the model name the root; the compact view's explicit loop lists help it name the cycle.
 - Two results cut the other way. Revival *accuracy* is 63.9% for compact and 38.9% for focused, against 75.0% and 55.6% in the previous report: with reinstatements and expiry hazards now both on the page, this model more often answers "yes" to write resurrection when it should not. And joint exact match is **0% for every view**: this model never produced a fully correct answer from any representation.
 - Model rows are single-model, single-prompt observations at $n=36$. Differences of a few cases are not distinguishable from noise, and the prompt changed between reports.
 
@@ -843,6 +853,16 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 - The label rails' zero-crossing property and the spectral convergence check are now tested on random inputs, not proved.
 - The Hodge conjugate-gradient solve needs iterations proportional to the longest chain of states. A single unbranched trace of tens of thousands of states is slow, and the tests stop at 3,000.
 - The optional third repository (ripgrep) is still absent: the only local clone is a 150-commit shallow copy, and the published configuration verifies against the two pinned histories.
+
+### 8.6 Held-out and real traces
+
+Two checks outside the published assays, each with its own script and write-up.
+
+**Held-out synthetic traces** (`docs/benchmarks/heldout-assay-1.md`). The compact digest was extended while looking at the 36 Assay 1 cases, so it was re-scored on traces not looked at: new seeds, unseen shapes and two faults per trace. That exposed three loop-detection defects (a repeat two steps later never reported; a shared kind token joining unrelated steps; rings of more than six vertices missed). After fixing them, on a third seed set generated afterwards, the compact digest is exact on 180 of 180 single-fault traces, 36 of 36 two-fault traces, 9 of 9 rings of 7–12 voters and 18 of 18 fault-free traces. It still finds nothing when a producer does not mark a rejected guard (0 of 9), and cannot say which of two leases blocks a write (it carries no producer text).
+
+**Real traces** (`docs/benchmarks/real-traces.md`). 379 recorded Summonr runs, 3 to 4,639 steps, none containing a retry or a deadlock. On the first pass every one of 146 reported loops was false (123 for-each iterations or sibling child runs, 17 error nodes linked to the conclusion, 6 reconverging forward links), no failed run had its failing step named, and a 2,000-step trace took 37 s and 3 GB. After the changes of 2026-12-12 (bounded returns and the return rules of Section 2.2, loops only through a return chord or a directed cycle, a `failure` section, a pruned and budgeted pair-cut search) the same 379 traces report no loop, all 26 unsuccessful runs carry a `failure` section (25 name a failed step; one run ran out of budget with no failed step to name), and the slowest digest takes 135 ms.
+
+What this does and does not show. The corpus has no real loop fault, so it measures false alarms and cost, not recall; recall is measured only on synthetic traces. The return rules were written with this corpus in view, and the held-out synthetic seeds were re-scored afterwards and did not move. A corpus of model-driven runs with real retries has not been tested.
 
 ---
 
