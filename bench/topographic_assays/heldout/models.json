@@ -54,7 +54,7 @@
   "model": "granite3.3:2b",
   "view": "focused",
   "root_em": "86.1%",
-  "cycle_f1": "57.9%",
+  "cycle_f1": "58.2%",
   "revival_recall": "100.0%",
   "revival_accuracy": "38.9%",
   "joint_em": "0.0%",
@@ -104,19 +104,19 @@
  {
   "model": "mistral:7b",
   "view": "compact",
-  "root_em": "55.6%",
-  "cycle_f1": "60.2%",
+  "root_em": "52.8%",
+  "cycle_f1": "54.0%",
   "revival_recall": "0.0%",
   "revival_accuracy": "75.0%",
-  "joint_em": "33.3%",
+  "joint_em": "30.6%",
   "joint_by_class": {
    "retry": 1,
    "taint": 5,
-   "deadlock": 6,
+   "deadlock": 5,
    "lease": 0
   },
   "invalid": 0,
-  "median_ms": 324.0
+  "median_ms": 349.6
  },
  {
   "model": "mistral:7b",

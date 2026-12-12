@@ -13,7 +13,9 @@ The compact digest was extended while looking at the 36 published Assay 1 cases,
 - **C, two faults.** Every pair of classes in one trace, six traces per pair (36).
 - **Decoders.** Single-fault and no-fault traces use the published decoders unchanged. Two-fault traces need every finding, so the same four rules are applied to every entry of a view instead of stopping at the first. "All found" means every injected fault is among the findings; "exact" means there are no other findings either.
 
-## Results, fixed decoders
+## Results before the fixes, fixed decoders
+
+Recorded in `heldout/results-before-fix.json`.
 
 ### A. New seeds (180 single-fault traces)
 
@@ -64,21 +66,54 @@ Columns without "exact" count traces where the published decoder returned the ri
 
 - On new seeds the stock compact digest recovers 178 of 180 with the published decoder at about 108 tokens. The published 36 of 36 was not an artefact of those 36 cases.
 - "Exact" is lower (167 of 180): about one trace in fourteen carries a loop that is not a fault. A reader that trusts every listed loop will chase some false ones.
-- Items 1 and 2 are defects in the homology pass that the published corpus could not expose. They are not fixed here: fixing them changes digests, so the published report and its receipts would have to be regenerated, and the fix should then be scored on seeds other than these.
+- Items 1, 2 and 3 are defects in loop detection that the published corpus could not expose. They are fixed in the next section.
+
+## After the fixes
+
+Three changes to `scry-core/src/persistence.rs`, each with a regression test in `scry-core/tests/loops.rs`:
+
+1. **Exact return through one step.** The triangle an exact state return `u..w` makes with the step between them is no longer filled, so A, B, A is a loop like any longer return. Test: `an_exact_repeat_is_a_loop_at_every_distance_from_two_up` (and `an_immediate_repeat_is_a_stutter_not_a_loop`, `two_side_notes_with_the_same_text_are_not_a_return` for what must stay quiet).
+2. **Labels are not state.** For `scry-trace/1` input only the title is tokenised; the node kind and truth label no longer count toward similarity. Test: `producer_labels_do_not_make_unrelated_steps_look_alike`.
+3. **Long rings.** Each strongly connected component of more than six vertices contributes its shortest cycle through its smallest vertex, and the undirected pass skips the component. Test: `an_attack_ring_of_any_length_is_reported_once_and_alone` (rings of 2 to 14).
+
+The decoders and the corpus generator were not changed. The first column re-scores the seeds above, which the fixes were written against. The second scores a third set (`--shift 5000`: every seed plus 5,000) that was generated only after the fixes were finished and never inspected. "Exact" means every injected fault found and nothing else reported.
+
+| Set | View | Exact before | Exact after, same seeds | Exact after, third seeds | Mean tokens (third) |
+|---|---|---:|---:|---:|---:|
+| A. Single fault, 180 | compact | 167/180 | 180/180 | 180/180 | 107.2 |
+| A. Single fault, 180 | focused | 167/180 | 180/180 | 180/180 | 138.2 |
+| C. Two faults, 36 | compact | 32/36 | 36/36 | 36/36 | 143.8 |
+| C. Two faults, 36 | focused | 32/36 | 36/36 | 36/36 | 221.1 |
+| B. Ring of 7-12, 9 | compact | 0/9 | 9/9 | 9/9 | 151.0 |
+| B. Ring of 7-12, 9 | focused | 0/9 | 9/9 | 9/9 | 363.1 |
+| B. No fault, 18 | compact | 16/18 | 18/18 | 18/18 | 68.0 |
+| B. No fault, 18 | focused | 16/18 | 18/18 | 18/18 | 48.0 |
+| B. Taint, guard unmarked, 9 | compact | 0/9 | 0/9 | 0/9 | 68.0 |
+| B. Taint, guard unmarked, 9 | focused | 0/9 | 0/9 | 0/9 | 95.3 |
+| B. Two leases, one outpost, 9 | compact | 3/9 | 4/9 | 4/9 | 127.0 |
+| B. Two leases, one outpost, 9 | focused | 3/9 | 4/9 | 4/9 | 113.0 |
+| B. Two leases, own outposts, 9 | compact | 0/9 | 0/9 | 0/9 | 139.0 |
+| B. Two leases, own outposts, 9 | focused | 8/9 | 9/9 | 9/9 | 125.0 |
+
+- On the third seeds the compact digest is exact on 180 of 180 single-fault traces, 36 of 36 two-fault traces, all nine long rings and all eighteen fault-free traces.
+- The third set uses the same generator as the second with different seeds. It tests that the fixes were not fitted to particular traces. It does not test new shapes; a different generator, or real traces, would.
+- Three rows did not move, and none was meant to. An unmarked guard still yields no taint finding. Two leases on one shared outpost are still told apart in 4 of 9. With one outpost per lease the compact digest still lists both hazards without saying which revives a write (the focused view, which keeps typed state IDs, is exact on 9 of 9).
+- The published 36-case report was regenerated: its fixed-decoder rows are unchanged (compact 36 of 36, 110.6 mean tokens) and one model cell moved (focused cycle F1 57.9% to 58.2%).
+- Cost: the persistence pass on the review fixtures rose from about 9.2 to about 11.3 ms, and fell on plain chains (270 to 106 ms at 4,000 steps); see `docs/pressure.md`.
 
 ## Larger local models on the published 36 cases
 
-Same cases, prompt, JSON schema and settings as the published run (temperature 0, seed 723, 8,192 context, 128 generated tokens). Only the model changes.
+Same cases, prompt, JSON schema and settings as the published run (temperature 0, seed 723, 8,192 context, 128 generated tokens). Only the model changes. Scored after the fixes below; before them `mistral:7b` had 12 of 36 from the compact digest and every other joint figure was the same.
 
 | Model | View | Root EM | Cycle F1 | Revival recall | Revival accuracy | Joint EM | Invalid | Median ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | granite3.3:2b | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 679.9 |
 | granite3.3:2b | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 763.6 |
 | granite3.3:2b | compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 226.0 |
-| granite3.3:2b | focused | 86.1% | 57.9% | 100.0% | 38.9% | 0.0% | 0 | 244.2 |
+| granite3.3:2b | focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 244.2 |
 | mistral:7b | raw | 16.7% | 10.1% | 0.0% | 61.1% | 5.6% | 9 | 1561.5 |
 | mistral:7b | tail | 2.8% | 10.7% | 0.0% | 72.2% | 0.0% | 1 | 1238.1 |
-| mistral:7b | compact | 55.6% | 60.2% | 0.0% | 75.0% | 33.3% | 0 | 324.0 |
+| mistral:7b | compact | 52.8% | 54.0% | 0.0% | 75.0% | 30.6% | 0 | 349.6 |
 | mistral:7b | focused | 8.3% | 6.1% | 0.0% | 75.0% | 2.8% | 0 | 306.9 |
 | phi4-mini:3.8b | raw | 19.4% | 25.3% | 0.0% | 41.7% | 11.1% | 17 | 1005.2 |
 | phi4-mini:3.8b | tail | 22.2% | 16.0% | 0.0% | 72.2% | 11.1% | 1 | 475.1 |
@@ -89,7 +124,7 @@ Same cases, prompt, JSON schema and settings as the published run (temperature 0
 | qwen2.5-coder:7b | compact | 0.0% | 0.0% | 0.0% | 75.0% | 0.0% | 0 | 246.4 |
 | qwen2.5-coder:7b | focused | 0.0% | 0.0% | 0.0% | 75.0% | 0.0% | 0 | 240.5 |
 
-- **Zero joint matches was specific to the 2B model, but only partly.** `mistral:7b` gets 12 of 36 fully right from the compact digest against 2 of 36 from the raw log; `phi4-mini:3.8b` gets 8 against 4. For both, the compact digest is the best view.
+- **Zero joint matches was specific to the 2B model, but only partly.** `mistral:7b` gets 11 of 36 fully right from the compact digest against 2 of 36 from the raw log; `phi4-mini:3.8b` gets 8 against 4. For both, the compact digest is the best view.
 - **`qwen2.5-coder:7b` declines on structured input.** It answers root -1 with an empty cycle for 67 of the 72 compact and focused prompts, and scores 0 there while scoring 4 of 36 on the raw log. The representation did not help this model with this prompt.
 - **No larger model ever answers "resurrection: true".** Revival recall is 0% for all three in every view, including the raw log, and no lease case is fully right for any model. The published prompt states the lease rule in one clause; the failure is in the prompt or the task framing as much as in any view.
 - `phi4-mini` runs into the 128-token cap on 42 of 140 requests, at least 21 of them by filling the cycle array with -1.

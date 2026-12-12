@@ -2,13 +2,17 @@
 //!
 //! 1. **Undirected $H_1$ persistence over $\mathbb{Z}_2$** of a weighted flag 2-complex: explicit
 //!    links and all-pairs Jaccard state-return edges (so $\Theta(n^2)$ comparisons), 3-clique
-//!    triangles weighted by temporal span, a Kruskal forest to find cycle-creating edges, and
+//!    triangles weighted by temporal span (two kinds are deliberately left unfilled, so this
+//!    is not a full flag complex: any triangle with an `Opposes` edge, and the triangle an
+//!    exact state return `u..w` makes with the step between them), a Kruskal forest to find cycle-creating edges, and
 //!    $\partial_2$ column reduction restricted to those edges. These loops carry a computed
 //!    birth and death and are marked `essential: false`.
-//! 2. **Directed feedback cycles**, found by a bounded search and *not* by homology (homology
-//!    over $\mathbb{Z}_2$ has no orientation): simple cycles of at most
-//!    [`MAX_CYCLE_VERTICES`] vertices through `Opposes` and backward `Supports` links, and the
-//!    interval spanned by each backward `Supports` link. These are marked `essential: true`
+//! 2. **Directed feedback cycles**, found by search and *not* by homology (homology over
+//!    $\mathbb{Z}_2$ has no orientation): every simple cycle of at most
+//!    [`MAX_CYCLE_VERTICES`] vertices through `Opposes` and backward `Supports` links; for
+//!    each larger strongly connected component, the shortest cycle through its smallest
+//!    vertex (other long cycles in a tangled component are not listed); and the interval
+//!    spanned by each backward `Supports` link. These are marked `essential: true`
 //!    and their "persistence" is an assigned score per kind ([`SCORE_CYCLE`], [`SCORE_TWO_CYCLE`],
 //!    [`SCORE_HELIX`]), not a measured lifetime.
 //!
@@ -156,9 +160,16 @@ impl UnionFind {
     }
 }
 
-fn node_tokens(n: &Node) -> HashSet<String> {
+/// Lower-cased ASCII word tokens (three characters or more) of a node's state text: its
+/// title, plus `tactic` and `goal_state` unless those only hold producer labels.
+fn node_tokens(n: &Node, title_only: bool) -> HashSet<String> {
     let mut set = HashSet::new();
-    for src in [&n.title, &n.tactic, &n.goal_state] {
+    let fields: &[&String] = if title_only {
+        &[&n.title]
+    } else {
+        &[&n.title, &n.tactic, &n.goal_state]
+    };
+    for src in fields {
         for tok in src.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
             let low = tok.to_ascii_lowercase();
             if low.len() >= 3 {
@@ -321,9 +332,26 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
     }
 
     // 3. Implicit state-return edges via Jaccard token similarity (`t - u >= 2`, `d_S < 0.48`).
-    let tokens: Vec<HashSet<String>> = proof.nodes.iter().map(node_tokens).collect();
+    //    An exact return (identical token sets) through one intermediate step is the smallest
+    //    loop a trace can hold: A, B, A. A flag complex fills every triangle, so
+    //    that loop would die at once; its triangle is left unfilled instead (step 5).
+    let structural: HashSet<(usize, usize)> = edge_map.keys().copied().collect();
+    let mut exact_returns: HashSet<(usize, usize)> = HashSet::new();
+    let title_only = proof.identity.label_fields;
+    let tokens: Vec<HashSet<String>> = proof
+        .nodes
+        .iter()
+        .map(|nd| node_tokens(nd, title_only))
+        .collect();
     for (u, t, d) in state_return_edges(&tokens) {
-        insert_edge(u, t, d.max(0.05));
+        if d == 0.0 && !structural.contains(&(u, t)) {
+            exact_returns.insert((u, t));
+        }
+        // `u < t < n` by construction.
+        edge_map
+            .entry((u, t))
+            .and_modify(|cur| *cur = cur.min(d.max(0.05)))
+            .or_insert(d.max(0.05));
     }
 
     // Build sorted edge list (ascending weight, tie-break by smaller temporal span).
@@ -387,6 +415,14 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                         || opposes_edges.contains(&(v, w))
                         || opposes_edges.contains(&(u, w));
                     if has_opposes {
+                        continue;
+                    }
+                    // Nor the triangle of an exact return `u..w` through the step `v` between
+                    // them. Two side notes of one step with the same text are not a return.
+                    if exact_returns.contains(&(u, w))
+                        && structural.contains(&(u, v))
+                        && structural.contains(&(v, w))
+                    {
                         continue;
                     }
                     let span = w.saturating_sub(u) as f32;
@@ -480,6 +516,48 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
                     stack.push((nxt, p2));
                 }
             }
+        }
+    }
+
+    // A strongly connected component larger than the bounded search can cover still holds a
+    // directed cycle. Report the shortest one through its smallest vertex (for a plain ring,
+    // the ring itself), and keep the undirected pass away from the whole component.
+    let (component, count) = crate::graph_math::components(&dir_adj);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for v in 0..n {
+        members[component[v]].push(v);
+    }
+    for group in members.iter().filter(|g| g.len() > MAX_CYCLE_VERTICES) {
+        let root = group[0];
+        let mut prev = vec![usize::MAX; n];
+        let mut queue = std::collections::VecDeque::from([root]);
+        let mut last = None;
+        'search: while let Some(cur) = queue.pop_front() {
+            for &nxt in &dir_adj[cur] {
+                if nxt == root {
+                    last = Some(cur);
+                    break 'search;
+                }
+                if component[nxt] == component[root] && prev[nxt] == usize::MAX {
+                    prev[nxt] = cur;
+                    queue.push_back(nxt);
+                }
+            }
+        }
+        cycle_nodes.extend(group.iter().copied());
+        let Some(mut cur) = last else { continue };
+        let mut path = vec![cur];
+        while cur != root {
+            cur = prev[cur];
+            path.push(cur);
+        }
+        path.reverse();
+        let mut canon = path.clone();
+        canon.sort_unstable();
+        if seen_sets.insert(canon) {
+            let mut lp = cycle_loop(proof, &path);
+            lp.id = loops.len();
+            loops.push(lp);
         }
     }
 

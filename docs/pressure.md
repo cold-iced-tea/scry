@@ -52,7 +52,7 @@ Five separate release invocations per command included process startup and loadi
 | 6 | 273 | 60.55 | 60.97 | 41653 | 61.78 | 39191 | 62.86 |
 | 12 | 329 | 63.41 | 61.26 | 47357 | 62.76 | 44481 | 62.57 |
 
-Before the fidelity pass the compact digests were 234 and 290 tokens and took about 51 ms. They now also carry open Holds, taint roots and expiry hazards with their anchors, and they compute persistence loops (about 9 ms on these traces), which the old compact path skipped. The loops themselves are not repeated here because every one of them is already spelled out as a `cycle` clause; `loops_total` still counts them. Review-12 is 329 tokens, over the 300-token target.
+Before the fidelity pass the compact digests were 234 and 290 tokens and took about 51 ms. They now also carry open Holds, taint roots and expiry hazards with their anchors, and they compute persistence loops (about 11 ms on these traces), which the old compact path skipped. The loops themselves are not repeated here because every one of them is already spelled out as a `cycle` clause; `loops_total` still counts them. Review-12 is 329 tokens, over the 300-token target.
 
 ### Review-6
 
@@ -72,17 +72,17 @@ Printed by the same `pressure` example. Each figure is the median of seven sampl
 
 | Fixture | Nodes | Links | β₁ persistence ms | One counterfactual µs | Explain µs | Taint roots µs | Compact digest ms | Redacted digest ms | Watcher µs/event |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| review-1 | 203 | 11 | 9.134 | 3.9 | 2.8 | 0.2 | 9.662 | 9.721 | 0.79 |
-| review-6 | 218 | 41 | 9.207 | 4.6 | 3.5 | 0.3 | 10.001 | 10.074 | 0.75 |
-| review-12 | 236 | 77 | 9.460 | 5.4 | 4.2 | 0.3 | 10.790 | 10.887 | 0.73 |
+| review-1 | 203 | 11 | 10.997 | 3.8 | 2.7 | 0.2 | 11.431 | 11.823 | 0.79 |
+| review-6 | 218 | 41 | 11.346 | 4.5 | 3.5 | 0.3 | 12.064 | 12.146 | 0.76 |
+| review-12 | 236 | 77 | 11.755 | 5.5 | 4.2 | 0.3 | 12.845 | 12.958 | 0.74 |
 
-A single counterfactual is a full re-solve, not an incremental update; it is cheap because the circuit is small. The persistence pass dominates both digests. On these fixtures its cost comes from the flag-complex triangles among steps with similar titles, not from the node count: a plain chain of 250 distinct steps takes 0.535 ms.
+A single counterfactual is a full re-solve, not an incremental update; it is cheap because the circuit is small. The persistence pass dominates both digests. On these fixtures its cost comes from the flag-complex triangles among steps with similar titles, not from the node count: a plain chain of 250 distinct steps takes 0.497 ms. The loop fixes of 2026-12-12 moved these figures both ways: the fixture rows rose from about 9.2 to about 11.3 ms (one more set lookup per triangle, plus a strongly-connected-components pass), and the chains below fell (9.8 to 6.9 ms at 1,000 steps, 270 to 106 ms at 4,000) because `scry-trace/1` nodes no longer all share a kind token.
 
 | Plain chain | β₁ persistence ms | Graph + mesh ms |
 |---:|---:|---:|
-| 250 | 0.535 | 0.319 |
-| 1000 | 9.830 | 1.951 |
-| 4000 | 269.880 | 18.093 |
+| 250 | 0.497 | 0.319 |
+| 1000 | 6.883 | 1.953 |
+| 4000 | 105.612 | 18.306 |
 
 Persistence grows faster than linearly with trace length. The watcher does not run this pass per event. It tests only the cycles an arriving link can close (at most six vertices), which is why its per-event cost stays flat; the full pass runs once for the final digest.
 

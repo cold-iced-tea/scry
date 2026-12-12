@@ -318,6 +318,7 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
     }
 
     identity.ordered = raw_nodes.iter().all(|n| n["step_num"].is_u64());
+    identity.label_fields = true;
     // An OUT attack participant can be reinstated. A rejected anchor
     // cannot participate even if the producer serialized intended attacks.
     let rejected: Vec<_> = raw_nodes.iter().map(rejected_anchor).collect();

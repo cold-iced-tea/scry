@@ -15,7 +15,9 @@ returns every finding, so `everything()` below applies the same four rules to ev
 instead of stopping at the first.
 
 Run from bench/topographic_assays:
-  uv run --no-project --with tiktoken==0.14.0 python heldout/heldout.py [--model NAME]
+  uv run --no-project --with tiktoken==0.14.0 python heldout/heldout.py [--model NAME] [--shift N]
+
+`--shift N` adds N to every seed, giving a further corpus of the same shapes.
 """
 
 import json
@@ -96,10 +98,10 @@ def lease_each(spans):
     return doc
 
 
-def corpus():
+def corpus(shift=0):
     # A: published classes, new seeds, wider ranges.
     for seed in (1001, 1002, 1003, 1004, 1005):
-        rng = random.Random(seed)
+        rng = random.Random(seed + shift)
         for i in range(36):
             fault = ["retry", "taint", "deadlock", "lease"][i % 4]
             n = rng.randint(20, 150)
@@ -107,7 +109,7 @@ def corpus():
             r = rng.randint(1, n - size - 2)
             spans = base(rng, n)
             yield dict(group="A new seeds", shape=fault, adapter=adapt, spans=spans, truth=[inject(spans, fault, r, size)])
-    rng = random.Random(2001)
+    rng = random.Random(2001 + shift)
     # B: shapes outside the published corpus.
     for i in range(9):
         n = rng.randint(30, 120)
@@ -122,7 +124,7 @@ def corpus():
         r = rng.randint(1, n - size - 2)
         yield dict(group="B unseen", shape="taint, guard unmarked", adapter=unmarked, spans=spans, truth=[inject(spans, "taint", r, size)])
     for adapter, label in ((adapt, "two leases, one outpost"), (lease_each, "two leases, own outposts")):
-        local = random.Random(2002)
+        local = random.Random(2002 + shift)
         for i in range(9):
             n = local.randint(40, 120)
             spans = base(local, n)
@@ -135,7 +137,7 @@ def corpus():
     for i in range(18):
         yield dict(group="B unseen", shape="no fault", adapter=adapt, spans=base(rng, rng.randint(20, 150)), truth=[])
     # C: two faults, every pair of classes, both orders.
-    rng = random.Random(3001)
+    rng = random.Random(3001 + shift)
     classes = ["retry", "taint", "deadlock", "lease"]
     for x in range(4):
         for y in range(x + 1, 4):
@@ -239,6 +241,7 @@ def ask(model, digest, host, cache, text):
 def main():
     model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else None
     only = sys.argv[sys.argv.index("--groups") + 1] if "--groups" in sys.argv else "ABC"
+    shift = int(sys.argv[sys.argv.index("--shift") + 1]) if "--shift" in sys.argv else 0
     host = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
     cache, digest, cache_file = {}, None, None
     if model:
@@ -250,7 +253,7 @@ def main():
     stats = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
     misses = []
     started = time.time()
-    for index, case in enumerate(corpus()):
+    for index, case in enumerate(corpus(shift)):
         if case["group"][0] not in only:
             continue
         truth = set(case["truth"])
@@ -290,7 +293,7 @@ def main():
             if model and "model" in c:
                 row.update(model_joint=int(c["model"]), model_root=int(c["model root"]), model_invalid=int(c["model invalid"]))
             rows.append(row)
-    name = "results" + ("-" + model.replace(":", "_").replace("/", "_") if model else "") + ".json"
+    name = "results" + (f"-shift{shift}" if shift else "") + ("-" + model.replace(":", "_").replace("/", "_") if model else "") + ".json"
     Path("heldout", name).write_text(json.dumps(dict(model=model, rows=rows, misses=misses[:400]), indent=1, default=list))
     for row in rows:
         print(dump(row))

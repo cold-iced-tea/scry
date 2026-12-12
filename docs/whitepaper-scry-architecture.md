@@ -29,7 +29,7 @@ The following statements are frequently made about Scry. Each is checked against
 | "100× reduction vs. raw traces" | Not supported. Compact vs. full DOM is 144–153×. Compact vs. raw span log is 18× (110.6 vs. 1,989.9 mean tokens). | `docs/pressure.md`, `docs/benchmarks/topographic-assays.md` |
 | "Directed β₁ persistent homology" | Undirected $\mathbb{Z}_2$ $H_1$ of a flag complex, plus a separate depth-bounded directed-cycle search whose "persistence" values are fixed, named constants (`SCORE_CYCLE` 0.94, `SCORE_TWO_CYCLE` 0.86, `SCORE_HELIX` 0.78). No directed homology theory is implemented; the module comment now says so. | `scry-core/src/persistence.rs` |
 | "$k=12$ nearest state-return edges, $\varepsilon_{\max}=0.45$" | Every pair of steps sharing a token is compared, through an inverted index (worst case still $O(n^2)$); the admission threshold is Jaccard distance $<0.48$; `eps_max = 0.92` caps triangle weights. | `scry-core/src/persistence.rs` |
-| "< 5 ms" homology | Measured, and false on the review fixtures: 9.1–9.5 ms at 203–236 nodes. A chain of 250 distinct steps takes 0.5 ms, 1,000 takes 9.8 ms, 4,000 takes 270 ms. | `docs/pressure.md`, `scry-core/examples/pressure.rs` |
+| "< 5 ms" homology | Measured, and false on the review fixtures: 11.0–11.8 ms at 203–236 nodes. A chain of 250 distinct steps takes 0.5 ms, 1,000 takes 6.9 ms, 4,000 takes 106 ms. | `docs/pressure.md`, `scry-core/examples/pressure.rs` |
 | "Helmholtz-Hodge with $\nabla\times\mathbf{A}$" | A graph Hodge-style split on the state-transition multigraph: gradient by a Poisson solve; a "circulation" part by a second Poisson solve on intra-SCC edges; residual called harmonic. No 2-cells and no vector potential are constructed. | `scry-core/src/terrain.rs` |
 | "Morse-Smale separatrix ridges" | No Morse-Smale complex. The ridge is the 0.55 level set of normalized outcome entropy. | `scry-core/src/terrain.rs`, `scry/src/terrain.wgsl` |
 | "Provenance semirings" | Not implemented. The evaluator is a 64-lane bit-parallel Strong Kleene grounded labelling. | `scry-core/src/diagnostics.rs` |
@@ -138,11 +138,11 @@ Semantics fixed by the parser:
 | Explicit `Supports` link | $0.14$ |
 | Implicit state return between $u<t$ with $t-u\ge 2$ and $d_J(u,t)<0.48$ | $\max(d_J, 0.05)$ |
 
-$d_J$ is the Jaccard distance between token sets drawn from each node's `title`, `tactic` and `goal_state`: lower-cased ASCII alphanumeric-or-underscore runs of length at least 3; if either set is empty the distance is 1. The state-return pass compares **all** pairs, so it costs $\Theta(n^2)$ set intersections.
+$d_J$ is the Jaccard distance between token sets drawn from each node's state text: for a Lean or built-in strand its `title`, `tactic` and `goal_state`; for `scry-trace/1` input the `title` only, because there the other two fields hold producer labels (the node kind and a truth value) that every node shares and that say nothing about state (`TraceIdentity::label_fields`). Tokens are lower-cased ASCII alphanumeric-or-underscore runs of length at least 3; if either set is empty the distance is 1. The state-return pass compares **all** pairs, so it costs $\Theta(n^2)$ set intersections.
 
 Edges are ordered by (weight, temporal span $v-u$, $u$, $v$), which makes the result deterministic.
 
-Triangles are the 3-cliques of that graph, **excluding any triangle that contains an `Opposes` edge** ("dialectical opposition cycles are essential β₁ paradoxes, not jitter"). A triangle on $u<v<w$ enters at
+Triangles are the 3-cliques of that graph, with two deliberate exclusions, so the complex is not a full flag complex. **Any triangle that contains an `Opposes` edge** is left unfilled ("dialectical opposition cycles are essential β₁ paradoxes, not jitter"). So is **the triangle of an exact return**: when $u<v<w$, the tokens of $u$ and $w$ are identical ($d_J=0$), and $uv$ and $vw$ are structural edges, the cycle $u,v,w$ is the smallest loop a trace can hold (A, B, A) and filling it would kill that loop at about $0.09$. Before this exclusion a state repeated two steps later was never reported while one repeated three steps later scored $0.6$. Two side notes of one step with the same text do not qualify, because the exact edge is then not the long side. A triangle on $u<v<w$ enters at
 
 $$
 f(u,v,w)=\min\!\Big(\max\big(f_{uv},f_{vw},f_{uw},\ \lambda\,\phi\big),\ \varepsilon_{\max}\Big),\qquad
@@ -160,13 +160,13 @@ Restricting to creator edges is valid because tree edges never bound a 1-cycle o
 
 3. **Representative cycle.** For a creator $(u,v)$ the reported vertex ring is the tree path from $u$ to $v$, found by breadth-first search in the Kruskal forest (`extract_tree_cycle`).
 
-Cost. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$; reduction is worst-case $O(T^2\cdot c)$ for column length $c$, and in practice near-linear on sparse traces. The token-similarity pass uses an inverted index and visits only pairs of steps that share a token; it is still quadratic when every step shares a word. Measured (`docs/pressure.md`): 9.1–9.5 ms on the 203–236-node review fixtures, where steps with similar titles form many triangles; 0.5 ms, 9.8 ms and 270 ms on plain chains of 250, 1,000 and 4,000 distinct steps. Growth is faster than linear.
+Cost. With $m$ edges and $T$ triangles: sorting is $O(m\log m)$; triangle enumeration is $O(\sum_v \deg(v)^2)$; reduction is worst-case $O(T^2\cdot c)$ for column length $c$, and in practice near-linear on sparse traces. The token-similarity pass uses an inverted index and visits only pairs of steps that share a token; it is still quadratic when every step shares a word. Measured (`docs/pressure.md`): 11.0–11.8 ms on the 203–236-node review fixtures, where steps with similar titles form many triangles; 0.5 ms, 6.9 ms and 106 ms on plain chains of 250, 1,000 and 4,000 distinct steps. Growth is faster than linear.
 
 ### 2.4 Direction, and what "persistence" means in the output
 
 Homology over $\mathbb{Z}_2$ of an undirected complex cannot tell a feedback cycle from a reconvergent diamond: both are a 1-cycle until something fills them. Scry handles direction outside the homology, in three passes whose results are concatenated and sorted by persistence:
 
-1. **Directed feedback cycles.** A depth-first search on the directed graph of `Opposes` links plus *backward* `Supports` links (`from > to`), from each start vertex, visiting only larger-indexed vertices, and abandoning paths longer than six vertices (`MAX_CYCLE_VERTICES`). Each distinct vertex set found is emitted as `essential: true` with **assigned** values: birth $0.06$ and death $1.0$ (persistence $0.94$, `SCORE_CYCLE`) for cycles of three or more vertices; birth $0.14$ (persistence $0.86$, `SCORE_TWO_CYCLE`) for 2-cycles, including two nodes that attack each other. A directed cycle of seven or more vertices is not found by this pass.
+1. **Directed feedback cycles.** A depth-first search on the directed graph of `Opposes` links plus *backward* `Supports` links (`from > to`), from each start vertex, visiting only larger-indexed vertices, and abandoning paths longer than six vertices (`MAX_CYCLE_VERTICES`). Each distinct vertex set found is emitted as `essential: true` with **assigned** values: birth $0.06$ and death $1.0$ (persistence $0.94$, `SCORE_CYCLE`) for cycles of three or more vertices; birth $0.14$ (persistence $0.86$, `SCORE_TWO_CYCLE`) for 2-cycles, including two nodes that attack each other. Longer cycles are covered by a second step: for every strongly connected component of that graph with more than six vertices, the shortest cycle through its smallest vertex is emitted with the same assigned values (for a plain ring, the ring itself), and the undirected pass below skips every vertex of the component. Other long cycles inside a tangled component are not listed.
 2. **Retry helices.** Every backward `Supports` link $t\to u$ emits the interval of nodes $[u,t]$ as `essential: true` with birth $0.22$, death $1.0$, persistence $0.78$.
 3. **Implicit returns from the reduction.** Creator edges that are not `Opposes`, have weight $\ge 0.05$ and span $\ge 2$, and touch no vertex of a cycle already found, are emitted as `essential: false` with birth equal to the edge weight and death equal to the killing triangle's weight — or $0.65$ if the class was never killed. Loops with persistence below $0.02$ are dropped.
 
@@ -730,15 +730,15 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
 | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
-| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 8.69 |
-| focused | 86.1% | 57.9% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.53 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 9.25 |
+| focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.50 |
 
 **Reading.**
 
 - The raw log contains everything: a program that knows what to look for recovers all 36 answers from it. The digest's value is not information the log lacks.
 - Both structured views now keep full recoverability: the compact digest at one-eighteenth of the raw tokens (110.6 mean), the focused projection at one-fifteenth (136.9). **Before this revision the compact digest recovered 18 of 36** — every deadlock and lease, no retry and no taint case — at 179.3 mean tokens, because it listed neither loop vertices nor taint sources. It now recovers 36 of 36 with fewer tokens, the saving coming from omitting empty sections and single-run ensemble fields.
 - "Recovers" is a statement about a hand-written decoder that knows the schema and tries cycle clauses, then taint roots, then expiry hazards, then loops. The taint column additionally depends on the adapter change described above.
-- With the 2B model, structured views cut invalid replies from 12 to 0. Root accuracy rises from 0% (raw) to 30.6% (compact) and 86.1% (focused); cycle F1 from 8.3% to 76.7% and 57.9%. The focused view's typed state IDs help the model name the root; the compact view's explicit loop lists help it name the cycle.
+- With the 2B model, structured views cut invalid replies from 12 to 0. Root accuracy rises from 0% (raw) to 30.6% (compact) and 86.1% (focused); cycle F1 from 8.3% to 76.7% and 58.2%. The focused view's typed state IDs help the model name the root; the compact view's explicit loop lists help it name the cycle.
 - Two results cut the other way. Revival *accuracy* is 63.9% for compact and 38.9% for focused, against 75.0% and 55.6% in the previous report: with reinstatements and expiry hazards now both on the page, this model more often answers "yes" to write resurrection when it should not. And joint exact match is **0% for every view**: this model never produced a fully correct answer from any representation.
 - Model rows are single-model, single-prompt observations at $n=36$. Differences of a few cases are not distinguishable from noise, and the prompt changed between reports.
 
@@ -827,7 +827,7 @@ cargo test -p scry-core --test terrain review_three_permutation -- --nocapture
 - Timing columns are medians of seven warm in-process runs including bridge IPC and are replayed separately from the deterministic scores.
 - Model outputs are replayed from a cassette keyed by model digest and request hash; live inference can differ.
 - The persistence scores for directed cycles are constants (Section 2.4). The 0.75 threshold in Assay 3 therefore selects *kinds* of loop, and its numeric value carries less meaning than it appears to.
-- Approximations that are stated as such in the code and should be read as such here: directed cycles are found only up to six vertices; cut sets only up to size two; a Hold repair past the search budget is inclusion-minimal, not minimum; the spectral axes report non-convergence instead of hiding it; the Voronoi and rail solvers are iterative with bounds, not proofs.
+- Approximations that are stated as such in the code and should be read as such here: directed cycles are enumerated only up to six vertices, with one representative cycle per larger strongly connected component; cut sets only up to size two; a Hold repair past the search budget is inclusion-minimal, not minimum; the spectral axes report non-convergence instead of hiding it; the Voronoi and rail solvers are iterative with bounds, not proofs.
 - The regression tests added in this revision are deterministic property and example tests on synthetic inputs. They show the specific defects are fixed and stay fixed; they are not a proof of absence of others.
 
 **External.**

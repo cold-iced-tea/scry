@@ -48,8 +48,8 @@ Model `granite3.3:2b`, digest `07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | raw | 0.0% | 8.3% | 55.6% | 25.0% | 0.0% | 12 | 98105 | 672.3 | 28.51 |
 | tail | 2.8% | 11.6% | 77.8% | 36.1% | 0.0% | 3 | 54814 | 724.8 | 23.56 |
-| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 8.69 |
-| focused | 86.1% | 57.9% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.53 |
+| compact | 30.6% | 76.7% | 100.0% | 63.9% | 0.0% | 0 | 13624 | 222.8 | 9.25 |
+| focused | 86.1% | 58.2% | 100.0% | 38.9% | 0.0% | 0 | 14886 | 243.8 | 8.50 |
 
 ### Complete tuples recovered out of nine
 
@@ -126,10 +126,10 @@ Savings sum the remaining steps and mana after the first alarm, averaged over ev
 
 ## SHA-256 pins
 
-[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `b66ac09fb1e1088f466a068da9af91cdfa757769c5d2045adaaa14e30dd5b79d`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
+[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `22903723ceacf5e551be93b17e705384f4759ee1b43ffc5ad2e52334c417da11`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
 
 - `history.json`  `4383f3b56f3f6c61d82936528ad1e0dbbc81da14a6a5ffbe7590179257ab2233`
-- `latency.json`  `3afea3349bc33b36fdf9a6d6a8c538e1424e45c7a653116f936aca21db4d3da7`
-- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `c29d08829105aeef99a0bad4b9d1ad053b0a671efe6a366bfb8303781e711d31`
+- `latency.json`  `740625760adf7cdfcecb145ec9b18ece7d608e8d5cab3a0e1242e15747fdea34`
+- `live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947.json`  `d7cb51ac3f5d234c7922d4903e0f597ede5b003e7be200af19eb6269c545ef4c`
 - `phase.json`  `b5ab267762a38ee5c05496d63bd4e8f617f4d82b7f764634bdac61d73c5a25f5`
-- `traces.json`  `444d1020730838d6b5941c34eaf1df4a5b875a5d1135bfaddb21b4611d9490d6`
+- `traces.json`  `61675ed6b4901021cfd174864134c6d57afdeca61b8a5ec94e177a4f76a4a7a1`

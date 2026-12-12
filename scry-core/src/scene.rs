@@ -194,6 +194,9 @@ pub struct TraceIdentity {
     /// `Supports` links `(from, to)` into a rejected node. They are withheld from `links` so a
     /// rejected node justifies nothing, but kept here so its taint can be traced to a source.
     pub rejected_inputs: Vec<(usize, usize)>,
+    /// `tactic` and `goal_state` hold producer labels (node kind, truth value) and not state
+    /// text, so only `title` describes what a step did. Set for `scry-trace/1` input.
+    pub label_fields: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

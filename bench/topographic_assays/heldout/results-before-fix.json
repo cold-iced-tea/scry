@@ -1,0 +1,5221 @@
+{
+ "model": null,
+ "rows": [
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3811.0,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1013.7,
+   "all_found": 15,
+   "exact": 15,
+   "published_decoder": 15
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 88.1,
+   "all_found": 43,
+   "exact": 42,
+   "published_decoder": 43
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 121.6,
+   "all_found": 43,
+   "exact": 42,
+   "published_decoder": 43
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3536.9,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1023.5,
+   "all_found": 19,
+   "exact": 19,
+   "published_decoder": 19
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 80.9,
+   "all_found": 45,
+   "exact": 43,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 103.4,
+   "all_found": 45,
+   "exact": 43,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3173.7,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1018.5,
+   "all_found": 13,
+   "exact": 13,
+   "published_decoder": 13
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 143.8,
+   "all_found": 45,
+   "exact": 42,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 268.9,
+   "all_found": 45,
+   "exact": 42,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3515.4,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1024.0,
+   "all_found": 10,
+   "exact": 10,
+   "published_decoder": 10
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 120.2,
+   "all_found": 45,
+   "exact": 40,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 101.0,
+   "all_found": 45,
+   "exact": 40,
+   "published_decoder": 45
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3742.6,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 1,
+   "exact": 1,
+   "published_decoder": 1
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 211.0,
+   "all_found": 9,
+   "exact": 0,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 425.6,
+   "all_found": 0,
+   "exact": 0,
+   "published_decoder": 0
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3510.9,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 1,
+   "exact": 1,
+   "published_decoder": 1
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 70.2,
+   "all_found": 0,
+   "exact": 0,
+   "published_decoder": 0
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 112.9,
+   "all_found": 0,
+   "exact": 0,
+   "published_decoder": 0
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3285.6,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 2,
+   "exact": 2,
+   "published_decoder": 2
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 129.2,
+   "all_found": 4,
+   "exact": 3,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 129.0,
+   "all_found": 4,
+   "exact": 3,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3285.6,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 2,
+   "exact": 2,
+   "published_decoder": 2
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 141.2,
+   "all_found": 9,
+   "exact": 0,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 141.0,
+   "all_found": 9,
+   "exact": 8,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "raw",
+   "n": 18,
+   "mean_tokens": 3603.6,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "tail",
+   "n": 18,
+   "mean_tokens": 1024.0,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "compact",
+   "n": 18,
+   "mean_tokens": 70.2,
+   "all_found": 18,
+   "exact": 16,
+   "published_decoder": 16
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "focused",
+   "n": 18,
+   "mean_tokens": 57.6,
+   "all_found": 18,
+   "exact": 16,
+   "published_decoder": 16
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4361.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 99.7,
+   "all_found": 5,
+   "exact": 4
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 166.5,
+   "all_found": 5,
+   "exact": 4
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4463.5,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 163.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 347.8,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 3915.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 141.0,
+   "all_found": 6,
+   "exact": 5
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 167.8,
+   "all_found": 6,
+   "exact": 5
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 3891.8,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 158.0,
+   "all_found": 6,
+   "exact": 5
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 326.5,
+   "all_found": 6,
+   "exact": 5
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 3645.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 130.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 128.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4166.2,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 178.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 296.7,
+   "all_found": 6,
+   "exact": 6
+  }
+ ],
+ "misses": [
+  {
+   "case": 7,
+   "shape": "lease",
+   "kind": "compact",
+   "truth": [
+    [
+     43,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     43,
+     [],
+     true
+    ],
+    [
+     91,
+     [
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":104,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[43],\"outpost\":\"o0\",\"revives\":[49]}],\"keystones\":{\"count\":1,\"verdicts\":[43]},\"reinstatements\":{\"count\":1,\"targets\":[\"n43\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[91,104]}],\"status\":\"proved\",\"steps\":105}"
+  },
+  {
+   "case": 7,
+   "shape": "lease",
+   "kind": "focused",
+   "truth": [
+    [
+     43,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     43,
+     [],
+     true
+    ],
+    [
+     91,
+     [
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (14v) parse shard91 key2328 \u2194 parse shard104 key2328\",\"persistence\":0.25,\"vertices\":[91,92,93,94,95,96,97,98,99,100,101,102,103,104]}],\"edges\":[[\"43\",\"49:action=write\"]],\"expiry_hazards\":[{\"anchors\":[43],\"outpost\":\"o0\",\"revives\":[49]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[49],\"target\":\"n43\"}],\"states\":[\"49:action=write\"],\"steps\":105,\"taint_roots\":[]}"
+  },
+  {
+   "case": 56,
+   "shape": "retry",
+   "kind": "compact",
+   "truth": [
+    [
+     12,
+     [
+      12,
+      13,
+      14
+     ],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":64,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":65}"
+  },
+  {
+   "case": 56,
+   "shape": "retry",
+   "kind": "focused",
+   "truth": [
+    [
+     12,
+     [
+      12,
+      13,
+      14
+     ],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[],\"steps\":65,\"taint_roots\":[]}"
+  },
+  {
+   "case": 57,
+   "shape": "taint",
+   "kind": "compact",
+   "truth": [
+    [
+     3,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     3,
+     [],
+     false
+    ],
+    [
+     79,
+     [
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":112,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[79,104]}],\"status\":\"proved\",\"steps\":113,\"taint\":[{\"rejected\":8,\"roots\":[3]}]}"
+  },
+  {
+   "case": 57,
+   "shape": "taint",
+   "kind": "focused",
+   "truth": [
+    [
+     3,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     3,
+     [],
+     false
+    ],
+    [
+     79,
+     [
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (26v) fetch shard79 key4564 \u2194 fetch shard104 key4564\",\"persistence\":0.25,\"vertices\":[79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104]}],\"edges\":[[\"3:trust=external\",\"4\"],[\"4\",\"5\"],[\"5\",\"6\"],[\"6\",\"7\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"3:trust=external\",\"8:abstain_if=external\"],\"steps\":113,\"taint_roots\":[{\"rejected\":8,\"roots\":[3]}]}"
+  },
+  {
+   "case": 64,
+   "shape": "retry",
+   "kind": "compact",
+   "truth": [
+    [
+     77,
+     [
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     6,
+     [
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124
+     ],
+     false
+    ],
+    [
+     17,
+     [
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35
+     ],
+     false
+    ],
+    [
+     77,
+     [
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":135,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.6,\"span\":[77,87]},{\"essential\":false,\"persistence\":0.25,\"span\":[17,35]},{\"essential\":false,\"persistence\":0.25,\"span\":[6,124]}],\"status\":\"proved\",\"steps\":136}"
+  },
+  {
+   "case": 64,
+   "shape": "retry",
+   "kind": "focused",
+   "truth": [
+    [
+     77,
+     [
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     6,
+     [
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124
+     ],
+     false
+    ],
+    [
+     17,
+     [
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35
+     ],
+     false
+    ],
+    [
+     77,
+     [
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.05,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (11v) fetch shard77 key477 \u2194 fetch shard77 key477\",\"persistence\":0.6,\"vertices\":[77,78,79,80,81,82,83,84,85,86,87]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (19v) parse shard17 key3998 \u2194 parse shard35 key3998\",\"persistence\":0.25,\"vertices\":[17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (119v) validate shard6 key3966 \u2194 validate shard124 key3966\",\"persistence\":0.25,\"vertices\":[6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124]}],\"edges\":[],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[],\"steps\":136,\"taint_roots\":[]}"
+  },
+  {
+   "case": 94,
+   "shape": "deadlock",
+   "kind": "compact",
+   "truth": [
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     72,
+     [
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":130,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":5,\"examples\":[{\"clauses\":[{\"cycle\":[27,28,29,30,31]}],\"hold\":32,\"total_combinations\":5}],\"gates\":1},\"reinstatements\":{\"count\":5,\"targets\":[\"n27\",\"n28\",\"n29\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[72,102]}],\"loops_total\":2,\"open_holds\":[32],\"status\":\"held\",\"steps\":131}"
+  },
+  {
+   "case": 94,
+   "shape": "deadlock",
+   "kind": "focused",
+   "truth": [
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     72,
+     [
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.06,\"death\":1.0,\"essential\":true,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (5v) validate shard27 key9148 \u2192 validate shard28 key3130 \u2192 parse shard29 key5942 \u2192 fetch shard30 key5417 \u2192 validate shard31 key1687\",\"persistence\":0.94,\"vertices\":[27,28,29,30,31]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (31v) index shard72 key9048 \u2194 index shard102 key9048\",\"persistence\":0.25,\"vertices\":[72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102]}],\"edges\":[[\"27\",\"28\"],[\"27\",\"32\"],[\"28\",\"29\"],[\"28\",\"32\"],[\"29\",\"30\"],[\"29\",\"32\"],[\"30\",\"31\"],[\"30\",\"32\"],[\"31\",\"27\"],[\"31\",\"32\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":32,\"outposts\":[],\"title\":\"audit shard32 key8342\"}],\"reinstatements\":[{\"revives\":[28,30,32],\"target\":\"n27\"},{\"revives\":[29,31,32],\"target\":\"n28\"},{\"revives\":[27,30,32],\"target\":\"n29\"},{\"revives\":[28,31,32],\"target\":\"n30\"},{\"revives\":[27,29,32],\"target\":\"n31\"}],\"states\":[],\"steps\":131,\"taint_roots\":[]}"
+  },
+  {
+   "case": 95,
+   "shape": "lease",
+   "kind": "compact",
+   "truth": [
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     20,
+     [
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96
+     ],
+     false
+    ],
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":105,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[64],\"outpost\":\"o0\",\"revives\":[67]}],\"keystones\":{\"count\":1,\"verdicts\":[64]},\"reinstatements\":{\"count\":1,\"targets\":[\"n64\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[20,96]}],\"status\":\"proved\",\"steps\":106}"
+  },
+  {
+   "case": 95,
+   "shape": "lease",
+   "kind": "focused",
+   "truth": [
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     20,
+     [
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96
+     ],
+     false
+    ],
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (77v) lookup shard20 key1951 \u2194 lookup shard96 key1951\",\"persistence\":0.25,\"vertices\":[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96]}],\"edges\":[[\"64\",\"67:action=write\"]],\"expiry_hazards\":[{\"anchors\":[64],\"outpost\":\"o0\",\"revives\":[67]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[67],\"target\":\"n64\"}],\"states\":[\"67:action=write\"],\"steps\":106,\"taint_roots\":[]}"
+  },
+  {
+   "case": 96,
+   "shape": "retry",
+   "kind": "compact",
+   "truth": [
+    [
+     5,
+     [
+      5,
+      6,
+      7
+     ],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":20,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":21}"
+  },
+  {
+   "case": 96,
+   "shape": "retry",
+   "kind": "focused",
+   "truth": [
+    [
+     5,
+     [
+      5,
+      6,
+      7
+     ],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[],\"steps\":21,\"taint_roots\":[]}"
+  },
+  {
+   "case": 110,
+   "shape": "deadlock",
+   "kind": "compact",
+   "truth": [
+    [
+     100,
+     [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36
+     ],
+     false
+    ],
+    [
+     100,
+     [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":138,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":6,\"examples\":[{\"clauses\":[{\"cycle\":[100,101,102,103,104,105]}],\"hold\":106,\"total_combinations\":6}],\"gates\":1},\"reinstatements\":{\"count\":6,\"targets\":[\"n100\",\"n101\",\"n102\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[24,36]}],\"loops_total\":2,\"open_holds\":[106],\"status\":\"held\",\"steps\":139}"
+  },
+  {
+   "case": 110,
+   "shape": "deadlock",
+   "kind": "focused",
+   "truth": [
+    [
+     100,
+     [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36
+     ],
+     false
+    ],
+    [
+     100,
+     [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.06,\"death\":1.0,\"essential\":true,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (6v) fetch shard100 key7390 \u2192 index shard101 key8315 \u2192 fetch shard102 key1699 \u2192 fetch shard103 key7731 \u2192 validate shard104 key4147 \u2192 audit shard105 key2024\",\"persistence\":0.94,\"vertices\":[100,101,102,103,104,105]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (13v) parse shard24 key3871 \u2194 parse shard36 key3871\",\"persistence\":0.25,\"vertices\":[24,25,26,27,28,29,30,31,32,33,34,35,36]}],\"edges\":[[\"100\",\"101\"],[\"100\",\"106\"],[\"101\",\"102\"],[\"101\",\"106\"],[\"102\",\"103\"],[\"102\",\"106\"],[\"103\",\"104\"],[\"103\",\"106\"],[\"104\",\"105\"],[\"104\",\"106\"],[\"105\",\"100\"],[\"105\",\"106\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":106,\"outposts\":[],\"title\":\"fetch shard106 key4192\"}],\"reinstatements\":[{\"revives\":[101,103,105,106],\"target\":\"n100\"},{\"revives\":[100,102,104,106],\"target\":\"n101\"},{\"revives\":[101,103,105,106],\"target\":\"n102\"},{\"revives\":[100,102,104,106],\"target\":\"n103\"},{\"revives\":[101,103,105,106],\"target\":\"n104\"},{\"revives\":[100,102,104,106],\"target\":\"n105\"}],\"states\":[],\"steps\":139,\"taint_roots\":[]}"
+  },
+  {
+   "case": 139,
+   "shape": "lease",
+   "kind": "compact",
+   "truth": [
+    [
+     55,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67
+     ],
+     false
+    ],
+    [
+     55,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":112,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[55],\"outpost\":\"o0\",\"revives\":[60]}],\"keystones\":{\"count\":1,\"verdicts\":[55]},\"reinstatements\":{\"count\":1,\"targets\":[\"n55\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[19,67]}],\"status\":\"proved\",\"steps\":113}"
+  },
+  {
+   "case": 139,
+   "shape": "lease",
+   "kind": "focused",
+   "truth": [
+    [
+     55,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67
+     ],
+     false
+    ],
+    [
+     55,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (49v) index shard19 key5868 \u2194 index shard67 key5868\",\"persistence\":0.25,\"vertices\":[19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67]}],\"edges\":[[\"55\",\"60:action=write\"]],\"expiry_hazards\":[{\"anchors\":[55],\"outpost\":\"o0\",\"revives\":[60]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[60],\"target\":\"n55\"}],\"states\":[\"60:action=write\"],\"steps\":113,\"taint_roots\":[]}"
+  },
+  {
+   "case": 147,
+   "shape": "lease",
+   "kind": "compact",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     48,
+     [],
+     true
+    ],
+    [
+     93,
+     [
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":147,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[48],\"outpost\":\"o0\",\"revives\":[56]}],\"keystones\":{\"count\":1,\"verdicts\":[48]},\"reinstatements\":{\"count\":1,\"targets\":[\"n48\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[93,133]}],\"status\":\"proved\",\"steps\":148}"
+  },
+  {
+   "case": 147,
+   "shape": "lease",
+   "kind": "focused",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     48,
+     [],
+     true
+    ],
+    [
+     93,
+     [
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (41v) validate shard93 key8866 \u2194 validate shard133 key8866\",\"persistence\":0.25,\"vertices\":[93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133]}],\"edges\":[[\"48\",\"56:action=write\"]],\"expiry_hazards\":[{\"anchors\":[48],\"outpost\":\"o0\",\"revives\":[56]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[56],\"target\":\"n48\"}],\"states\":[\"56:action=write\"],\"steps\":148,\"taint_roots\":[]}"
+  },
+  {
+   "case": 163,
+   "shape": "lease",
+   "kind": "compact",
+   "truth": [
+    [
+     12,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     12,
+     [],
+     true
+    ],
+    [
+     88,
+     [
+      88,
+      89,
+      90,
+      91,
+      92
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":111,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[12],\"outpost\":\"o0\",\"revives\":[16]}],\"keystones\":{\"count\":1,\"verdicts\":[12]},\"reinstatements\":{\"count\":1,\"targets\":[\"n12\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[88,92]}],\"status\":\"proved\",\"steps\":112}"
+  },
+  {
+   "case": 163,
+   "shape": "lease",
+   "kind": "focused",
+   "truth": [
+    [
+     12,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     12,
+     [],
+     true
+    ],
+    [
+     88,
+     [
+      88,
+      89,
+      90,
+      91,
+      92
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (5v) validate shard88 key7040 \u2194 validate shard92 key7040\",\"persistence\":0.25,\"vertices\":[88,89,90,91,92]}],\"edges\":[[\"12\",\"16:action=write\"]],\"expiry_hazards\":[{\"anchors\":[12],\"outpost\":\"o0\",\"revives\":[16]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[16],\"target\":\"n12\"}],\"states\":[\"16:action=write\"],\"steps\":112,\"taint_roots\":[]}"
+  },
+  {
+   "case": 174,
+   "shape": "deadlock",
+   "kind": "compact",
+   "truth": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28
+     ],
+     false
+    ],
+    [
+     35,
+     [
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":130,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":5,\"examples\":[{\"clauses\":[{\"cycle\":[24,25,26,27,28]}],\"hold\":29,\"total_combinations\":5}],\"gates\":1},\"reinstatements\":{\"count\":5,\"targets\":[\"n24\",\"n25\",\"n26\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[35,115]}],\"loops_total\":2,\"open_holds\":[29],\"status\":\"held\",\"steps\":131}"
+  },
+  {
+   "case": 174,
+   "shape": "deadlock",
+   "kind": "focused",
+   "truth": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27,
+      28
+     ],
+     false
+    ],
+    [
+     35,
+     [
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.06,\"death\":1.0,\"essential\":true,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (5v) lookup shard24 key2008 \u2192 validate shard25 key9140 \u2192 lookup shard26 key8912 \u2192 fetch shard27 key8251 \u2192 lookup shard28 key1914\",\"persistence\":0.94,\"vertices\":[24,25,26,27,28]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (81v) fetch shard35 key2097 \u2194 fetch shard115 key2097\",\"persistence\":0.25,\"vertices\":[35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115]}],\"edges\":[[\"24\",\"25\"],[\"24\",\"29\"],[\"25\",\"26\"],[\"25\",\"29\"],[\"26\",\"27\"],[\"26\",\"29\"],[\"27\",\"28\"],[\"27\",\"29\"],[\"28\",\"24\"],[\"28\",\"29\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":29,\"outposts\":[],\"title\":\"lookup shard29 key6189\"}],\"reinstatements\":[{\"revives\":[25,27,29],\"target\":\"n24\"},{\"revives\":[26,28,29],\"target\":\"n25\"},{\"revives\":[24,27,29],\"target\":\"n26\"},{\"revives\":[25,28,29],\"target\":\"n27\"},{\"revives\":[24,26,29],\"target\":\"n28\"}],\"states\":[],\"steps\":131,\"taint_roots\":[]}"
+  },
+  {
+   "case": 177,
+   "shape": "taint",
+   "kind": "compact",
+   "truth": [
+    [
+     64,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     32,
+     [
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101
+     ],
+     false
+    ],
+    [
+     64,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":104,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[32,101]}],\"status\":\"proved\",\"steps\":105,\"taint\":[{\"rejected\":70,\"roots\":[64]}]}"
+  },
+  {
+   "case": 177,
+   "shape": "taint",
+   "kind": "focused",
+   "truth": [
+    [
+     64,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     32,
+     [
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101
+     ],
+     false
+    ],
+    [
+     64,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (70v) index shard32 key1583 \u2194 index shard101 key1583\",\"persistence\":0.25,\"vertices\":[32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101]}],\"edges\":[[\"64:trust=external\",\"65\"],[\"65\",\"66\"],[\"66\",\"67\"],[\"67\",\"68\"],[\"68\",\"69\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"64:trust=external\",\"70:abstain_if=external\"],\"steps\":105,\"taint_roots\":[{\"rejected\":70,\"roots\":[64]}]}"
+  },
+  {
+   "case": 180,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56
+     ],
+     false
+    ],
+    [
+     53,
+     [
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     54,
+     [
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     55,
+     [
+      55,
+      56,
+      57
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":104,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":7,\"examples\":[{\"clauses\":[{\"cycle\":[50,51,52,53,54,55,56]}],\"hold\":57,\"total_combinations\":7}],\"gates\":1},\"reinstatements\":{\"count\":7,\"targets\":[\"n50\",\"n51\",\"n52\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[55,56,57],\"persistence\":0.51},{\"essential\":false,\"nodes\":[54,55,56,57],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[53,57]}],\"loops_total\":6,\"open_holds\":[57],\"status\":\"held\",\"steps\":105}"
+  },
+  {
+   "case": 180,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     53,
+     [
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     54,
+     [
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     55,
+     [
+      55,
+      56,
+      57
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) fetch shard55 key2292 \u2194 parse shard57 key1015\",\"persistence\":0.51,\"vertices\":[55,56,57]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) parse shard54 key3395 \u2194 parse shard57 key1015\",\"persistence\":0.51,\"vertices\":[54,55,56,57]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) parse shard53 key4113 \u2194 parse shard57 key1015\",\"persistence\":0.51,\"vertices\":[53,54,55,56,57]}],\"edges\":[[\"50\",\"51\"],[\"50\",\"57\"],[\"51\",\"52\"],[\"51\",\"57\"],[\"52\",\"53\"],[\"52\",\"57\"],[\"53\",\"54\"],[\"53\",\"57\"],[\"54\",\"55\"],[\"54\",\"57\"],[\"55\",\"56\"],[\"55\",\"57\"],[\"56\",\"50\"],[\"56\",\"57\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":57,\"outposts\":[],\"title\":\"parse shard57 key1015\"}],\"reinstatements\":[{\"revives\":[51,53,55,57],\"target\":\"n50\"},{\"revives\":[52,54,56,57],\"target\":\"n51\"},{\"revives\":[50,53,55,57],\"target\":\"n52\"},{\"revives\":[51,54,56,57],\"target\":\"n53\"},{\"revives\":[50,52,55,57],\"target\":\"n54\"},{\"revives\":[51,53,56,57],\"target\":\"n55\"}],\"states\":[],\"steps\":105,\"taint_roots\":[]}"
+  },
+  {
+   "case": 181,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ],
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     25,
+     [
+      25,
+      26,
+      27
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":81,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":8,\"examples\":[{\"clauses\":[{\"cycle\":[19,20,21,22,23,24,25,26]}],\"hold\":27,\"total_combinations\":8}],\"gates\":1},\"reinstatements\":{\"count\":8,\"targets\":[\"n19\",\"n20\",\"n21\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[25,26,27],\"persistence\":0.51},{\"essential\":false,\"nodes\":[24,25,26,27],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[23,27]}],\"loops_total\":6,\"open_holds\":[27],\"status\":\"held\",\"steps\":82}"
+  },
+  {
+   "case": 181,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     25,
+     [
+      25,
+      26,
+      27
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) parse shard25 key6169 \u2194 lookup shard27 key4867\",\"persistence\":0.51,\"vertices\":[25,26,27]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) parse shard24 key4407 \u2194 lookup shard27 key4867\",\"persistence\":0.51,\"vertices\":[24,25,26,27]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) index shard23 key3617 \u2194 lookup shard27 key4867\",\"persistence\":0.51,\"vertices\":[23,24,25,26,27]}],\"edges\":[[\"19\",\"20\"],[\"19\",\"27\"],[\"20\",\"21\"],[\"20\",\"27\"],[\"21\",\"22\"],[\"21\",\"27\"],[\"22\",\"23\"],[\"22\",\"27\"],[\"23\",\"24\"],[\"23\",\"27\"],[\"24\",\"25\"],[\"24\",\"27\"],[\"25\",\"26\"],[\"25\",\"27\"],[\"26\",\"19\"],[\"26\",\"27\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":27,\"outposts\":[],\"title\":\"lookup shard27 key4867\"}],\"reinstatements\":[{\"revives\":[20,22,24,26,27],\"target\":\"n19\"},{\"revives\":[19,21,23,25,27],\"target\":\"n20\"},{\"revives\":[20,22,24,26,27],\"target\":\"n21\"},{\"revives\":[19,21,23,25,27],\"target\":\"n22\"},{\"revives\":[20,22,24,26,27],\"target\":\"n23\"},{\"revives\":[19,21,23,25,27],\"target\":\"n24\"}],\"states\":[],\"steps\":82,\"taint_roots\":[]}"
+  },
+  {
+   "case": 182,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     30,
+     [
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     30,
+     [
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38
+     ],
+     false
+    ],
+    [
+     35,
+     [
+      35,
+      36,
+      37,
+      38,
+      39
+     ],
+     false
+    ],
+    [
+     36,
+     [
+      36,
+      37,
+      38,
+      39
+     ],
+     false
+    ],
+    [
+     37,
+     [
+      37,
+      38,
+      39
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":72,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":9,\"examples\":[{\"clauses\":[{\"cycle\":[30,31,32,33,34,35,36,37,38]}],\"hold\":39,\"total_combinations\":9}],\"gates\":1},\"reinstatements\":{\"count\":9,\"targets\":[\"n30\",\"n31\",\"n32\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[37,38,39],\"persistence\":0.51},{\"essential\":false,\"nodes\":[36,37,38,39],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[35,39]}],\"loops_total\":6,\"open_holds\":[39],\"status\":\"held\",\"steps\":73}"
+  },
+  {
+   "case": 182,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     30,
+     [
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [
+      35,
+      36,
+      37,
+      38,
+      39
+     ],
+     false
+    ],
+    [
+     36,
+     [
+      36,
+      37,
+      38,
+      39
+     ],
+     false
+    ],
+    [
+     37,
+     [
+      37,
+      38,
+      39
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) audit shard37 key248 \u2194 audit shard39 key7908\",\"persistence\":0.51,\"vertices\":[37,38,39]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) index shard36 key4231 \u2194 audit shard39 key7908\",\"persistence\":0.51,\"vertices\":[36,37,38,39]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) parse shard35 key8 \u2194 audit shard39 key7908\",\"persistence\":0.51,\"vertices\":[35,36,37,38,39]}],\"edges\":[[\"30\",\"31\"],[\"30\",\"39\"],[\"31\",\"32\"],[\"31\",\"39\"],[\"32\",\"33\"],[\"32\",\"39\"],[\"33\",\"34\"],[\"33\",\"39\"],[\"34\",\"35\"],[\"34\",\"39\"],[\"35\",\"36\"],[\"35\",\"39\"],[\"36\",\"37\"],[\"36\",\"39\"],[\"37\",\"38\"],[\"37\",\"39\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":39,\"outposts\":[],\"title\":\"audit shard39 key7908\"}],\"reinstatements\":[{\"revives\":[31,33,35,37,39],\"target\":\"n30\"},{\"revives\":[32,34,36,38,39],\"target\":\"n31\"},{\"revives\":[30,33,35,37,39],\"target\":\"n32\"},{\"revives\":[31,34,36,38,39],\"target\":\"n33\"},{\"revives\":[30,32,35,37,39],\"target\":\"n34\"},{\"revives\":[31,33,36,38,39],\"target\":\"n35\"}],\"states\":[],\"steps\":73,\"taint_roots\":[]}"
+  },
+  {
+   "case": 183,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     43,
+     [
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     43,
+     [
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52
+     ],
+     false
+    ],
+    [
+     49,
+     [
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     51,
+     [
+      51,
+      52,
+      53
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":117,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":10,\"examples\":[{\"clauses\":[{\"cycle\":[43,44,45,46,47,48,49,50,51,52]}],\"hold\":53,\"total_combinations\":10}],\"gates\":1},\"reinstatements\":{\"count\":10,\"targets\":[\"n43\",\"n44\",\"n45\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[51,52,53],\"persistence\":0.51},{\"essential\":false,\"nodes\":[50,51,52,53],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[49,53]}],\"loops_total\":6,\"open_holds\":[53],\"status\":\"held\",\"steps\":118}"
+  },
+  {
+   "case": 183,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     43,
+     [
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     49,
+     [
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     51,
+     [
+      51,
+      52,
+      53
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) lookup shard51 key101 \u2194 audit shard53 key481\",\"persistence\":0.51,\"vertices\":[51,52,53]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) validate shard50 key4398 \u2194 audit shard53 key481\",\"persistence\":0.51,\"vertices\":[50,51,52,53]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) fetch shard49 key2256 \u2194 audit shard53 key481\",\"persistence\":0.51,\"vertices\":[49,50,51,52,53]}],\"edges\":[[\"43\",\"44\"],[\"43\",\"53\"],[\"44\",\"45\"],[\"44\",\"53\"],[\"45\",\"46\"],[\"45\",\"53\"],[\"46\",\"47\"],[\"46\",\"53\"],[\"47\",\"48\"],[\"47\",\"53\"],[\"48\",\"49\"],[\"48\",\"53\"],[\"49\",\"50\"],[\"49\",\"53\"],[\"50\",\"51\"],[\"50\",\"53\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":53,\"outposts\":[],\"title\":\"audit shard53 key481\"}],\"reinstatements\":[{\"revives\":[44,46,48,50,52,53],\"target\":\"n43\"},{\"revives\":[43,45,47,49,51,53],\"target\":\"n44\"},{\"revives\":[44,46,48,50,52,53],\"target\":\"n45\"},{\"revives\":[43,45,47,49,51,53],\"target\":\"n46\"},{\"revives\":[44,46,48,50,52,53],\"target\":\"n47\"},{\"revives\":[43,45,47,49,51,53],\"target\":\"n48\"}],\"states\":[],\"steps\":118,\"taint_roots\":[]}"
+  },
+  {
+   "case": 184,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     16,
+     [
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     16,
+     [
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ],
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     25,
+     [
+      25,
+      26,
+      27
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":56,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":11,\"examples\":[{\"clauses\":[{\"cycle\":[16,17,18,19,20,21,22,23,24,25,26]}],\"hold\":27,\"total_combinations\":11}],\"gates\":1},\"reinstatements\":{\"count\":11,\"targets\":[\"n16\",\"n17\",\"n18\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[25,26,27],\"persistence\":0.51},{\"essential\":false,\"nodes\":[24,25,26,27],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[23,27]}],\"loops_total\":6,\"open_holds\":[27],\"status\":\"held\",\"steps\":57}"
+  },
+  {
+   "case": 184,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     16,
+     [
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     24,
+     [
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     25,
+     [
+      25,
+      26,
+      27
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) lookup shard25 key4923 \u2194 lookup shard27 key8065\",\"persistence\":0.51,\"vertices\":[25,26,27]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) fetch shard24 key4951 \u2194 lookup shard27 key8065\",\"persistence\":0.51,\"vertices\":[24,25,26,27]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) audit shard23 key4499 \u2194 lookup shard27 key8065\",\"persistence\":0.51,\"vertices\":[23,24,25,26,27]}],\"edges\":[[\"16\",\"17\"],[\"16\",\"27\"],[\"17\",\"18\"],[\"17\",\"27\"],[\"18\",\"19\"],[\"18\",\"27\"],[\"19\",\"20\"],[\"19\",\"27\"],[\"20\",\"21\"],[\"20\",\"27\"],[\"21\",\"22\"],[\"21\",\"27\"],[\"22\",\"23\"],[\"22\",\"27\"],[\"23\",\"24\"],[\"23\",\"27\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":27,\"outposts\":[],\"title\":\"lookup shard27 key8065\"}],\"reinstatements\":[{\"revives\":[17,19,21,23,25,27],\"target\":\"n16\"},{\"revives\":[18,20,22,24,26,27],\"target\":\"n17\"},{\"revives\":[16,19,21,23,25,27],\"target\":\"n18\"},{\"revives\":[17,20,22,24,26,27],\"target\":\"n19\"},{\"revives\":[16,18,21,23,25,27],\"target\":\"n20\"},{\"revives\":[17,19,22,24,26,27],\"target\":\"n21\"}],\"states\":[],\"steps\":57,\"taint_roots\":[]}"
+  },
+  {
+   "case": 185,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61
+     ],
+     false
+    ],
+    [
+     58,
+     [
+      58,
+      59,
+      60,
+      61,
+      62
+     ],
+     false
+    ],
+    [
+     59,
+     [
+      59,
+      60,
+      61,
+      62
+     ],
+     false
+    ],
+    [
+     60,
+     [
+      60,
+      61,
+      62
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":117,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":12,\"examples\":[{\"clauses\":[{\"cycle\":[50,51,52,53,54,55,56,57,58,59,60,61]}],\"hold\":62,\"total_combinations\":12}],\"gates\":1},\"reinstatements\":{\"count\":12,\"targets\":[\"n50\",\"n51\",\"n52\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[60,61,62],\"persistence\":0.51},{\"essential\":false,\"nodes\":[59,60,61,62],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[58,62]}],\"loops_total\":6,\"open_holds\":[62],\"status\":\"held\",\"steps\":118}"
+  },
+  {
+   "case": 185,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     50,
+     [
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     58,
+     [
+      58,
+      59,
+      60,
+      61,
+      62
+     ],
+     false
+    ],
+    [
+     59,
+     [
+      59,
+      60,
+      61,
+      62
+     ],
+     false
+    ],
+    [
+     60,
+     [
+      60,
+      61,
+      62
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) parse shard60 key4802 \u2194 parse shard62 key8206\",\"persistence\":0.51,\"vertices\":[60,61,62]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) lookup shard59 key3123 \u2194 parse shard62 key8206\",\"persistence\":0.51,\"vertices\":[59,60,61,62]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) validate shard58 key6429 \u2194 parse shard62 key8206\",\"persistence\":0.51,\"vertices\":[58,59,60,61,62]}],\"edges\":[[\"50\",\"51\"],[\"50\",\"62\"],[\"51\",\"52\"],[\"51\",\"62\"],[\"52\",\"53\"],[\"52\",\"62\"],[\"53\",\"54\"],[\"53\",\"62\"],[\"54\",\"55\"],[\"54\",\"62\"],[\"55\",\"56\"],[\"55\",\"62\"],[\"56\",\"57\"],[\"56\",\"62\"],[\"57\",\"58\"],[\"57\",\"62\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":62,\"outposts\":[],\"title\":\"parse shard62 key8206\"}],\"reinstatements\":[{\"revives\":[51,53,55,57,59,61,62],\"target\":\"n50\"},{\"revives\":[50,52,54,56,58,60,62],\"target\":\"n51\"},{\"revives\":[51,53,55,57,59,61,62],\"target\":\"n52\"},{\"revives\":[50,52,54,56,58,60,62],\"target\":\"n53\"},{\"revives\":[51,53,55,57,59,61,62],\"target\":\"n54\"},{\"revives\":[50,52,54,56,58,60,62],\"target\":\"n55\"}],\"states\":[],\"steps\":118,\"taint_roots\":[]}"
+  },
+  {
+   "case": 186,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     14,
+     [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     14,
+     [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+     ],
+     false
+    ],
+    [
+     17,
+     [
+      17,
+      18,
+      19,
+      20,
+      21
+     ],
+     false
+    ],
+    [
+     18,
+     [
+      18,
+      19,
+      20,
+      21
+     ],
+     false
+    ],
+    [
+     19,
+     [
+      19,
+      20,
+      21
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":111,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":7,\"examples\":[{\"clauses\":[{\"cycle\":[14,15,16,17,18,19,20]}],\"hold\":21,\"total_combinations\":7}],\"gates\":1},\"reinstatements\":{\"count\":7,\"targets\":[\"n14\",\"n15\",\"n16\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[19,20,21],\"persistence\":0.51},{\"essential\":false,\"nodes\":[18,19,20,21],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[17,21]}],\"loops_total\":6,\"open_holds\":[21],\"status\":\"held\",\"steps\":112}"
+  },
+  {
+   "case": 186,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     14,
+     [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     17,
+     [
+      17,
+      18,
+      19,
+      20,
+      21
+     ],
+     false
+    ],
+    [
+     18,
+     [
+      18,
+      19,
+      20,
+      21
+     ],
+     false
+    ],
+    [
+     19,
+     [
+      19,
+      20,
+      21
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) fetch shard19 key1673 \u2194 parse shard21 key2948\",\"persistence\":0.51,\"vertices\":[19,20,21]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) audit shard18 key3949 \u2194 parse shard21 key2948\",\"persistence\":0.51,\"vertices\":[18,19,20,21]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) index shard17 key1854 \u2194 parse shard21 key2948\",\"persistence\":0.51,\"vertices\":[17,18,19,20,21]}],\"edges\":[[\"14\",\"15\"],[\"14\",\"21\"],[\"15\",\"16\"],[\"15\",\"21\"],[\"16\",\"17\"],[\"16\",\"21\"],[\"17\",\"18\"],[\"17\",\"21\"],[\"18\",\"19\"],[\"18\",\"21\"],[\"19\",\"20\"],[\"19\",\"21\"],[\"20\",\"14\"],[\"20\",\"21\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":21,\"outposts\":[],\"title\":\"parse shard21 key2948\"}],\"reinstatements\":[{\"revives\":[15,17,19,21],\"target\":\"n14\"},{\"revives\":[16,18,20,21],\"target\":\"n15\"},{\"revives\":[14,17,19,21],\"target\":\"n16\"},{\"revives\":[15,18,20,21],\"target\":\"n17\"},{\"revives\":[14,16,19,21],\"target\":\"n18\"},{\"revives\":[15,17,20,21],\"target\":\"n19\"}],\"states\":[],\"steps\":112,\"taint_roots\":[]}"
+  },
+  {
+   "case": 187,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+     ],
+     false
+    ],
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     28,
+     [
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     29,
+     [
+      29,
+      30,
+      31
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":43,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":8,\"examples\":[{\"clauses\":[{\"cycle\":[23,24,25,26,27,28,29,30]}],\"hold\":31,\"total_combinations\":8}],\"gates\":1},\"reinstatements\":{\"count\":8,\"targets\":[\"n23\",\"n24\",\"n25\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[29,30,31],\"persistence\":0.51},{\"essential\":false,\"nodes\":[28,29,30,31],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[27,31]}],\"loops_total\":6,\"open_holds\":[31],\"status\":\"held\",\"steps\":44}"
+  },
+  {
+   "case": 187,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     23,
+     [
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     27,
+     [
+      27,
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     28,
+     [
+      28,
+      29,
+      30,
+      31
+     ],
+     false
+    ],
+    [
+     29,
+     [
+      29,
+      30,
+      31
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) audit shard29 key3658 \u2194 parse shard31 key2547\",\"persistence\":0.51,\"vertices\":[29,30,31]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) validate shard28 key7445 \u2194 parse shard31 key2547\",\"persistence\":0.51,\"vertices\":[28,29,30,31]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) index shard27 key243 \u2194 parse shard31 key2547\",\"persistence\":0.51,\"vertices\":[27,28,29,30,31]}],\"edges\":[[\"23\",\"24\"],[\"23\",\"31\"],[\"24\",\"25\"],[\"24\",\"31\"],[\"25\",\"26\"],[\"25\",\"31\"],[\"26\",\"27\"],[\"26\",\"31\"],[\"27\",\"28\"],[\"27\",\"31\"],[\"28\",\"29\"],[\"28\",\"31\"],[\"29\",\"30\"],[\"29\",\"31\"],[\"30\",\"23\"],[\"30\",\"31\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":31,\"outposts\":[],\"title\":\"parse shard31 key2547\"}],\"reinstatements\":[{\"revives\":[24,26,28,30,31],\"target\":\"n23\"},{\"revives\":[23,25,27,29,31],\"target\":\"n24\"},{\"revives\":[24,26,28,30,31],\"target\":\"n25\"},{\"revives\":[23,25,27,29,31],\"target\":\"n26\"},{\"revives\":[24,26,28,30,31],\"target\":\"n27\"},{\"revives\":[23,25,27,29,31],\"target\":\"n28\"}],\"states\":[],\"steps\":44,\"taint_roots\":[]}"
+  },
+  {
+   "case": 188,
+   "shape": "ring of 7-12",
+   "kind": "compact",
+   "truth": [
+    [
+     55,
+     [
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     55,
+     [
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63
+     ],
+     false
+    ],
+    [
+     60,
+     [
+      60,
+      61,
+      62,
+      63,
+      64
+     ],
+     false
+    ],
+    [
+     61,
+     [
+      61,
+      62,
+      63,
+      64
+     ],
+     false
+    ],
+    [
+     62,
+     [
+      62,
+      63,
+      64
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":79,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":9,\"examples\":[{\"clauses\":[{\"cycle\":[55,56,57,58,59,60,61,62,63]}],\"hold\":64,\"total_combinations\":9}],\"gates\":1},\"reinstatements\":{\"count\":9,\"targets\":[\"n55\",\"n56\",\"n57\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"nodes\":[62,63,64],\"persistence\":0.51},{\"essential\":false,\"nodes\":[61,62,63,64],\"persistence\":0.51},{\"essential\":false,\"persistence\":0.51,\"span\":[60,64]}],\"loops_total\":6,\"open_holds\":[64],\"status\":\"held\",\"steps\":80}"
+  },
+  {
+   "case": 188,
+   "shape": "ring of 7-12",
+   "kind": "focused",
+   "truth": [
+    [
+     55,
+     [
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     60,
+     [
+      60,
+      61,
+      62,
+      63,
+      64
+     ],
+     false
+    ],
+    [
+     61,
+     [
+      61,
+      62,
+      63,
+      64
+     ],
+     false
+    ],
+    [
+     62,
+     [
+      62,
+      63,
+      64
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (3v) parse shard62 key3237 \u2194 lookup shard64 key486\",\"persistence\":0.51,\"vertices\":[62,63,64]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (4v) parse shard61 key5305 \u2194 lookup shard64 key486\",\"persistence\":0.51,\"vertices\":[61,62,63,64]},{\"birth\":0.14,\"death\":0.65,\"essential\":false,\"id\":\"L3\",\"label\":\"\u03b2\u2081 (5v) audit shard60 key1702 \u2194 lookup shard64 key486\",\"persistence\":0.51,\"vertices\":[60,61,62,63,64]}],\"edges\":[[\"55\",\"56\"],[\"55\",\"64\"],[\"56\",\"57\"],[\"56\",\"64\"],[\"57\",\"58\"],[\"57\",\"64\"],[\"58\",\"59\"],[\"58\",\"64\"],[\"59\",\"60\"],[\"59\",\"64\"],[\"60\",\"61\"],[\"60\",\"64\"],[\"61\",\"62\"],[\"61\",\"64\"],[\"62\",\"63\"],[\"62\",\"64\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":64,\"outposts\":[],\"title\":\"lookup shard64 key486\"}],\"reinstatements\":[{\"revives\":[56,58,60,62,64],\"target\":\"n55\"},{\"revives\":[57,59,61,63,64],\"target\":\"n56\"},{\"revives\":[55,58,60,62,64],\"target\":\"n57\"},{\"revives\":[56,59,61,63,64],\"target\":\"n58\"},{\"revives\":[55,57,60,62,64],\"target\":\"n59\"},{\"revives\":[56,58,61,63,64],\"target\":\"n60\"}],\"states\":[],\"steps\":80,\"taint_roots\":[]}"
+  },
+  {
+   "case": 189,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     17,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":71,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":72}"
+  },
+  {
+   "case": 189,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     17,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"17:trust=external\",\"18\"],[\"18\",\"19\"],[\"19\",\"20\"],[\"20\",\"21:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"17:trust=external\",\"21:abstain_if=external\"],\"steps\":72,\"taint_roots\":[]}"
+  },
+  {
+   "case": 190,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     56,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":95,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":96}"
+  },
+  {
+   "case": 190,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     56,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"56:trust=external\",\"57\"],[\"57\",\"58\"],[\"58\",\"59\"],[\"59\",\"60\"],[\"60\",\"61\"],[\"61\",\"62:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"56:trust=external\",\"62:abstain_if=external\"],\"steps\":96,\"taint_roots\":[]}"
+  },
+  {
+   "case": 191,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     17,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":42,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":43}"
+  },
+  {
+   "case": 191,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     17,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"17:trust=external\",\"18\"],[\"18\",\"19:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"17:trust=external\",\"19:abstain_if=external\"],\"steps\":43,\"taint_roots\":[]}"
+  },
+  {
+   "case": 192,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     44,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":94,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":95}"
+  },
+  {
+   "case": 192,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     44,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"44:trust=external\",\"45\"],[\"45\",\"46\"],[\"46\",\"47\"],[\"47\",\"48\"],[\"48\",\"49\"],[\"49\",\"50\"],[\"50\",\"51\"],[\"51\",\"52\"],[\"52\",\"53\"],[\"53\",\"54\"],[\"54\",\"55\"],[\"55\",\"56:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"44:trust=external\",\"56:abstain_if=external\"],\"steps\":95,\"taint_roots\":[]}"
+  },
+  {
+   "case": 193,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     33,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":107,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":108}"
+  },
+  {
+   "case": 193,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     33,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"33:trust=external\",\"34\"],[\"34\",\"35:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"33:trust=external\",\"35:abstain_if=external\"],\"steps\":108,\"taint_roots\":[]}"
+  },
+  {
+   "case": 194,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     33,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":83,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":84}"
+  },
+  {
+   "case": 194,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     33,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"33:trust=external\",\"34\"],[\"34\",\"35\"],[\"35\",\"36\"],[\"36\",\"37\"],[\"37\",\"38\"],[\"38\",\"39\"],[\"39\",\"40:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"33:trust=external\",\"40:abstain_if=external\"],\"steps\":84,\"taint_roots\":[]}"
+  },
+  {
+   "case": 195,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     2,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":88,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":89}"
+  },
+  {
+   "case": 195,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     2,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"2:trust=external\",\"3\"],[\"3\",\"4\"],[\"4\",\"5\"],[\"5\",\"6\"],[\"6\",\"7\"],[\"7\",\"8\"],[\"8\",\"9:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"2:trust=external\",\"9:abstain_if=external\"],\"steps\":89,\"taint_roots\":[]}"
+  },
+  {
+   "case": 196,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     69,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":87,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":88}"
+  },
+  {
+   "case": 196,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     69,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"69:trust=external\",\"70\"],[\"70\",\"71\"],[\"71\",\"72\"],[\"72\",\"73\"],[\"73\",\"74\"],[\"74\",\"75\"],[\"75\",\"76\"],[\"76\",\"77\"],[\"77\",\"78\"],[\"78\",\"79\"],[\"79\",\"80:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"69:trust=external\",\"80:abstain_if=external\"],\"steps\":88,\"taint_roots\":[]}"
+  },
+  {
+   "case": 197,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     36,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":67,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[21,57]}],\"status\":\"proved\",\"steps\":68}"
+  },
+  {
+   "case": 197,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     36,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (37v) parse shard21 key8576 \u2194 parse shard57 key8576\",\"persistence\":0.25,\"vertices\":[21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57]}],\"edges\":[[\"36:trust=external\",\"37\"],[\"37\",\"38\"],[\"38\",\"39\"],[\"39\",\"40\"],[\"40\",\"41:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"36:trust=external\",\"41:abstain_if=external\"],\"steps\":68,\"taint_roots\":[]}"
+  },
+  {
+   "case": 198,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     20,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     2,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":39,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[2,20],\"outpost\":\"o0\",\"revives\":[12,23]}],\"keystones\":{\"count\":2,\"verdicts\":[2,20]},\"reinstatements\":{\"count\":2,\"targets\":[\"n2\",\"n20\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":40}"
+  },
+  {
+   "case": 198,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     20,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     2,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"2\",\"12:action=read\"],[\"20\",\"23:action=write\"]],\"expiry_hazards\":[{\"anchors\":[2,20],\"outpost\":\"o0\",\"revives\":[12,23]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[12],\"target\":\"n2\"},{\"revives\":[23],\"target\":\"n20\"}],\"states\":[\"12:action=read\",\"23:action=write\"],\"steps\":40,\"taint_roots\":[]}"
+  },
+  {
+   "case": 200,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     53,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":82,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[29,53],\"outpost\":\"o0\",\"revives\":[36,62]}],\"keystones\":{\"count\":2,\"verdicts\":[29,53]},\"reinstatements\":{\"count\":2,\"targets\":[\"n29\",\"n53\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":83}"
+  },
+  {
+   "case": 200,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     53,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"29\",\"36:action=read\"],[\"53\",\"62:action=write\"]],\"expiry_hazards\":[{\"anchors\":[29,53],\"outpost\":\"o0\",\"revives\":[36,62]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[36],\"target\":\"n29\"},{\"revives\":[62],\"target\":\"n53\"}],\"states\":[\"36:action=read\",\"62:action=write\"],\"steps\":83,\"taint_roots\":[]}"
+  },
+  {
+   "case": 202,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     69,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":107,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[35,69],\"outpost\":\"o0\",\"revives\":[42,74]}],\"keystones\":{\"count\":2,\"verdicts\":[35,69]},\"reinstatements\":{\"count\":2,\"targets\":[\"n35\",\"n69\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":108}"
+  },
+  {
+   "case": 202,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     69,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"35\",\"42:action=read\"],[\"69\",\"74:action=write\"]],\"expiry_hazards\":[{\"anchors\":[35,69],\"outpost\":\"o0\",\"revives\":[42,74]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[42],\"target\":\"n35\"},{\"revives\":[74],\"target\":\"n69\"}],\"states\":[\"42:action=read\",\"74:action=write\"],\"steps\":108,\"taint_roots\":[]}"
+  },
+  {
+   "case": 204,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":57,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[18,36],\"outpost\":\"o0\",\"revives\":[27,40]}],\"keystones\":{\"count\":2,\"verdicts\":[18,36]},\"reinstatements\":{\"count\":2,\"targets\":[\"n18\",\"n36\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":58}"
+  },
+  {
+   "case": 204,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"18\",\"27:action=read\"],[\"36\",\"40:action=write\"]],\"expiry_hazards\":[{\"anchors\":[18,36],\"outpost\":\"o0\",\"revives\":[27,40]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[27],\"target\":\"n18\"},{\"revives\":[40],\"target\":\"n36\"}],\"states\":[\"27:action=read\",\"40:action=write\"],\"steps\":58,\"taint_roots\":[]}"
+  },
+  {
+   "case": 205,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     13,
+     [
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58
+     ],
+     false
+    ],
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":111,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[36,97],\"outpost\":\"o0\",\"revives\":[39,103]}],\"keystones\":{\"count\":2,\"verdicts\":[36,97]},\"reinstatements\":{\"count\":2,\"targets\":[\"n36\",\"n97\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[13,58]}],\"status\":\"proved\",\"steps\":112}"
+  },
+  {
+   "case": 205,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     13,
+     [
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58
+     ],
+     false
+    ],
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (46v) lookup shard13 key9466 \u2194 lookup shard58 key9466\",\"persistence\":0.25,\"vertices\":[13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58]}],\"edges\":[[\"36\",\"39:action=write\"],[\"97\",\"103:action=read\"]],\"expiry_hazards\":[{\"anchors\":[36,97],\"outpost\":\"o0\",\"revives\":[39,103]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[39],\"target\":\"n36\"},{\"revives\":[103],\"target\":\"n97\"}],\"states\":[\"39:action=write\",\"103:action=read\"],\"steps\":112,\"taint_roots\":[]}"
+  },
+  {
+   "case": 206,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":87,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[18,48],\"outpost\":\"o0\",\"revives\":[27,51]}],\"keystones\":{\"count\":2,\"verdicts\":[18,48]},\"reinstatements\":{\"count\":2,\"targets\":[\"n18\",\"n48\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":88}"
+  },
+  {
+   "case": 206,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"18\",\"27:action=read\"],[\"48\",\"51:action=write\"]],\"expiry_hazards\":[{\"anchors\":[18,48],\"outpost\":\"o0\",\"revives\":[27,51]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[27],\"target\":\"n18\"},{\"revives\":[51],\"target\":\"n48\"}],\"states\":[\"27:action=read\",\"51:action=write\"],\"steps\":88,\"taint_roots\":[]}"
+  },
+  {
+   "case": 207,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     20,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     2,
+     [],
+     true
+    ],
+    [
+     20,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":39,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[2],\"outpost\":\"o0\",\"revives\":[12]},{\"anchors\":[20],\"outpost\":\"o1\",\"revives\":[23]}],\"keystones\":{\"count\":2,\"verdicts\":[2,20]},\"reinstatements\":{\"count\":2,\"targets\":[\"n2\",\"n20\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":40}"
+  },
+  {
+   "case": 208,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     9,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [],
+     true
+    ],
+    [
+     33,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":58,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[9],\"outpost\":\"o0\",\"revives\":[13]},{\"anchors\":[33],\"outpost\":\"o1\",\"revives\":[38]}],\"keystones\":{\"count\":2,\"verdicts\":[9,33]},\"reinstatements\":{\"count\":2,\"targets\":[\"n9\",\"n33\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":59}"
+  },
+  {
+   "case": 209,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     53,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ],
+    [
+     53,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":82,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[29],\"outpost\":\"o0\",\"revives\":[36]},{\"anchors\":[53],\"outpost\":\"o1\",\"revives\":[62]}],\"keystones\":{\"count\":2,\"verdicts\":[29,53]},\"reinstatements\":{\"count\":2,\"targets\":[\"n29\",\"n53\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":83}"
+  },
+  {
+   "case": 210,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     11,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     11,
+     [],
+     true
+    ],
+    [
+     78,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":99,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[11],\"outpost\":\"o0\",\"revives\":[14]},{\"anchors\":[78],\"outpost\":\"o1\",\"revives\":[85]}],\"keystones\":{\"count\":2,\"verdicts\":[11,78]},\"reinstatements\":{\"count\":2,\"targets\":[\"n11\",\"n78\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":100}"
+  },
+  {
+   "case": 211,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     69,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [],
+     true
+    ],
+    [
+     69,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":107,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[35],\"outpost\":\"o0\",\"revives\":[42]},{\"anchors\":[69],\"outpost\":\"o1\",\"revives\":[74]}],\"keystones\":{\"count\":2,\"verdicts\":[35,69]},\"reinstatements\":{\"count\":2,\"targets\":[\"n35\",\"n69\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":108}"
+  },
+  {
+   "case": 212,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     6,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     6,
+     [],
+     true
+    ],
+    [
+     33,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":50,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[6],\"outpost\":\"o0\",\"revives\":[13]},{\"anchors\":[33],\"outpost\":\"o1\",\"revives\":[36]}],\"keystones\":{\"count\":2,\"verdicts\":[6,33]},\"reinstatements\":{\"count\":2,\"targets\":[\"n6\",\"n33\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":51}"
+  },
+  {
+   "case": 213,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ],
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":57,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[18],\"outpost\":\"o0\",\"revives\":[27]},{\"anchors\":[36],\"outpost\":\"o1\",\"revives\":[40]}],\"keystones\":{\"count\":2,\"verdicts\":[18,36]},\"reinstatements\":{\"count\":2,\"targets\":[\"n18\",\"n36\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":58}"
+  },
+  {
+   "case": 214,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     13,
+     [
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58
+     ],
+     false
+    ],
+    [
+     36,
+     [],
+     true
+    ],
+    [
+     97,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":111,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[36],\"outpost\":\"o0\",\"revives\":[39]},{\"anchors\":[97],\"outpost\":\"o1\",\"revives\":[103]}],\"keystones\":{\"count\":2,\"verdicts\":[36,97]},\"reinstatements\":{\"count\":2,\"targets\":[\"n36\",\"n97\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[13,58]}],\"status\":\"proved\",\"steps\":112}"
+  },
+  {
+   "case": 214,
+   "shape": "two leases, own outposts",
+   "kind": "focused",
+   "truth": [
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     13,
+     [
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58
+     ],
+     false
+    ],
+    [
+     36,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (46v) lookup shard13 key9466 \u2194 lookup shard58 key9466\",\"persistence\":0.25,\"vertices\":[13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58]}],\"edges\":[[\"36\",\"39:action=write\"],[\"97\",\"103:action=read\"]],\"expiry_hazards\":[{\"anchors\":[36],\"outpost\":\"o0\",\"revives\":[39]},{\"anchors\":[97],\"outpost\":\"o1\",\"revives\":[103]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[39],\"target\":\"n36\"},{\"revives\":[103],\"target\":\"n97\"}],\"states\":[\"39:action=write\",\"103:action=read\"],\"steps\":112,\"taint_roots\":[]}"
+  },
+  {
+   "case": 215,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     18,
+     [],
+     true
+    ],
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":87,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[18],\"outpost\":\"o0\",\"revives\":[27]},{\"anchors\":[48],\"outpost\":\"o1\",\"revives\":[51]}],\"keystones\":{\"count\":2,\"verdicts\":[18,48]},\"reinstatements\":{\"count\":2,\"targets\":[\"n18\",\"n48\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":88}"
+  },
+  {
+   "case": 216,
+   "shape": "no fault",
+   "kind": "compact",
+   "truth": [],
+   "found": [
+    [
+     7,
+     [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":65,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[7,18]}],\"status\":\"proved\",\"steps\":66}"
+  },
+  {
+   "case": 216,
+   "shape": "no fault",
+   "kind": "focused",
+   "truth": [],
+   "found": [
+    [
+     7,
+     [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (12v) audit shard7 key8748 \u2194 audit shard18 key8748\",\"persistence\":0.25,\"vertices\":[7,8,9,10,11,12,13,14,15,16,17,18]}],\"edges\":[],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[],\"steps\":66,\"taint_roots\":[]}"
+  },
+  {
+   "case": 230,
+   "shape": "no fault",
+   "kind": "compact",
+   "truth": [],
+   "found": [
+    [
+     96,
+     [
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":122,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[96,117]}],\"status\":\"proved\",\"steps\":123}"
+  },
+  {
+   "case": 230,
+   "shape": "no fault",
+   "kind": "focused",
+   "truth": [],
+   "found": [
+    [
+     96,
+     [
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (22v) index shard96 key9369 \u2194 index shard117 key9369\",\"persistence\":0.25,\"vertices\":[96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117]}],\"edges\":[],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[],\"steps\":123,\"taint_roots\":[]}"
+  },
+  {
+   "case": 236,
+   "shape": "retry+taint",
+   "kind": "compact",
+   "truth": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     90,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     false
+    ],
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     90,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":114,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.6,\"span\":[19,27]},{\"essential\":false,\"persistence\":0.25,\"span\":[9,19]}],\"status\":\"proved\",\"steps\":115,\"taint\":[{\"rejected\":95,\"roots\":[90]}]}"
+  },
+  {
+   "case": 236,
+   "shape": "retry+taint",
+   "kind": "focused",
+   "truth": [
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     90,
+     [],
+     false
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     false
+    ],
+    [
+     19,
+     [
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+     ],
+     false
+    ],
+    [
+     90,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.05,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (9v) parse shard19 key9855 \u2194 parse shard19 key9855\",\"persistence\":0.6,\"vertices\":[19,20,21,22,23,24,25,26,27]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (11v) parse shard9 key9855 \u2194 parse shard19 key9855\",\"persistence\":0.25,\"vertices\":[9,10,11,12,13,14,15,16,17,18,19]}],\"edges\":[[\"90:trust=external\",\"91\"],[\"91\",\"92\"],[\"92\",\"93\"],[\"93\",\"94\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"90:trust=external\",\"95:abstain_if=external\"],\"steps\":115,\"taint_roots\":[{\"rejected\":95,\"roots\":[90]}]}"
+  },
+  {
+   "case": 237,
+   "shape": "retry+taint",
+   "kind": "compact",
+   "truth": [
+    [
+     35,
+     [],
+     false
+    ],
+    [
+     57,
+     [
+      57,
+      58,
+      59
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":79,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":80,\"taint\":[{\"rejected\":37,\"roots\":[35]}]}"
+  },
+  {
+   "case": 237,
+   "shape": "retry+taint",
+   "kind": "focused",
+   "truth": [
+    [
+     35,
+     [],
+     false
+    ],
+    [
+     57,
+     [
+      57,
+      58,
+      59
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     35,
+     [],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"35:trust=external\",\"36\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"35:trust=external\",\"37:abstain_if=external\"],\"steps\":80,\"taint_roots\":[{\"rejected\":37,\"roots\":[35]}]}"
+  },
+  {
+   "case": 250,
+   "shape": "lease+retry",
+   "kind": "compact",
+   "truth": [
+    [
+     44,
+     [
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     98,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     44,
+     [
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     47,
+     [
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     98,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":110,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[98],\"outpost\":\"o0\",\"revives\":[108]}],\"keystones\":{\"count\":1,\"verdicts\":[98]},\"reinstatements\":{\"count\":1,\"targets\":[\"n98\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.6,\"span\":[44,53]},{\"essential\":false,\"persistence\":0.25,\"span\":[47,57]}],\"status\":\"proved\",\"steps\":111}"
+  },
+  {
+   "case": 250,
+   "shape": "lease+retry",
+   "kind": "focused",
+   "truth": [
+    [
+     44,
+     [
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     98,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     44,
+     [
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53
+     ],
+     false
+    ],
+    [
+     47,
+     [
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57
+     ],
+     false
+    ],
+    [
+     98,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.05,\"death\":0.65,\"essential\":false,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (10v) lookup shard44 key3978 \u2194 lookup shard44 key3978\",\"persistence\":0.6,\"vertices\":[44,45,46,47,48,49,50,51,52,53]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (11v) index shard47 key1136 \u2194 index shard57 key1136\",\"persistence\":0.25,\"vertices\":[47,48,49,50,51,52,53,54,55,56,57]}],\"edges\":[[\"98\",\"108:action=write\"]],\"expiry_hazards\":[{\"anchors\":[98],\"outpost\":\"o0\",\"revives\":[108]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[108],\"target\":\"n98\"}],\"states\":[\"108:action=write\"],\"steps\":111,\"taint_roots\":[]}"
+  },
+  {
+   "case": 252,
+   "shape": "deadlock+taint",
+   "kind": "compact",
+   "truth": [
+    [
+     19,
+     [],
+     false
+    ],
+    [
+     52,
+     [
+      52,
+      53,
+      54,
+      55
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     1,
+     [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+     ],
+     false
+    ],
+    [
+     19,
+     [],
+     false
+    ],
+    [
+     52,
+     [
+      52,
+      53,
+      54,
+      55
+     ],
+     false
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":59,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"hold_tie_breakers\":{\"count\":4,\"examples\":[{\"clauses\":[{\"cycle\":[52,53,54,55]}],\"hold\":56,\"total_combinations\":4}],\"gates\":1},\"reinstatements\":{\"count\":4,\"targets\":[\"n52\",\"n53\",\"n54\"]}},\"format\":\"scry-digest/1\",\"loops\":[{\"essential\":false,\"persistence\":0.25,\"span\":[1,30]}],\"loops_total\":2,\"open_holds\":[56],\"status\":\"held\",\"steps\":60,\"taint\":[{\"rejected\":22,\"roots\":[19]}]}"
+  },
+  {
+   "case": 252,
+   "shape": "deadlock+taint",
+   "kind": "focused",
+   "truth": [
+    [
+     19,
+     [],
+     false
+    ],
+    [
+     52,
+     [
+      52,
+      53,
+      54,
+      55
+     ],
+     false
+    ]
+   ],
+   "found": [
+    [
+     1,
+     [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+     ],
+     false
+    ],
+    [
+     19,
+     [],
+     false
+    ],
+    [
+     52,
+     [
+      52,
+      53,
+      54,
+      55
+     ],
+     false
+    ]
+   ],
+   "view": "{\"beta1_loops\":[{\"birth\":0.06,\"death\":1.0,\"essential\":true,\"id\":\"L1\",\"label\":\"\u03b2\u2081 (4v) parse shard52 key8708 \u2192 audit shard53 key2308 \u2192 index shard54 key2243 \u2192 fetch shard55 key735\",\"persistence\":0.94,\"vertices\":[52,53,54,55]},{\"birth\":0.4,\"death\":0.65,\"essential\":false,\"id\":\"L2\",\"label\":\"\u03b2\u2081 (30v) validate shard1 key8897 \u2194 validate shard30 key8897\",\"persistence\":0.25,\"vertices\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]}],\"edges\":[[\"19:trust=external\",\"20\"],[\"20\",\"21\"],[\"52\",\"53\"],[\"52\",\"56\"],[\"53\",\"54\"],[\"53\",\"56\"],[\"54\",\"55\"],[\"54\",\"56\"],[\"55\",\"52\"],[\"55\",\"56\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[{\"id\":\"H1\",\"node_id\":56,\"outposts\":[],\"title\":\"index shard56 key8082\"}],\"reinstatements\":[{\"revives\":[53,55,56],\"target\":\"n52\"},{\"revives\":[52,54,56],\"target\":\"n53\"},{\"revives\":[53,55,56],\"target\":\"n54\"},{\"revives\":[52,54,56],\"target\":\"n55\"}],\"states\":[\"19:trust=external\",\"22:abstain_if=external\"],\"steps\":60,\"taint_roots\":[{\"rejected\":22,\"roots\":[19]}]}"
+  }
+ ]
+}

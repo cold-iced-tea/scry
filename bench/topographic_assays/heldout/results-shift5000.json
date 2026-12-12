@@ -1,0 +1,1260 @@
+{
+ "model": null,
+ "rows": [
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3599.2,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1016.5,
+   "all_found": 14,
+   "exact": 14,
+   "published_decoder": 14
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 88.7,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "retry",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 116.9,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3518.4,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1014.3,
+   "all_found": 14,
+   "exact": 14,
+   "published_decoder": 14
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 80.0,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "taint",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 98.7,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3598.3,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1023.2,
+   "all_found": 11,
+   "exact": 11,
+   "published_decoder": 11
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 142.0,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "deadlock",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 250.3,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "raw",
+   "n": 45,
+   "mean_tokens": 3697.1,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "tail",
+   "n": 45,
+   "mean_tokens": 1022.1,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "compact",
+   "n": 45,
+   "mean_tokens": 118.0,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "A new seeds",
+   "shape": "lease",
+   "view": "focused",
+   "n": 45,
+   "mean_tokens": 87.0,
+   "all_found": 45,
+   "exact": 45,
+   "published_decoder": 45
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 2724.9,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 2,
+   "exact": 2,
+   "published_decoder": 2
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 151.0,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "ring of 7-12",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 363.1,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3451.8,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 2,
+   "exact": 2,
+   "published_decoder": 2
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 68.0,
+   "all_found": 0,
+   "exact": 0,
+   "published_decoder": 0
+  },
+  {
+   "group": "B unseen",
+   "shape": "taint, guard unmarked",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 95.3,
+   "all_found": 0,
+   "exact": 0,
+   "published_decoder": 0
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3653.7,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 1,
+   "exact": 1,
+   "published_decoder": 1
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 127.0,
+   "all_found": 4,
+   "exact": 4,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, one outpost",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 113.0,
+   "all_found": 4,
+   "exact": 4,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "raw",
+   "n": 9,
+   "mean_tokens": 3653.7,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "tail",
+   "n": 9,
+   "mean_tokens": 1024.0,
+   "all_found": 1,
+   "exact": 1,
+   "published_decoder": 1
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "compact",
+   "n": 9,
+   "mean_tokens": 139.0,
+   "all_found": 9,
+   "exact": 0,
+   "published_decoder": 4
+  },
+  {
+   "group": "B unseen",
+   "shape": "two leases, own outposts",
+   "view": "focused",
+   "n": 9,
+   "mean_tokens": 125.0,
+   "all_found": 9,
+   "exact": 9,
+   "published_decoder": 9
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "raw",
+   "n": 18,
+   "mean_tokens": 3113.2,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "tail",
+   "n": 18,
+   "mean_tokens": 1018.3,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "compact",
+   "n": 18,
+   "mean_tokens": 68.0,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "B unseen",
+   "shape": "no fault",
+   "view": "focused",
+   "n": 18,
+   "mean_tokens": 48.0,
+   "all_found": 18,
+   "exact": 18,
+   "published_decoder": 18
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 3877.3,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 100.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "retry+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 162.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4105.5,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 163.3,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+retry",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 328.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4842.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 138.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+retry",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 154.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4338.5,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 153.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 277.3,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 3997.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 130.0,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "lease+taint",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 130.7,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "raw",
+   "n": 6,
+   "mean_tokens": 4011.5,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "tail",
+   "n": 6,
+   "mean_tokens": 1024.0,
+   "all_found": 0,
+   "exact": 0
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "compact",
+   "n": 6,
+   "mean_tokens": 177.3,
+   "all_found": 6,
+   "exact": 6
+  },
+  {
+   "group": "C two faults",
+   "shape": "deadlock+lease",
+   "view": "focused",
+   "n": 6,
+   "mean_tokens": 273.3,
+   "all_found": 6,
+   "exact": 6
+  }
+ ],
+ "misses": [
+  {
+   "case": 189,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     40,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":68,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":69}"
+  },
+  {
+   "case": 189,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     40,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"40:trust=external\",\"41\"],[\"41\",\"42\"],[\"42\",\"43\"],[\"43\",\"44:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"40:trust=external\",\"44:abstain_if=external\"],\"steps\":69,\"taint_roots\":[]}"
+  },
+  {
+   "case": 190,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     78,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":106,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":107}"
+  },
+  {
+   "case": 190,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     78,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"78:trust=external\",\"79\"],[\"79\",\"80\"],[\"80\",\"81:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"78:trust=external\",\"81:abstain_if=external\"],\"steps\":107,\"taint_roots\":[]}"
+  },
+  {
+   "case": 191,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     16,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":32,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":33}"
+  },
+  {
+   "case": 191,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     16,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"16:trust=external\",\"17\"],[\"17\",\"18\"],[\"18\",\"19\"],[\"19\",\"20\"],[\"20\",\"21\"],[\"21\",\"22\"],[\"22\",\"23\"],[\"23\",\"24:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"16:trust=external\",\"24:abstain_if=external\"],\"steps\":33,\"taint_roots\":[]}"
+  },
+  {
+   "case": 192,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     60,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":71,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":72}"
+  },
+  {
+   "case": 192,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     60,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"60:trust=external\",\"61\"],[\"61\",\"62\"],[\"62\",\"63\"],[\"63\",\"64\"],[\"64\",\"65\"],[\"65\",\"66\"],[\"66\",\"67\"],[\"67\",\"68\"],[\"68\",\"69\"],[\"69\",\"70:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"60:trust=external\",\"70:abstain_if=external\"],\"steps\":72,\"taint_roots\":[]}"
+  },
+  {
+   "case": 193,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     39,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":68,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":69}"
+  },
+  {
+   "case": 193,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     39,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"39:trust=external\",\"40\"],[\"40\",\"41\"],[\"41\",\"42\"],[\"42\",\"43\"],[\"43\",\"44\"],[\"44\",\"45\"],[\"45\",\"46\"],[\"46\",\"47\"],[\"47\",\"48:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"39:trust=external\",\"48:abstain_if=external\"],\"steps\":69,\"taint_roots\":[]}"
+  },
+  {
+   "case": 194,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     70,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":109,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":110}"
+  },
+  {
+   "case": 194,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     70,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"70:trust=external\",\"71\"],[\"71\",\"72\"],[\"72\",\"73:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"70:trust=external\",\"73:abstain_if=external\"],\"steps\":110,\"taint_roots\":[]}"
+  },
+  {
+   "case": 195,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     21,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":88,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":89}"
+  },
+  {
+   "case": 195,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     21,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"21:trust=external\",\"22\"],[\"22\",\"23\"],[\"23\",\"24\"],[\"24\",\"25\"],[\"25\",\"26\"],[\"26\",\"27\"],[\"27\",\"28:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"21:trust=external\",\"28:abstain_if=external\"],\"steps\":89,\"taint_roots\":[]}"
+  },
+  {
+   "case": 196,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     38,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":78,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":79}"
+  },
+  {
+   "case": 196,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     38,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"38:trust=external\",\"39\"],[\"39\",\"40:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"38:trust=external\",\"40:abstain_if=external\"],\"steps\":79,\"taint_roots\":[]}"
+  },
+  {
+   "case": 197,
+   "shape": "taint, guard unmarked",
+   "kind": "compact",
+   "truth": [
+    [
+     13,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":104,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":105}"
+  },
+  {
+   "case": 197,
+   "shape": "taint, guard unmarked",
+   "kind": "focused",
+   "truth": [
+    [
+     13,
+     [],
+     false
+    ]
+   ],
+   "found": [],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"13:trust=external\",\"14\"],[\"14\",\"15:abstain_if=external\"]],\"expiry_hazards\":[],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[],\"states\":[\"13:trust=external\",\"15:abstain_if=external\"],\"steps\":105,\"taint_roots\":[]}"
+  },
+  {
+   "case": 198,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     99,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     41,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":110,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[41,99],\"outpost\":\"o0\",\"revives\":[46,107]}],\"keystones\":{\"count\":2,\"verdicts\":[41,99]},\"reinstatements\":{\"count\":2,\"targets\":[\"n41\",\"n99\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":111}"
+  },
+  {
+   "case": 198,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     99,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     41,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"41\",\"46:action=read\"],[\"99\",\"107:action=write\"]],\"expiry_hazards\":[{\"anchors\":[41,99],\"outpost\":\"o0\",\"revives\":[46,107]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[46],\"target\":\"n41\"},{\"revives\":[107],\"target\":\"n99\"}],\"states\":[\"46:action=read\",\"107:action=write\"],\"steps\":111,\"taint_roots\":[]}"
+  },
+  {
+   "case": 200,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     15,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":93,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[15,48],\"outpost\":\"o0\",\"revives\":[20,56]}],\"keystones\":{\"count\":2,\"verdicts\":[15,48]},\"reinstatements\":{\"count\":2,\"targets\":[\"n15\",\"n48\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":94}"
+  },
+  {
+   "case": 200,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     15,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"15\",\"20:action=read\"],[\"48\",\"56:action=write\"]],\"expiry_hazards\":[{\"anchors\":[15,48],\"outpost\":\"o0\",\"revives\":[20,56]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[20],\"target\":\"n15\"},{\"revives\":[56],\"target\":\"n48\"}],\"states\":[\"20:action=read\",\"56:action=write\"],\"steps\":94,\"taint_roots\":[]}"
+  },
+  {
+   "case": 202,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":96,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[21,64],\"outpost\":\"o0\",\"revives\":[31,74]}],\"keystones\":{\"count\":2,\"verdicts\":[21,64]},\"reinstatements\":{\"count\":2,\"targets\":[\"n21\",\"n64\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":97}"
+  },
+  {
+   "case": 202,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"21\",\"31:action=read\"],[\"64\",\"74:action=write\"]],\"expiry_hazards\":[{\"anchors\":[21,64],\"outpost\":\"o0\",\"revives\":[31,74]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[31],\"target\":\"n21\"},{\"revives\":[74],\"target\":\"n64\"}],\"states\":[\"31:action=read\",\"74:action=write\"],\"steps\":97,\"taint_roots\":[]}"
+  },
+  {
+   "case": 204,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":65,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[29,35],\"outpost\":\"o0\",\"revives\":[32,39]}],\"keystones\":{\"count\":2,\"verdicts\":[29,35]},\"reinstatements\":{\"count\":2,\"targets\":[\"n29\",\"n35\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":66}"
+  },
+  {
+   "case": 204,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"29\",\"32:action=read\"],[\"35\",\"39:action=write\"]],\"expiry_hazards\":[{\"anchors\":[29,35],\"outpost\":\"o0\",\"revives\":[32,39]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[32],\"target\":\"n29\"},{\"revives\":[39],\"target\":\"n35\"}],\"states\":[\"32:action=read\",\"39:action=write\"],\"steps\":66,\"taint_roots\":[]}"
+  },
+  {
+   "case": 206,
+   "shape": "two leases, one outpost",
+   "kind": "compact",
+   "truth": [
+    [
+     84,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":119,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[9,84],\"outpost\":\"o0\",\"revives\":[17,87]}],\"keystones\":{\"count\":2,\"verdicts\":[9,84]},\"reinstatements\":{\"count\":2,\"targets\":[\"n9\",\"n84\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":120}"
+  },
+  {
+   "case": 206,
+   "shape": "two leases, one outpost",
+   "kind": "focused",
+   "truth": [
+    [
+     84,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"beta1_loops\":[],\"edges\":[[\"84\",\"87:action=write\"],[\"9\",\"17:action=read\"]],\"expiry_hazards\":[{\"anchors\":[9,84],\"outpost\":\"o0\",\"revives\":[17,87]}],\"format\":\"scry-dom/1\",\"open_holds\":[],\"reinstatements\":[{\"revives\":[17],\"target\":\"n9\"},{\"revives\":[87],\"target\":\"n84\"}],\"states\":[\"17:action=read\",\"87:action=write\"],\"steps\":120,\"taint_roots\":[]}"
+  },
+  {
+   "case": 207,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     99,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     41,
+     [],
+     true
+    ],
+    [
+     99,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":110,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[41],\"outpost\":\"o0\",\"revives\":[46]},{\"anchors\":[99],\"outpost\":\"o1\",\"revives\":[107]}],\"keystones\":{\"count\":2,\"verdicts\":[41,99]},\"reinstatements\":{\"count\":2,\"targets\":[\"n41\",\"n99\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":111}"
+  },
+  {
+   "case": 208,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     21,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [],
+     true
+    ],
+    [
+     42,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":53,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[21],\"outpost\":\"o0\",\"revives\":[26]},{\"anchors\":[42],\"outpost\":\"o1\",\"revives\":[45]}],\"keystones\":{\"count\":2,\"verdicts\":[21,42]},\"reinstatements\":{\"count\":2,\"targets\":[\"n21\",\"n42\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":54}"
+  },
+  {
+   "case": 209,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     15,
+     [],
+     true
+    ],
+    [
+     48,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":93,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[15],\"outpost\":\"o0\",\"revives\":[20]},{\"anchors\":[48],\"outpost\":\"o1\",\"revives\":[56]}],\"keystones\":{\"count\":2,\"verdicts\":[15,48]},\"reinstatements\":{\"count\":2,\"targets\":[\"n15\",\"n48\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":94}"
+  },
+  {
+   "case": 210,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     26,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     26,
+     [],
+     true
+    ],
+    [
+     54,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":83,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[26],\"outpost\":\"o0\",\"revives\":[29]},{\"anchors\":[54],\"outpost\":\"o1\",\"revives\":[56]}],\"keystones\":{\"count\":2,\"verdicts\":[26,54]},\"reinstatements\":{\"count\":2,\"targets\":[\"n26\",\"n54\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":84}"
+  },
+  {
+   "case": 211,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     21,
+     [],
+     true
+    ],
+    [
+     64,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":96,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[21],\"outpost\":\"o0\",\"revives\":[31]},{\"anchors\":[64],\"outpost\":\"o1\",\"revives\":[74]}],\"keystones\":{\"count\":2,\"verdicts\":[21,64]},\"reinstatements\":{\"count\":2,\"targets\":[\"n21\",\"n64\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":97}"
+  },
+  {
+   "case": 212,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     1,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     1,
+     [],
+     true
+    ],
+    [
+     39,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":72,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[1],\"outpost\":\"o0\",\"revives\":[4]},{\"anchors\":[39],\"outpost\":\"o1\",\"revives\":[49]}],\"keystones\":{\"count\":2,\"verdicts\":[1,39]},\"reinstatements\":{\"count\":2,\"targets\":[\"n1\",\"n39\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":73}"
+  },
+  {
+   "case": 213,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     29,
+     [],
+     true
+    ],
+    [
+     35,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":65,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[29],\"outpost\":\"o0\",\"revives\":[32]},{\"anchors\":[35],\"outpost\":\"o1\",\"revives\":[39]}],\"keystones\":{\"count\":2,\"verdicts\":[29,35]},\"reinstatements\":{\"count\":2,\"targets\":[\"n29\",\"n35\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":66}"
+  },
+  {
+   "case": 214,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     10,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     10,
+     [],
+     true
+    ],
+    [
+     43,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":76,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[10],\"outpost\":\"o0\",\"revives\":[17]},{\"anchors\":[43],\"outpost\":\"o1\",\"revives\":[49]}],\"keystones\":{\"count\":2,\"verdicts\":[10,43]},\"reinstatements\":{\"count\":2,\"targets\":[\"n10\",\"n43\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":77}"
+  },
+  {
+   "case": 215,
+   "shape": "two leases, own outposts",
+   "kind": "compact",
+   "truth": [
+    [
+     84,
+     [],
+     true
+    ]
+   ],
+   "found": [
+    [
+     9,
+     [],
+     true
+    ],
+    [
+     84,
+     [],
+     true
+    ]
+   ],
+   "view": "{\"active_step\":{\"basin_fate_entropy\":0.0,\"crossed_separatrix\":false,\"curl_density\":0.0,\"node_id\":119,\"potential_phi\":0.0},\"bay_count\":1,\"diagnostics\":{\"expiry_hazards\":[{\"anchors\":[9],\"outpost\":\"o0\",\"revives\":[17]},{\"anchors\":[84],\"outpost\":\"o1\",\"revives\":[87]}],\"keystones\":{\"count\":2,\"verdicts\":[9,84]},\"reinstatements\":{\"count\":2,\"targets\":[\"n9\",\"n84\"]}},\"format\":\"scry-digest/1\",\"status\":\"proved\",\"steps\":120}"
+  }
+ ]
+}
