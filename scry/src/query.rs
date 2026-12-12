@@ -3,7 +3,7 @@ use super::{load_proof, trace_field, CliMode};
 use scry_core::{index_git_repo, query};
 use serde_json::Value;
 use std::path::Path;
-const USAGE:&str="scry query <digest|explain|counterfactual|keystones|resurrection-hazards|resolve-hold|detect-cycles|blast-radius> <trace-or-repo> [--target ID | --gate ID | --poison IDS | --file PATH]";
+const USAGE:&str="scry query <digest|explain|counterfactual|keystones|resurrection-hazards|resolve-hold|detect-cycles|blast-radius> <trace-or-repo> [--target ID | --gate ID | --poison IDS | --file PATH] [--actual] [--max-cut-size C]";
 pub fn run(args: &[String]) -> Result<Value, String> {
     let [op, input, rest @ ..] = args else {
         return Err(USAGE.into());
@@ -60,6 +60,15 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         }
         return query::blast_radius(&atlas, arg);
     }
+    let cap = if op == "keystones" {
+        flags
+            .remove("--max-cut-size")
+            .unwrap_or("4")
+            .parse::<usize>()
+            .map_err(|_| "invalid cut size")?
+    } else {
+        4
+    };
     let history = if op == "digest" {
         flags.remove("--ensemble")
     } else {
@@ -88,7 +97,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         }
         "explain" => query::explain_with(&p, arg, actual),
         "counterfactual" => query::counterfactual(&p, &arg.split(',').collect::<Vec<_>>()),
-        "keystones" => query::keystones(&p, arg),
+        "keystones" => query::keystones_with(&p, arg, cap),
         "resurrection-hazards" => Ok(query::resurrection_hazards(&p)),
         "resolve-hold" => query::resolve_hold(&p, arg),
         "detect-cycles" => Ok(query::detect_cycles(&p)),

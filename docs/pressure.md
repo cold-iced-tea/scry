@@ -28,7 +28,7 @@ Release timings are local medians of seven in-memory evaluations of the full inv
 | 11 | 177147 | >12000* | 0.166 | — | 1174 | 33 | 0.191 |
 | 12 | 531441 | >12000* | 0.186 | — | 1204 | 36 | 0.195 |
 
-Drawings count all scene primitives with K enabled. The strut column counts only violet dispute paths. These are CPU layout measurements before GPUI batching. On review-6, K-off layout stayed at 970 drawings and 0.156 ms. K-on layout fell from 1.776 to 0.168 ms. The harness checks every local choice and counts the paths. Within one connected dispute the subset search is capped at 4,096 candidate solves (`TIE_SEARCH_BUDGET`); past that the audit returns one verified inclusion-minimal repair, marked `truncated`, instead of every minimum one.
+Drawings count all scene primitives with K enabled. The strut column counts only violet dispute paths. These are CPU layout measurements before GPUI batching. On review-6, K-off layout stayed at 970 drawings and 0.156 ms. K-on layout fell from 1.776 to 0.168 ms. The harness checks every local choice and counts the paths. These historical figures predate the symbolic solver. The [advanced logic measurements](benchmarks/advanced-logic.md) cover the current 29-node coupled dispute and gate verification.
 
 ## Ensemble
 

@@ -168,6 +168,19 @@ impl Circuit {
                 (a.dead_end && !c.participant[a.id]) || a.goal_state == "truth = false";
             c.pins[a.id] = !a.open_hole && a.goal_state == "truth = unknown";
         }
+        for (&t, m) in &p.identity.pin_meta {
+            use crate::subjective::{observed, K3PinState};
+            let Some(value) = observed(m) else { continue };
+            let mut apply = |i: usize| match value {
+                K3PinState::False => c.absent[i] = true,
+                K3PinState::True => {}
+                _ => c.pins[i] = true,
+            };
+            match t {
+                Target::Node(j) => apply(j),
+                Target::Outpost(o) => c.tethers[o].iter().copied().for_each(apply),
+            }
+        }
         // As in the original shatter rule, a Hold waits for undecided
         // participants, first via explicit supports, then via shared evidence.
         let base = c.solve(&[], &[]);
@@ -190,7 +203,7 @@ impl Circuit {
                     }
                 }
             }
-            c.pins[i] = group.is_empty()
+            c.pins[i] |= group.is_empty()
                 && c.supports[i].iter().all(|&j| base[j].yes != 0)
                 && !c.participant[i];
             c.voters[i] = group;
@@ -648,7 +661,10 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
         }
         if (scope == Scope::Full || scope == Scope::Cuts(i))
             && base[i].yes != 0
-            && (a.kind == NodeKind::Qed || c.participant[i] || a.goal_state == "arg_status = in")
+            && (matches!(scope, Scope::Cuts(_))
+                || a.kind == NodeKind::Qed
+                || c.participant[i]
+                || a.goal_state == "arg_status = in")
         {
             verdicts.push(i)
         }
@@ -729,6 +745,64 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
         if !family.is_empty() {
             out.keystones.push((i, cuts(family)))
         }
+    }
+    out
+}
+
+/// Walk only unresolved dependencies. A settled annihilator stops both
+/// the conflict marker and the display of unrelated pin opinions.
+pub(crate) fn hold_details(
+    p: &ProofStrand,
+) -> std::collections::BTreeMap<usize, serde_json::Value> {
+    use crate::subjective::{observed, K3PinState, OpinionQ16};
+    let mut out = std::collections::BTreeMap::new();
+    if p.identity.pin_meta.is_empty() || !p.nodes.iter().any(|a| a.open_hole) {
+        return out;
+    }
+    let c = Circuit::new(p);
+    let s = c.solve(&[], &[]);
+    for h in p.nodes.iter().filter(|h| h.open_hole) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![h.id];
+        let mut conflict = false;
+        let mut opinions = serde_json::Map::new();
+        while let Some(j) = todo.pop() {
+            if s[j].yes | s[j].no != 0 || !seen.insert(j) {
+                continue;
+            }
+            todo.extend(&c.attacks[j]);
+            todo.extend(&c.supports[j]);
+            todo.extend(&c.voters[j]);
+            for t in std::iter::once(Target::Node(j)).chain(
+                p.tethers
+                    .iter()
+                    .filter(|t| !t.dead_end && t.node_id == j)
+                    .map(|t| Target::Outpost(t.outpost_id)),
+            ) {
+                let Some(m) = p.identity.pin_meta.get(&t) else {
+                    continue;
+                };
+                let value = observed(m);
+                conflict |= value == Some(K3PinState::ActiveConflict);
+                if let Some(o) = OpinionQ16::read(m).filter(|_| {
+                    matches!(
+                        value,
+                        Some(K3PinState::EpistemicGap | K3PinState::ActiveConflict)
+                    )
+                }) {
+                    let key = match t {
+                        Target::Node(i) => format!("n{i}"),
+                        Target::Outpost(i) => format!("o{i}"),
+                    };
+                    opinions.insert(key, serde_json::json!([o.b, o.d, o.u]));
+                }
+            }
+        }
+        let mut detail = serde_json::json!({"node_id":h.id,"kind":if conflict{"active_conflict"}else{"epistemic_gap"}});
+        if !opinions.is_empty() {
+            detail["opinions"] = opinions.into()
+        }
+        out.insert(h.id, detail);
     }
     out
 }

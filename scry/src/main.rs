@@ -1710,8 +1710,19 @@ fn run_headless_watch(threshold: f32, sock: Option<&str>, redacted: bool) -> Res
     Ok(())
 }
 
+mod gates;
 fn main() {
     let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw_args.first().map(String::as_str),Some("crystallize"|"verify"|"diff")){
+        match gates::run(&raw_args) {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("{}",serde_json::json!({"error":error}));
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if raw_args.first().is_some_and(|s|s=="query"){
         match query::run(&raw_args[1..]) {
             Ok(value) => println!("{value}"),

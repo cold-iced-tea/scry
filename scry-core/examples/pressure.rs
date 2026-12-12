@@ -28,6 +28,7 @@ fn median_ms<T>(f: impl Fn() -> T) -> f64 {
     times[3]
 }
 fn main() -> std::io::Result<()> {
+    logic_pressure();
     let dir = PathBuf::from(
         std::env::args_os()
             .nth(1)
@@ -175,8 +176,15 @@ fn main() -> std::io::Result<()> {
     // Power-diagram treemap and blast radius, the two repository-side latency claims.
     for k in [12usize, 60, 240] {
         let names: Vec<String> = (0..k).map(|i| format!("crates/m{i:03}")).collect();
-        let weights: Vec<f64> = (0..k).map(|i| 12.0 + ((i * 37) % 101) as f64 * 9.0).collect();
-        let poly = [[-1300., -900.], [1300., -900.], [1300., 900.], [-1300., 900.]];
+        let weights: Vec<f64> = (0..k)
+            .map(|i| 12.0 + ((i * 37) % 101) as f64 * 9.0)
+            .collect();
+        let poly = [
+            [-1300., -900.],
+            [1300., -900.],
+            [1300., 900.],
+            [-1300., 900.],
+        ];
         let solve = || {
             let mut sites = scry_core::seed_sites_hilbert(&names, &weights, &poly);
             scry_core::solve_voronoi_level(&poly, &mut sites)
@@ -187,7 +195,10 @@ fn main() -> std::io::Result<()> {
         let errs: Vec<(f64, f64)> = cells
             .iter()
             .map(|c| {
-                let target = sites.iter().find(|s| s.uid == c.uid).map_or(f64::NAN, |s| s.target_area);
+                let target = sites
+                    .iter()
+                    .find(|s| s.uid == c.uid)
+                    .map_or(f64::NAN, |s| s.target_area);
                 ((c.area - target).abs(), target)
             })
             .collect();
@@ -198,7 +209,9 @@ fn main() -> std::io::Result<()> {
             log += &format!("COMMIT|h{i}|{i}|c\n5\t0\tcrates/m{i:03}/src/lib.rs\n5\t0\tcrates/m{:03}/src/lib.rs\n", (i * 7 + 1) % k);
         }
         let mut atlas = scry_core::parse_git_numstat("bench", "/nonexistent", &log);
-        atlas.static_deps = (1..k).map(|i| (format!("crates/m{i:03}"), format!("crates/m{:03}", i / 2))).collect();
+        atlas.static_deps = (1..k)
+            .map(|i| (format!("crates/m{i:03}"), format!("crates/m{:03}", i / 2)))
+            .collect();
         let blast_us = median_ms(|| {
             for _ in 0..200 {
                 black_box(scry_core::compute_repo_blast_radius(&atlas, k - 1, 0));
@@ -287,4 +300,79 @@ fn layout(p: &ProofStrand) {
             median_ms(draw)
         );
     }
+}
+
+fn logic_pressure() {
+    use scry_core::{
+        gate::{diff_gates, Formula::*, Gate},
+        rails::*,
+        ste,
+    };
+    let a = PackedRail64 {
+        yes: 0xdddddddddddddddd,
+        no: 0x2222222222222222,
+        can_p: 0xdddddddddddddddd,
+        can_d: 0x2222222222222222,
+        ..TRUE
+    };
+    let b = PackedRail64 {
+        yes: 0x4444444444444444,
+        no: 0x8888888888888888,
+        ..CONFLICT
+    };
+    let b = PackedRail64 {
+        conflict: !(b.yes | b.no),
+        can_p: !b.no,
+        can_d: !b.yes,
+        ..b
+    };
+    let aa = a.project_k3();
+    let bb = b.project_k3();
+    let plain = median_ms(|| {
+        for _ in 0..100000 {
+            let (y, n) = black_box(aa);
+            let (p, q) = black_box(bb);
+            black_box((y & p, n | q));
+        }
+    });
+    let packed = median_ms(|| {
+        for _ in 0..100000 {
+            black_box(black_box(a).and(black_box(b)));
+        }
+    });
+    println!("100000 AND words two={plain:.5} ms rich={packed:.5} ms");
+    for n in [12, 24, 30, 36] {
+        let g = Gate::single(n, And((0..n).map(Var).collect()));
+        let b = Gate::single(n, And((1..n).map(Var).collect()));
+        let result = ste::verify(&g, 32).unwrap();
+        assert_eq!(result.counts.iter().sum::<u128>(), 3u128.pow(n as u32));
+        let ste_ms = median_ms(|| ste::verify(black_box(&g), 32).unwrap());
+        let dd = median_ms(|| ste::verify(black_box(&g), 0).unwrap());
+        let diff = median_ms(|| diff_gates(&g, &b).unwrap());
+        println!(
+            "logic k={n} sweeps={} fallback={} STE={ste_ms:.5} BDD={dd:.5} diff={diff:.5} ms",
+            result.sweeps, result.symbolic
+        );
+    }
+    use serde_json::json;
+    let mut nodes = vec![];
+    let mut links = vec![];
+    for i in 0..26 {
+        nodes.push(json!({"id":format!("p{i}"),"meta":{"truth":"unknown"}}));
+        links.push(json!({"from":format!("p{i}"),"to":if i%2==0{"s"}else{"z"}}));
+    }
+    nodes.extend([
+        json!({"id":"z"}),
+        json!({"id":"s"}),
+        json!({"id":"h","kind":"Hole"}),
+    ]);
+    links.extend([
+        json!({"from":"s","to":"z","style":"opposes"}),
+        json!({"from":"z","to":"s","style":"opposes"}),
+        json!({"from":"s","to":"h"}),
+    ]);
+    let p = parse(&json!({"format":"scry-trace/1","nodes":nodes,"links":links}));
+    let solve = || scry_core::query::resolve_hold(&p, "h").unwrap();
+    assert_eq!(solve()["total_combinations"], 2);
+    println!("coupled 29 BDD+ZDD resolve_hold {:.5} ms", median_ms(solve));
 }

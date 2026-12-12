@@ -1,0 +1,20 @@
+{
+  "format": "scry-trace/1",
+  "outposts": [
+    {"id": "approval", "epistemic_floor": "Known"},
+    {"id": "freeze-lease", "epistemic_floor": "Known", "non_resurrecting": true, "heartbeat": false},
+    {"id": "review", "epistemic_floor": "Believed", "credal_thresholds": [44000, 44000, 14000],
+     "opinion": [30000, 30000, 5535, 32768]}
+  ],
+  "nodes": [
+    {"id": "owner", "title": "Owner approved", "tethers": ["approval"]},
+    {"id": "freeze", "title": "Freeze status unavailable", "tethers": ["freeze-lease"]},
+    {"id": "evidence", "kind": "Leap", "title": "Reviewers disagree", "tethers": ["review"]},
+    {"id": "verdict", "kind": "Hole", "title": "Await review"}
+  ],
+  "links": [
+    {"from": "owner", "to": "verdict", "style": "supports"},
+    {"from": "freeze", "to": "verdict", "style": "opposes"},
+    {"from": "evidence", "to": "verdict", "style": "supports"}
+  ]
+}

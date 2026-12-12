@@ -137,9 +137,7 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
                     let target = t
                         .strip_prefix("use crate::")
                         .or_else(|| t.strip_prefix("mod "))
-                        .and_then(|r| {
-                            r.split(|c: char| !c.is_alphanumeric() && c != '_').next()
-                        })
+                        .and_then(|r| r.split(|c: char| !c.is_alphanumeric() && c != '_').next())
                         .unwrap_or("");
                     if !target.is_empty() && target != src_stem && stems.contains(target) {
                         intra.push(format!("{src_stem} -> {target}"));
@@ -191,7 +189,9 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
         let file_co_changes: Vec<Value> = atlas
             .file_co_changes
             .iter()
-            .filter(|(a, b, _)| focused_file_set.contains(a.as_str()) || focused_file_set.contains(b.as_str()))
+            .filter(|(a, b, _)| {
+                focused_file_set.contains(a.as_str()) || focused_file_set.contains(b.as_str())
+            })
             .take(18)
             .map(|(a, b, w)| json!({ "a": a, "b": b, "co_commits": w }))
             .collect();
@@ -324,12 +324,19 @@ pub fn digest_check_diff_json(
             let hit = if s.starts_with('[') {
                 let parsed = crate::repo::dep_section(s);
                 ships = parsed.is_some_and(|(kind, _)| kind != crate::repo::DepKind::Dev);
-                ships && parsed.and_then(|p| p.1).is_some_and(|name| name.contains("test-support"))
+                ships
+                    && parsed
+                        .and_then(|p| p.1)
+                        .is_some_and(|name| name.contains("test-support"))
             } else {
                 ships && !s.starts_with('#') && s.contains("test-support")
             };
             if hit {
-                let rel = cargo.strip_prefix(repo_root).unwrap_or(&cargo).display().to_string();
+                let rel = cargo
+                    .strip_prefix(repo_root)
+                    .unwrap_or(&cargo)
+                    .display()
+                    .to_string();
                 test_support_leaks.push(format!("{rel}:{}", idx + 1));
             }
         }
@@ -386,8 +393,7 @@ pub fn digest_check_diff_pretty(
 pub fn digest_repo_file_json(atlas: &RepoAtlas, rel_path: &str) -> Result<Value, String> {
     let norm = rel_path.trim_start_matches("./");
     let full = std::path::Path::new(&atlas.path).join(norm);
-    let src = std::fs::read_to_string(&full)
-        .map_err(|e| format!("read {}: {e}", full.display()))?;
+    let src = std::fs::read_to_string(&full).map_err(|e| format!("read {}: {e}", full.display()))?;
     let bp = crate::house::parse_rust_house(norm, &src);
 
     let rooms_json: Vec<Value> = bp
@@ -531,7 +537,12 @@ pub fn failure_json(proof: &ProofStrand) -> Option<Value> {
             .iter()
             .any(|l| l.style == crate::scene::LinkStyle::Opposes && l.from == *i && l.to == last)
     };
-    let step = failed.iter().copied().find(blames_end).or(failed.first().copied()).unwrap_or(last);
+    let step = failed
+        .iter()
+        .copied()
+        .find(blames_end)
+        .or(failed.first().copied())
+        .unwrap_or(last);
     let mut out = json!({"step": step});
     if let Some(after) = (0..step).rev().find(|&i| !proof.nodes[i].dead_end) {
         out["after"] = json!(after);
@@ -543,8 +554,16 @@ pub fn failure_json(proof: &ProofStrand) -> Option<Value> {
 }
 
 pub const KNOWN_STATUSES: [&str; 10] = [
-    "proved", "held", "running", "quarantine", "quarantined", "abstained", "failed", "refuted",
-    "error", "timeout",
+    "proved",
+    "held",
+    "running",
+    "quarantine",
+    "quarantined",
+    "abstained",
+    "failed",
+    "refuted",
+    "error",
+    "timeout",
 ];
 
 fn trace_json(
@@ -619,6 +638,7 @@ fn trace_json(
         })
         .collect();
 
+    let details = crate::diagnostics::hold_details(proof);
     let holds_json: Vec<Value> = proof
         .nodes
         .iter()
@@ -630,9 +650,21 @@ fn trace_json(
                 .iter()
                 .filter(|t| t.node_id == n.id)
                 .filter_map(|t| proof.outposts.get(t.outpost_id))
-                .map(|o| if redacted { format!("o{}", o.id) } else { o.name.clone() })
+                .map(|o| {
+                    if redacted {
+                        format!("o{}", o.id)
+                    } else {
+                        o.name.clone()
+                    }
+                })
                 .collect();
             let mut hold = json!({"id": format!("H{}", i + 1), "node_id": n.id, "outposts": ops});
+            if let Some(detail) = details.get(&n.id) {
+                hold["kind"] = detail["kind"].clone();
+                if !detail["opinions"].is_null() {
+                    hold["opinions"] = detail["opinions"].clone();
+                }
+            }
             if !redacted {
                 hold["title"] = json!(n.title);
             }
@@ -752,8 +784,7 @@ fn trace_json(
 
 /// Pretty-printed `scry-digest/1` JSON string for a 4D Git repository (optionally focused on one crate).
 pub fn digest_repo_pretty(atlas: &RepoAtlas, focus: Option<&str>) -> String {
-    serde_json::to_string_pretty(&digest_repo_focused_json(atlas, focus))
-        .unwrap_or_else(|_| "{}".into())
+    serde_json::to_string_pretty(&digest_repo_focused_json(atlas, focus)).unwrap_or_else(|_| "{}".into())
 }
 
 /// Pretty-printed `scry-digest/1` JSON string for an execution trace / proof strand.
@@ -797,7 +828,11 @@ pub(crate) fn encode_diagnostics(proof: &ProofStrand, d: &crate::Diagnostics) ->
         Target::Node(i) => json!(format!("n{i}")),
         Target::Outpost(i) => json!(format!("o{i}")),
     };
-    let cuts:Vec<_>=d.keystones.iter().map(|(i,p)|json!({"verdict":i,"total_combinations":p.total_combinations,"clauses":clauses(p,id)})).collect();
+    let cuts: Vec<_> = d
+        .keystones
+        .iter()
+        .map(|(i, p)| json!({"verdict":i,"total_combinations":p.total_combinations,"clauses":clauses(p,id)}))
+        .collect();
     let mut reinstatements = vec![];
     let mut expiry = vec![];
     for (t, live) in &d.resurrection_hazards {
@@ -816,6 +851,30 @@ pub(crate) fn encode_diagnostics(proof: &ProofStrand, d: &crate::Diagnostics) ->
             }
         }
     }
+    if !proof.identity.pin_meta.is_empty() {
+        for entry in &mut expiry {
+            entry["latched"] = json!(false);
+        }
+        for (t, latched) in crate::polarity::blockers(proof) {
+            if expiry.iter().any(|e| e["outpost"] == id(&t)) {
+                continue;
+            }
+            match t {
+                Target::Outpost(o) => {
+                    let anchors: Vec<_> = proof
+                        .tethers
+                        .iter()
+                        .filter(|a| a.outpost_id == o && !a.dead_end)
+                        .map(|a| a.node_id)
+                        .collect();
+                    expiry.push(json!({"outpost":id(&t),"anchors":anchors,"revives":[],"latched":latched,"static":true}));
+                }
+                Target::Node(_) if proof.identity.pin_meta.contains_key(&t) => expiry
+                    .push(json!({"pin":id(&t),"anchors":[],"revives":[],"latched":latched,"static":true})),
+                _ => {}
+            }
+        }
+    }
     let fix = |r: &crate::Resolution| match r {
         crate::Resolution::Pin(i) => json!({"pin":i}),
         crate::Resolution::Edge(a, b) => json!({"edge":[a,b]}),
@@ -824,7 +883,8 @@ pub(crate) fn encode_diagnostics(proof: &ProofStrand, d: &crate::Diagnostics) ->
         .hold_tie_breakers
         .iter()
         .map(|(i, p)| {
-            let mut tie = json!({"hold":i,"total_combinations":p.total_combinations,"clauses":clauses(p,fix)});
+            let mut tie =
+                json!({"hold":i,"total_combinations":p.total_combinations,"clauses":clauses(p,fix)});
             if d.search_truncated.contains(i) {
                 // One verified repair, not every minimum-size one: the search hit its budget.
                 tie["truncated"] = json!(true);
@@ -887,7 +947,8 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
     let mut bytes = 0;
     for gate in &ties {
         let clauses: Vec<_> = list(&gate["clauses"]).iter().map(compact_clause).collect();
-        let mut item = json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"clauses":clauses});
+        let mut item =
+            json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"clauses":clauses});
         if gate["truncated"] == true {
             item["truncated"] = json!(true);
         }
@@ -942,7 +1003,10 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
             json!({"persistence": l["persistence"], "essential": l["essential"], key: ids})
         })
         .collect();
-    let holds: Vec<Value> = list(&out["open_holds"]).iter().map(|h| h["node_id"].clone()).collect();
+    let holds: Vec<Value> = list(&out["open_holds"])
+        .iter()
+        .map(|h| h["node_id"].clone())
+        .collect();
     let taint = list(&out["taint_roots"]);
     let mut active = out["active_step"].clone();
     if let Some(a) = active.as_object_mut() {
@@ -963,6 +1027,27 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
     put("loops", loops, list(&out["beta1_loops"]).len());
     put("open_holds", holds.iter().take(6).cloned().collect(), holds.len());
     put("taint", taint.iter().take(3).cloned().collect(), taint.len());
+    let rich: Vec<Value> = list(&out["open_holds"])
+        .into_iter()
+        .filter(|h| !h["kind"].is_null())
+        .take(6)
+        .map(|h| {
+            let mut item = json!({"node_id":h["node_id"],"kind":h["kind"]});
+            if let Some(values) = h["opinions"].as_object() {
+                item["opinions"] = Value::Object(
+                    values
+                        .iter()
+                        .take(4)
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                );
+            }
+            item
+        })
+        .collect();
+    if !rich.is_empty() {
+        summary["hold_details"] = json!(rich);
+    }
     if out["failure"].is_object() {
         let mut failure = out["failure"].clone();
         if let Some(f) = failure.as_object_mut() {
@@ -986,7 +1071,8 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
         }
     }
     if !ties.is_empty() {
-        diagnostics["hold_tie_breakers"] = json!({"count":total(&ties),"gates":ties.len(),"examples":examples});
+        diagnostics["hold_tie_breakers"] =
+            json!({"count":total(&ties),"gates":ties.len(),"examples":examples});
     }
     if !d["hold_search_gave_up"].is_null() {
         diagnostics["hold_search_gave_up"] = d["hold_search_gave_up"].clone();

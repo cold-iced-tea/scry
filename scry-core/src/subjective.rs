@@ -122,7 +122,13 @@ pub fn fuse_cross_family_ccf(families: &[OpinionQ16]) -> OpinionQ16 {
         product *= u;
         mixed *= r + s;
         common = common * u / Q;
-        let shift = x.max(y).max(product).max(mixed).max(1).ilog2().saturating_sub(72);
+        let shift = x
+            .max(y)
+            .max(product)
+            .max(mixed)
+            .max(1)
+            .ilog2()
+            .saturating_sub(72);
         x >>= shift;
         y >>= shift;
         product >>= shift;
@@ -151,4 +157,23 @@ impl crate::gate::Pin {
         }
         op.project_credal(t, f, c).rail()
     }
+}
+
+/// Optional evidence on a trace pin. A bare heuristic cannot attest Known.
+pub(crate) fn observed(m: &serde_json::Value) -> Option<K3PinState> {
+    if m["conflict"] == true {
+        return Some(K3PinState::ActiveConflict);
+    }
+    m.get("opinion")?;
+    let Some(o) = OpinionQ16::read(m) else {
+        return Some(K3PinState::EpistemicGap);
+    };
+    if m["epistemic_floor"] != "Believed" {
+        return Some(K3PinState::EpistemicGap);
+    }
+    let Some([t, f, c]) = serde_json::from_value::<[u16; 3]>(m["credal_thresholds"].clone()).ok()
+    else {
+        return Some(K3PinState::EpistemicGap);
+    };
+    Some(o.project_credal(t, f, c))
 }

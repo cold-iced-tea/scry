@@ -52,6 +52,11 @@ pub enum Font {
 
 #[derive(Debug, Clone)]
 pub enum Drawing {
+    OpinionStrip {
+        at: [f32; 2],
+        width: f32,
+        masses: [u16; 3],
+    },
     Terrain {
         terrain: std::sync::Arc<crate::Terrain>,
         camera: Camera,
@@ -182,15 +187,32 @@ pub struct Link {
 }
 
 impl TraceIdentity {
-    pub fn latched(&self,t:Target)->bool {
-        self.pin_meta.get(&t).is_some_and(|m|m["non_resurrecting"]==true)
+    pub fn latched(&self, t: Target) -> bool {
+        self.pin_meta
+            .get(&t)
+            .is_some_and(|m| m["non_resurrecting"] == true)
     }
-    pub(crate) fn read_pin(&mut self,t:Target,v:&serde_json::Value){
-        let mut m=serde_json::Map::new();
-        for k in ["non_resurrecting","epistemic_floor","default_weak","credal_thresholds","opinion","conflict","direction","expired","stale","heartbeat"]{
-            if let Some(x)=v.get(k).or_else(||v["meta"].get(k)){m.insert(k.into(),x.clone());}
+    pub(crate) fn read_pin(&mut self, t: Target, v: &serde_json::Value) {
+        let mut m = serde_json::Map::new();
+        for k in [
+            "non_resurrecting",
+            "epistemic_floor",
+            "default_weak",
+            "credal_thresholds",
+            "opinion",
+            "conflict",
+            "direction",
+            "expired",
+            "stale",
+            "heartbeat",
+        ] {
+            if let Some(x) = v.get(k).or_else(|| v["meta"].get(k)) {
+                m.insert(k.into(), x.clone());
+            }
         }
-        if !m.is_empty(){self.pin_meta.insert(t,m.into());}
+        if !m.is_empty() {
+            self.pin_meta.insert(t, m.into());
+        }
     }
 }
 /// Stable producer IDs live alongside the dense indices used by the viewer.
@@ -321,10 +343,17 @@ impl CounterfactualState {
 
         let circuit = crate::diagnostics::Circuit::new(proof);
         let base = circuit.solve(&[], &[]);
-        let injections: Vec<_> = poisoned
+        let injections: Vec<_> = self
+            .poisoned_nodes
             .iter()
             .filter(|&&i| i < proof.nodes.len())
             .map(|&i| (Target::Node(i), u64::MAX, 0))
+            .chain(
+                self.poisoned_outposts
+                    .iter()
+                    .filter(|&&o| o < proof.outposts.len())
+                    .map(|&o| (Target::Outpost(o), u64::MAX, 0)),
+            )
             .collect();
         let now = circuit.solve(&injections, &[]);
         let mut node_effects = HashMap::new();
@@ -342,9 +371,7 @@ impl CounterfactualState {
                 } else {
                     CounterfactualEffect::Resolved
                 }
-            } else if (base[id].yes != 0 && now[id].yes == 0)
-                || (base[id].no == 0 && now[id].no != 0)
-            {
+            } else if (base[id].yes != 0 && now[id].yes == 0) || (base[id].no == 0 && now[id].no != 0) {
                 CounterfactualEffect::Collapsed
             } else {
                 continue;
@@ -643,10 +670,7 @@ fn node_ink(node: &Node) -> Ink {
     }
 }
 
-pub(crate) fn attack_rings(
-    proof: &ProofStrand,
-    visible: impl Fn(usize) -> bool,
-) -> Vec<Vec<usize>> {
+pub(crate) fn attack_rings(proof: &ProofStrand, visible: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let mut opp_adj: HashMap<usize, Vec<usize>> = HashMap::new();
     for l in &proof.links {
         if l.style == LinkStyle::Opposes && visible(l.from) && visible(l.to) {
@@ -713,7 +737,20 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None, None, None, None)
+    layout_shifted(
+        proof,
+        camera,
+        frame,
+        [0.0, 0.0, 0.0],
+        1.0,
+        true,
+        true,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -858,23 +895,14 @@ fn layout_shifted(
         .time_cursor
         .unwrap_or_else(|| proof.nodes.len().saturating_sub(1));
 
-    let visible_nodes: Vec<&Node> = proof
-        .nodes
-        .iter()
-        .filter(|n| n.id <= cutoff)
-        .collect();
+    let visible_nodes: Vec<&Node> = proof.nodes.iter().filter(|n| n.id <= cutoff).collect();
     let main_ids: Vec<usize> = visible_nodes
         .iter()
         .filter(|n| n.side_of.is_none())
         .map(|n| n.id)
         .collect();
     let n_main = main_ids.len().max(1);
-    let total_main = proof
-        .nodes
-        .iter()
-        .filter(|n| n.side_of.is_none())
-        .count()
-        .max(1);
+    let total_main = proof.nodes.iter().filter(|n| n.side_of.is_none()).count().max(1);
 
     let terrain = phase_field
         .filter(|pf| pf.mode == crate::FloorMode::HodgeTerrain)
@@ -936,7 +964,12 @@ fn layout_shifted(
                     let mut ring = Vec::with_capacity(21);
                     for i in 0..=20 {
                         let a = std::f32::consts::TAU * (i as f32 / 20.0);
-                        let p = project(camera, [wx + r * a.cos(), PLAIN_Y, wz + r * a.sin()], frame.w, frame.h);
+                        let p = project(
+                            camera,
+                            [wx + r * a.cos(), PLAIN_Y, wz + r * a.sin()],
+                            frame.w,
+                            frame.h,
+                        );
                         ring.push([p.x, p.y]);
                     }
                     field_drawings.push(Drawing::HexPath {
@@ -1059,7 +1092,13 @@ fn layout_shifted(
                 let sy = stratum.world_y() + shift[1];
                 let arc3d: Vec<[f32; 3]> = bays
                     .iter()
-                    .map(|b| [b.center_x - b.normal[0] * 190.0, sy, b.center_z - b.normal[1] * 190.0])
+                    .map(|b| {
+                        [
+                            b.center_x - b.normal[0] * 190.0,
+                            sy,
+                            b.center_z - b.normal[1] * 190.0,
+                        ]
+                    })
                     .collect();
                 let (pts, _) = project_polyline_clipped(camera, &arc3d, frame.w, frame.h);
                 if pts.len() >= 2 {
@@ -1304,7 +1343,11 @@ fn layout_shifted(
         let b = &proof.nodes[pair[1]];
         let pa = positions[&a.id];
         let pb = positions[&b.id];
-        let seg_focus = if in_focus(a.id) && in_focus(b.id) { 1.0 } else { 0.18 };
+        let seg_focus = if in_focus(a.id) && in_focus(b.id) {
+            1.0
+        } else {
+            0.18
+        };
         let seg_alpha = (if frame.scan.is_some() {
             if ProofStrand::is_flagged(a) || ProofStrand::is_flagged(b) {
                 0.95
@@ -1457,10 +1500,26 @@ fn layout_shifted(
     }
 
     // 3b. Cross-strand generic links (`supports` / `opposes` — e.g. Dung mutual-attack cycles).
+    use crate::game_prov::ApuMoveKind::{Delaying, PrimaryWinning, SecondaryWinning};
+    let focus_moves = frame.focus_domain.filter(|&i| i < proof.nodes.len()).map(|i| {
+        crate::game_prov::Game::new(proof)
+            .paths(i, true)
+            .into_iter()
+            .map(|(a, b, k)| ((b, a), k))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    });
+    let hold_details = crate::diagnostics::hold_details(proof);
     for link in &proof.links {
         let (Some(&pa), Some(&pb)) = (positions.get(&link.from), positions.get(&link.to)) else {
             continue;
         };
+        let movement = focus_moves
+            .as_ref()
+            .and_then(|m| m.get(&(link.from, link.to)))
+            .copied();
+        if focus_moves.is_some() && movement.is_none() {
+            continue;
+        }
         let is_mutual = proof
             .links
             .iter()
@@ -1474,7 +1533,18 @@ fn layout_shifted(
             LinkStyle::Opposes => 115.0 * bow_sign,
             LinkStyle::Supports => 80.0 * bow_sign,
         };
-        let z_bow = if is_mutual { 55.0 * bow_sign } else { 20.0 };
+        let lift = match movement {
+            Some(PrimaryWinning) => 0.,
+            Some(Delaying) => -75.,
+            _ => lift,
+        };
+        let z_bow = if movement == Some(PrimaryWinning) {
+            0.
+        } else if is_mutual {
+            55.0 * bow_sign
+        } else {
+            20.0
+        };
         let steps = 12;
         let mut pts = Vec::with_capacity(steps + 1);
         let mut dsum = 0.0;
@@ -1503,7 +1573,10 @@ fn layout_shifted(
             .unwrap_or(CounterfactualEffect::Unaffected);
         let shattered_arc = cf_active
             && link.style == LinkStyle::Opposes
-            && matches!(from_eff, CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed);
+            && matches!(
+                from_eff,
+                CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed
+            );
         let winning_arc = cf_active
             && from_eff == CounterfactualEffect::Resolved
             && (to_eff == CounterfactualEffect::Collapsed || to_eff == CounterfactualEffect::Resolved);
@@ -1614,6 +1687,30 @@ fn layout_shifted(
                 });
             }
         }
+        if let Some(kind) = movement {
+            let (width, alpha) = match kind {
+                PrimaryWinning => (2.6, 1.),
+                SecondaryWinning => (0.7, 0.23),
+                Delaying => (1.3, 0.48),
+                _ => (1.7, 0.75),
+            };
+            drawings.truncate(3);
+            for (i, draw) in drawings.iter_mut().enumerate() {
+                if let Drawing::HexPath {
+                    width: w,
+                    alpha: a,
+                    dash,
+                    ..
+                } = draw
+                {
+                    *w = if i == 0 { width + 4. } else { width };
+                    *a = alpha;
+                    if kind != crate::game_prov::ApuMoveKind::Drawing {
+                        *dash = None
+                    }
+                }
+            }
+        }
         let centre = pts[pts.len() / 2];
         items.push(SceneItem {
             target: None,
@@ -1645,9 +1742,7 @@ fn layout_shifted(
             anchor[2] + 500.0 * side,
         ];
         outpost_pos.insert(outpost.id, pos);
-        let entry = comp_sums
-            .entry(outpost.library.as_str())
-            .or_insert(([0.0; 3], 0));
+        let entry = comp_sums.entry(outpost.library.as_str()).or_insert(([0.0; 3], 0));
         entry.0[0] += pos[0];
         entry.0[1] += pos[1];
         entry.0[2] += pos[2];
@@ -1728,17 +1823,23 @@ fn layout_shifted(
         .into_iter()
         .map(|(k, (s, c))| {
             let inv = 1.0 / c.max(1) as f32;
-            (k, [s[0] * inv, (s[1] * inv + 190.0).max(PLAIN_Y + 220.0), s[2] * inv])
+            (
+                k,
+                [s[0] * inv, (s[1] * inv + 190.0).max(PLAIN_Y + 220.0), s[2] * inv],
+            )
         })
         .collect();
 
     for tether in &proof.tethers {
-        let (Some(&pa), Some(&pb)) = (positions.get(&tether.node_id), outpost_pos.get(&tether.outpost_id)) else {
+        let (Some(&pa), Some(&pb)) = (
+            positions.get(&tether.node_id),
+            outpost_pos.get(&tether.outpost_id),
+        ) else {
             continue;
         };
         let outpost = &proof.outposts[tether.outpost_id];
-        let is_poisoned_outpost = counterfactual
-            .is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
+        let is_poisoned_outpost =
+            counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
         let in_loop = focused_loop.is_some_and(|lp| lp.contains(&tether.node_id));
         let near_frontier = cutoff.saturating_sub(tether.node_id) <= 6;
         let is_active_tether = is_poisoned_outpost
@@ -1751,10 +1852,11 @@ fn layout_shifted(
         // drop vertically inside the node's own bay, glide along the floor bus to the
         // compartment hub, and land cleanly on the pad — zero mid-air diagonal spiderweb!
         let y_bus = PLAIN_Y + 75.0;
-        let hub = comp_hubs
-            .get(outpost.library.as_str())
-            .copied()
-            .unwrap_or([(pa[0] + pb[0]) * 0.5, y_bus, (pa[2] + pb[2]) * 0.5]);
+        let hub = comp_hubs.get(outpost.library.as_str()).copied().unwrap_or([
+            (pa[0] + pb[0]) * 0.5,
+            y_bus,
+            (pa[2] + pb[2]) * 0.5,
+        ]);
         let drop_pt = [pa[0], y_bus, pa[2]];
         let bus_hub = [hub[0], y_bus, hub[2]];
         let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.88, 10);
@@ -1809,12 +1911,7 @@ fn layout_shifted(
         .iter()
         .filter(|o| outpost_pos.contains_key(&o.id))
         .map(|o| {
-            let mut vw = proof
-                .tethers
-                .iter()
-                .filter(|t| t.outpost_id == o.id)
-                .count() as f32
-                * 10.0;
+            let mut vw = proof.tethers.iter().filter(|t| t.outpost_id == o.id).count() as f32 * 10.0;
             if counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&o.id)) {
                 vw += 1000.0;
             }
@@ -1844,9 +1941,9 @@ fn layout_shifted(
         let pos = outpost_pos[&oid];
         let proj = project(camera, pos, frame.w, frame.h);
         let box_rect = [proj.x - 95.0, proj.y - 26.0, proj.x + 95.0, proj.y + 30.0];
-        let collides = placed_outpost_labels.iter().any(|b| {
-            box_rect[0] < b[2] && box_rect[2] > b[0] && box_rect[1] < b[3] && box_rect[3] > b[1]
-        });
+        let collides = placed_outpost_labels
+            .iter()
+            .any(|b| box_rect[0] < b[2] && box_rect[2] > b[0] && box_rect[1] < b[3] && box_rect[3] > b[1]);
         if !collides {
             placed_outpost_labels.push(box_rect);
             full_label_outposts.insert(oid);
@@ -1854,6 +1951,7 @@ fn layout_shifted(
     }
 
     let mut comp_sigil_idx: HashMap<&str, usize> = HashMap::new();
+    let blockers = crate::polarity::blockers(proof);
     for outpost in &proof.outposts {
         let Some(&pos) = outpost_pos.get(&outpost.id) else {
             continue;
@@ -1863,12 +1961,7 @@ fn layout_shifted(
             *c += 1;
             *c
         };
-        let sig_char = outpost
-            .library
-            .chars()
-            .next()
-            .unwrap_or('O')
-            .to_ascii_uppercase();
+        let sig_char = outpost.library.chars().next().unwrap_or('O').to_ascii_uppercase();
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(
             camera,
@@ -1876,8 +1969,7 @@ fn layout_shifted(
             frame.w,
             frame.h,
         );
-        let is_poisoned_outpost =
-            counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
+        let is_poisoned_outpost = counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
         let is_quarantine = is_poisoned_outpost
             || outpost.library.eq_ignore_ascii_case("quarantine")
             || outpost.name.to_ascii_lowercase().contains("taint");
@@ -1981,6 +2073,41 @@ fn layout_shifted(
                 centered: true,
             },
         ];
+        let target = Target::Outpost(outpost.id);
+        if let Some(m) = proof.identity.pin_meta.get(&target) {
+            opinion_strip(m, [proj.x, proj.y + 12.], 28., &mut drawings);
+            let down = m["direction"] == "U-" || proof.identity.latched(target);
+            if down || m["direction"] == "U+" {
+                drawings.push(Drawing::Text {
+                    at: [proj.x + 20., proj.y],
+                    text: if down { "▼" } else { "▲" }.into(),
+                    ink: Ink::ApricotBright,
+                    font: Font::Mono,
+                    size: 11.,
+                    centered: true,
+                });
+            }
+        }
+        if let Some(&latched) = blockers.get(&target) {
+            let points = (0..=48)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / 48.;
+                    let r = if latched && i % 4 == 1 { 15. } else { 12. };
+                    [proj.x + r * a.cos(), proj.y + r * a.sin()]
+                })
+                .collect();
+            drawings.push(Drawing::Path {
+                points,
+                ink: if latched { Ink::ApricotBright } else { Ink::Rubric },
+                alpha: if latched || frame.reduced_motion {
+                    0.9
+                } else {
+                    0.7 + 0.25 * frame.t.sin()
+                },
+                width: 1.6,
+                dash: None,
+            });
+        }
         if !outpost.shared_theorems.is_empty() {
             drawings.push(Drawing::Text {
                 at: [proj.x, proj.y + 33.0],
@@ -2085,12 +2212,13 @@ fn layout_shifted(
             node_glyph(node)
         };
         let (cap_w, cap_h, cap_text, font_sz) = if use_rails {
-            let side = if node.open_hole || is_frontier {
-                28.0
-            } else {
-                23.0
-            };
-            (side, side, world_glyph.to_string(), if node.open_hole { 15.0 } else { 13.0 })
+            let side = if node.open_hole || is_frontier { 28.0 } else { 23.0 };
+            (
+                side,
+                side,
+                world_glyph.to_string(),
+                if node.open_hole { 15.0 } else { 13.0 },
+            )
         } else {
             let tag = format!("{world_glyph} {}", node.title);
             let short = if tag.len() > 28 {
@@ -2112,6 +2240,32 @@ fn layout_shifted(
             font_size: font_sz,
         });
 
+        if let Some(m) = proof.identity.pin_meta.get(&Target::Node(node.id)) {
+            opinion_strip(m, [proj.x, proj.y + cap_h * 0.5 - 2.], cap_w - 4., &mut drawings);
+        }
+        if hold_details
+            .get(&node.id)
+            .is_some_and(|h| h["kind"] == "active_conflict")
+        {
+            for side in [-1., 1.] {
+                let points = (0..=32)
+                    .map(|i| {
+                        let a = i as f32 * std::f32::consts::PI / 32.;
+                        [
+                            proj.x + side * (cap_w * 0.5 + 9.) * a.cos(),
+                            proj.y + side * ((cap_h * 0.5 + 3.) * a.sin() + 2. * a.cos()),
+                        ]
+                    })
+                    .collect();
+                drawings.push(Drawing::Path {
+                    points,
+                    ink: Ink::Rubric,
+                    alpha: 1.,
+                    width: 1.8,
+                    dash: None,
+                });
+            }
+        }
         items.push(SceneItem {
             target: Some(Target::Node(node.id)),
             depth: proj.depth,
@@ -2210,10 +2364,7 @@ fn layout_shifted(
                     frame.w - margin - rail_w * 0.5
                 };
                 let fit_text = if lbl.text.chars().count() > max_chars {
-                    format!(
-                        "{}…",
-                        lbl.text.chars().take(max_chars - 1).collect::<String>()
-                    )
+                    format!("{}…", lbl.text.chars().take(max_chars - 1).collect::<String>())
                 } else {
                     lbl.text.clone()
                 };
@@ -2266,4 +2417,14 @@ pub fn hit_scene(scene: &Scene, x: f32, y: f32) -> Option<Target> {
             (dist <= item.hit_radius).then_some(target)
         })
         .next()
+}
+
+fn opinion_strip(m: &serde_json::Value, at: [f32; 2], width: f32, out: &mut Vec<Drawing>) {
+    if let Some(o) = crate::subjective::OpinionQ16::read(m).filter(|o| o.u < 65535) {
+        out.push(Drawing::OpinionStrip {
+            at,
+            width,
+            masses: [o.b, o.u, o.d],
+        });
+    }
 }

@@ -93,7 +93,27 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                     }
                     for drawing in &item.drawings {
                         match drawing {
-                            Drawing::Terrain { terrain, camera, size: [w, h] } => {
+                            Drawing::OpinionStrip { at, width, masses } => {
+                                let mut x = at[0] - width * 0.5;
+                                for (&mass, ink) in masses.iter().zip([Ink::Ink2, Ink::Mute, Ink::Rubric]) {
+                                    let w = width * mass as f32 / 65535.;
+                                    if w > 0. {
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                origin + point(px(x), px(at[1])),
+                                                size(px(w), px(1.5)),
+                                            ),
+                                            color(ink, item.alpha * 0.8),
+                                        ));
+                                    }
+                                    x += w;
+                                }
+                            }
+                            Drawing::Terrain {
+                                terrain,
+                                camera,
+                                size: [w, h],
+                            } => {
                                 let bounds = Bounds::new(origin, size(px(*w), px(*h)));
                                 crate::terrain::paint(window, bounds, terrain, *camera);
                             }
@@ -136,9 +156,7 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                             } => {
                                 if points.len() >= 3 {
                                     let mut fill_pen = PathBuilder::fill();
-                                    fill_pen.move_to(
-                                        origin + point(px(points[0][0]), px(points[0][1])),
-                                    );
+                                    fill_pen.move_to(origin + point(px(points[0][0]), px(points[0][1])));
                                     for &[x, y] in &points[1..] {
                                         fill_pen.line_to(origin + point(px(x), px(y)));
                                     }
@@ -192,16 +210,14 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                                     a: item.alpha.clamp(0.0, 1.0),
                                     ..rgb(*border_hex)
                                 };
-                                window.paint_quad(
-                                    quad(
-                                        rect,
-                                        Corners::all(px(4.0)),
-                                        plate_col,
-                                        Edges::all(px(1.2)),
-                                        border_col,
-                                        BorderStyle::Solid,
-                                    ),
-                                );
+                                window.paint_quad(quad(
+                                    rect,
+                                    Corners::all(px(4.0)),
+                                    plate_col,
+                                    Edges::all(px(1.2)),
+                                    border_col,
+                                    BorderStyle::Solid,
+                                ));
                                 if !glyph.is_empty() {
                                     let text = glyph.replace(['\n', '\r'], " ");
                                     let run = TextRun {
@@ -223,11 +239,7 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                                         None,
                                     );
                                     let _ = line.paint(
-                                        origin
-                                            + point(
-                                                px(*x) - line.width / 2.0,
-                                                px(*y - font_size * 0.65),
-                                            ),
+                                        origin + point(px(*x) - line.width / 2.0, px(*y - font_size * 0.65)),
                                         px(*font_size),
                                         TextAlign::Left,
                                         None,
@@ -274,12 +286,10 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                                     underline: None,
                                     strikethrough: None,
                                 };
-                                let line = window.text_system().shape_line(
-                                    text.into(),
-                                    px(*size),
-                                    &[run],
-                                    None,
-                                );
+                                let line =
+                                    window
+                                        .text_system()
+                                        .shape_line(text.into(), px(*size), &[run], None);
                                 let dx = if *centered { line.width / 2.0 } else { px(0.0) };
                                 let _ = line.paint(
                                     origin + point(px(*x) - dx, px(y - size)),

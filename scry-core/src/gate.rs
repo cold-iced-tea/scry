@@ -15,6 +15,7 @@ pub enum Floor {
     Believed,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pin {
     pub id: String,
     pub epistemic_floor: Floor,
@@ -72,6 +73,7 @@ pub enum Tier {
     C,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Gate {
     pub format: String,
     pub pins: Vec<Pin>,
@@ -248,6 +250,7 @@ impl Gate {
     fn hash(&self) -> String {
         let mut v = serde_json::to_value(self).unwrap();
         v.as_object_mut().unwrap().remove("gate_hash");
+        v.sort_all_objects();
         sha256(&serde_json::to_vec(&v).unwrap())
     }
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -366,7 +369,20 @@ impl Gate {
     }
 }
 pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
-    let c = Circuit::new(p);
+    // A leaf reading is an observation. Never bake a transient denial,
+    // expiry or opinion into a reusable formula.
+    let mut structure = p.clone();
+    structure.identity.pin_meta.clear();
+    let mut c = Circuit::new(&structure);
+    for list in c
+        .supports
+        .iter_mut()
+        .chain(&mut c.attacks)
+        .chain(&mut c.voters)
+    {
+        list.sort_unstable();
+        list.dedup();
+    }
     let rejected: BTreeSet<_> = p.identity.rejected.iter().copied().collect();
     let mut pins = vec![];
     let mut inputs = vec![vec![]; p.nodes.len()];
@@ -374,7 +390,8 @@ pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
         let mut pin = Pin::new(id);
         if let Some(m) = p.identity.pin_meta.get(&t) {
             pin.non_resurrecting = p.identity.latched(t);
-            pin.conflict = m["conflict"] == true;
+            pin.conflict = crate::subjective::observed(m)
+                == Some(crate::subjective::K3PinState::ActiveConflict);
             if m["epistemic_floor"] == "Believed" {
                 pin.epistemic_floor = Floor::Believed
             }
@@ -407,7 +424,7 @@ pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
             continue;
         }
         map.insert(i, map.len());
-        if c.pins[i]
+        if (c.pins[i] && (inputs[i].is_empty() || a.open_hole || a.goal_state == "truth = unknown"))
             || p.identity.pin_meta.contains_key(&Target::Node(i))
             || (!c.absent[i]
                 && inputs[i].is_empty()
@@ -614,8 +631,33 @@ impl Gate {
         }
         Ok(dead)
     }
-    // Prime conditions under Boolean assignments. Token 2i+1 means
-    // the negative literal, not a second independent event.
+    /// Minimal expiry sets relative to all pins affirmed. An expired
+    /// latched pin is unknown. A cut removes an existing permit.
+    pub fn cuts(&self, cap: usize) -> Result<Vec<Vec<String>>, String> {
+        if self.evaluate(&vec![TRUE; self.pins.len()]).yes == 0 {
+            return Ok(vec![]);
+        }
+        let mut d = DdArena::default();
+        let inputs = self
+            .pins
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let lost = d.var(i);
+                [d.not(lost), if p.non_resurrecting { 0 } else { lost }, 0]
+            })
+            .collect();
+        let yes = self.solve_dd(&mut d, inputs)?[self.pins.len() + self.target][0];
+        let lost = d.not(yes);
+        let mut cuts = vec![];
+        for set in DualPosBoolZdd::minimal(&mut d, lost, cap)? {
+            let mut ids: Vec<_> = set.into_iter().map(|i| self.pins[i].id.clone()).collect();
+            ids.sort();
+            cuts.push(ids);
+        }
+        cuts.sort();
+        Ok(cuts)
+    }
     pub fn permits(&self, cap: usize) -> Result<Vec<Vec<String>>, String> {
         let mut d = DdArena::default();
         let inputs = (0..self.pins.len())

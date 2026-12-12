@@ -169,12 +169,12 @@ impl DdArena {
         if pins > 80 {
             return Err("u128 supports up to 80 ternary pins".into());
         }
-        fn walk(d: &DdArena, i: Id, pos: u32, end: u32, m: &mut BTreeMap<Id, u128>) -> u128 {
+        fn walk(d: &DdArena, i: Id, pos: u32, end: u32, m: &mut [Option<u128>]) -> u128 {
             if i < 2 {
                 return i as u128 * 3u128.pow(end - pos);
             }
             let k = d.node(i).var / 2;
-            let v = if let Some(&v) = m.get(&i) {
+            let v = if let Some(v) = m[i as usize] {
                 v
             } else {
                 let (l, h) = d.split(i, k * 2, false);
@@ -184,12 +184,23 @@ impl DdArena {
                     .into_iter()
                     .map(|j| walk(d, j, k + 1, end, m))
                     .sum();
-                m.insert(i, s);
+                m[i as usize] = Some(s);
                 s
             };
             v * 3u128.pow(k - pos)
         }
-        Ok(walk(self, i, 0, pins as u32, &mut BTreeMap::new()))
+        if i as usize >= self.nodes.len()
+            || self.nodes[2..].iter().any(|n| n.var as usize >= pins * 2)
+        {
+            return Err("diagram exceeds the requested world domain".into());
+        }
+        Ok(walk(
+            self,
+            i,
+            0,
+            pins as u32,
+            &mut vec![None; self.nodes.len()],
+        ))
     }
 }
 #[derive(Default)]

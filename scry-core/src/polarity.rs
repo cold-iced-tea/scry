@@ -92,3 +92,38 @@ pub fn expiry_hazards(p: &ProofStrand, verdict: usize) -> Vec<(Target, bool)> {
         })
         .collect()
 }
+
+/// Multi-source reverse reachability for the union of all verdicts.
+/// Avoid building an all-pairs bit matrix on every viewport frame.
+pub(crate) fn blockers(p: &ProofStrand) -> std::collections::BTreeMap<Target, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    if !p.links.iter().any(|l| l.style == crate::LinkStyle::Opposes) {
+        return out;
+    }
+    let c = Circuit::new(p);
+    let mut seen = vec![[false; 2]; p.nodes.len()];
+    let mut todo: Vec<_> = p
+        .nodes
+        .iter()
+        .filter(|a| a.open_hole || a.kind == crate::NodeKind::Qed || !c.attacks[a.id].is_empty())
+        .map(|a| (a.id, 0usize))
+        .collect();
+    while let Some((i, s)) = todo.pop() {
+        if std::mem::replace(&mut seen[i][s], true) {
+            continue;
+        }
+        todo.extend(c.attacks[i].iter().map(|&j| (j, 1 - s)));
+        todo.extend(c.supports[i].iter().chain(&c.voters[i]).map(|&j| (j, s)));
+        let t = Target::Node(i);
+        if s == 1 && p.identity.pin_meta.contains_key(&t) {
+            out.insert(t, p.identity.latched(t));
+        }
+    }
+    for (i, ns) in c.tethers.iter().enumerate() {
+        if ns.iter().any(|&j| seen[j][1]) {
+            let t = Target::Outpost(i);
+            out.insert(t, p.identity.latched(t));
+        }
+    }
+    out
+}

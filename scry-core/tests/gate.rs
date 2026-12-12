@@ -135,3 +135,46 @@ fn parity() {
         );
     }
 }
+#[test]
+fn conflict_diff_and_hash() {
+    let a = Gate::single(1, Var(0));
+    let mut p = a.pins.clone();
+    p[0].conflict = true;
+    let b = Gate::new(p, vec![Var(0)], 0).unwrap();
+    assert_eq!(diff_gates(&a, &b).unwrap()[2][3], 1);
+    assert_eq!(ste::verify(&b, 4096).unwrap().counts, [1, 1, 0, 1]);
+    assert_eq!(
+        Gate::parse(&serde_json::to_vec(&a).unwrap())
+            .unwrap()
+            .gate_hash,
+        a.gate_hash
+    );
+}
+#[test]
+fn signed_cycle() {
+    use scry_core::polarity::*;
+    let s = Signs::new(&[vec![(1, false)], vec![(0, true)]], &[vec![0], vec![]], 1);
+    assert_eq!(s.at(0, 0), Some(Polarity::Binate));
+    assert_eq!(s.at(1, 0), Some(Polarity::Binate));
+}
+#[test]
+fn expiry_cut() {
+    let g = Gate::single(3, Or((0..3).map(Var).collect()));
+    assert_eq!(g.cuts(4).unwrap(), vec![vec!["p0", "p1", "p2"]]);
+    assert!(g.cuts(2).unwrap().is_empty());
+}
+#[test]
+fn trace_crystallization() {
+    use scry_core::parse_scry_trace_json;
+    let p=parse_scry_trace_json("test",r#"{"format":"scry-trace/1","nodes":[{"id":"bad","meta":{"quote_verified":false}},{"id":"attack","tethers":["lease"]},{"id":"write","dead_end":true,"meta":{"arg_status":"out"}},{"id":"gate","kind":"Hole"}],"outposts":[{"id":"lease","non_resurrecting":true}],"links":[{"from":"bad","to":"write","style":"opposes"},{"from":"attack","to":"write","style":"opposes"},{"from":"write","to":"gate"}]}"#).unwrap();
+    let g = crystallize_strand_to_gate(&p).unwrap();
+    assert_eq!(g.statements.len(), 3);
+    assert_eq!(g.pins.len(), 1);
+    assert_eq!(g.evaluate(&[TRUE]).no, !0);
+    assert_eq!(g.evaluate(&[FALSE]).yes, !0);
+    assert_eq!(
+        g.evaluate(&[g.pins[0].drive(&[], true)]).project_k3(),
+        (0, 0)
+    );
+    assert!(g.hazards().is_empty());
+}
