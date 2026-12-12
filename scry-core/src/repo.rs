@@ -193,7 +193,7 @@ pub fn compute_repo_blast_radius(
     rep
 }
 
-fn module_for_path(rel_path: &str) -> String {
+pub(crate) fn module_for_path(rel_path: &str) -> String {
     let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
     match parts.as_slice() {
         ["crates", name, ..] => format!("crates/{name}"),
@@ -572,6 +572,16 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
             }
         }
         manifests.push((root_owner, root_toml));
+    }
+    // Workspaces such as Scry also place member crates at the root.
+    if let Ok(entries) = std::fs::read_dir(repo_path) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if dir.join("Cargo.toml").is_file() && !dir.is_symlink() {
+                let key = entry.file_name().to_string_lossy().into_owned();
+                manifests.push((key, dir.join("Cargo.toml")));
+            }
+        }
     }
     for parent in ["crates", "panels"] {
         let dir = repo_path.join(parent);
@@ -2229,7 +2239,8 @@ pub fn layout_repo_vitrification(
                 > = std::sync::OnceLock::new();
                 let key = (atlas.path.clone(), frame.commit_idx, m.id);
                 let map = FILE_CELLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-                if let Some(hit) = map.lock().ok().and_then(|g| g.get(&key).cloned()) {
+                let cached = map.lock().ok().and_then(|g| g.get(&key).cloned());
+                if let Some(hit) = cached {
                     hit
                 } else {
                     let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();

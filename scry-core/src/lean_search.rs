@@ -613,6 +613,7 @@ pub fn generate_erdos_szekeres_human_baseline() -> ProofStrand {
         Tether { node_id: 4, outpost_id: 1, dead_end: false },
     ];
     ProofStrand {
+        identity: Default::default(),
         theorem: "erdos_szekeres_monotone_subseq · Human Baseline".into(),
         statement: "Zero-sorry Pigeonhole proof".into(),
         source_label: "human baseline".into(),

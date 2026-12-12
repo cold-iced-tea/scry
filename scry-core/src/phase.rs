@@ -41,6 +41,9 @@ pub struct PhaseCell {
 
 #[derive(Debug, Clone)]
 pub struct PhaseField {
+    pub mode: crate::FloorMode,
+    pub terrain: std::sync::Arc<crate::terrain::Terrain>,
+    pub overlay: Option<crate::Diagnostics>,
     pub runs_count: usize,
     pub qed_runs: usize,
     pub hold_runs: usize,
@@ -52,8 +55,13 @@ pub struct PhaseField {
     pub wells: Vec<([f32; 2], f32)>,
 }
 
-fn classify_outcome(strand: &ProofStrand) -> RunOutcome {
-    if strand.nodes.iter().any(|n| n.open_hole) || strand.status == "held" {
+pub(crate) fn classify_outcome(strand: &ProofStrand) -> RunOutcome {
+    if matches!(
+        strand.status.as_str(),
+        "quarantine" | "quarantined" | "abstained"
+    ) {
+        RunOutcome::Quarantine
+    } else if strand.nodes.iter().any(|n| n.open_hole) || strand.status == "held" {
         RunOutcome::Hold
     } else if strand.nodes.iter().any(|n| n.kind == NodeKind::Qed) || strand.status == "proved" {
         RunOutcome::Qed
@@ -63,14 +71,14 @@ fn classify_outcome(strand: &ProofStrand) -> RunOutcome {
 }
 
 /// Deterministic `(x, z)` floor projection of a strand's trajectory for ensemble splatting.
-fn strand_floor_trajectory(strand: &ProofStrand) -> Vec<[f32; 2]> {
-    let main_ids: Vec<usize> = strand
+pub(crate) fn strand_floor_trajectory(strand: &ProofStrand) -> Vec<[f32; 2]> {
+    let total_main = strand
         .nodes
         .iter()
         .filter(|n| n.side_of.is_none())
-        .map(|n| n.id)
-        .collect();
-    let total_main = main_ids.len().max(1);
+        .count()
+        .max(1);
+    let mut ordinal = 0;
     let mut coords: Vec<[f32; 2]> = Vec::with_capacity(strand.nodes.len());
     let mut side_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
 
@@ -83,7 +91,8 @@ fn strand_floor_trajectory(strand: &ProofStrand) -> Vec<[f32; 2]> {
             *k += 1;
             coords.push([base[0] + 150.0 * step, base[1] + 200.0 * sign]);
         } else {
-            let idx = main_ids.iter().position(|&id| id == node.id).unwrap_or(0);
+            let idx = ordinal;
+            ordinal += 1;
             let u = if total_main <= 1 {
                 0.5
             } else {
@@ -111,93 +120,79 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
         }
     }
 
-    let mut outcome_counts = vec![[0.0_f32; 3]; GRID_W * GRID_H];
-    let mut qed_sinks = vec![0.0_f32; GRID_W * GRID_H];
-    let mut qed_runs = 0;
-    let mut hold_runs = 0;
-    let mut quarantine_runs = 0;
+    let accumulate = |runs: &[ProofStrand]| {
+        let mut cells = cells.clone();
+        let mut outcome_counts = vec![[0.0_f32; 3]; GRID_W * GRID_H];
+        let mut qed_sinks = vec![0.0_f32; GRID_W * GRID_H];
+        let mut qed_runs = 0;
+        let mut hold_runs = 0;
+        let mut quarantine_runs = 0;
 
-    let sigma = 210.0_f32;
-    let inv_2s2 = 1.0 / (2.0 * sigma * sigma);
+        let sigma = 210.0_f32;
+        let inv_2s2 = 1.0 / (2.0 * sigma * sigma);
 
-    let splat = |cx: f32,
-                 cz: f32,
-                 vx: f32,
-                 vz: f32,
-                 out_idx: usize,
-                 is_qed_sink: bool,
-                 cells: &mut [PhaseCell],
-                 outcome_counts: &mut [[f32; 3]],
-                 qed_sinks: &mut [f32]| {
-        for (i, cell) in cells.iter_mut().enumerate() {
-            let dx = cell.x - cx;
-            let dz = cell.z - cz;
-            let d2 = dx * dx + dz * dz;
-            if d2 > (sigma * 2.4) * (sigma * 2.4) {
-                continue;
-            }
-            let w = (-d2 * inv_2s2).exp();
-            cell.vx += vx * w;
-            cell.vz += vz * w;
-            cell.density += w;
-            outcome_counts[i][out_idx] += w;
-            if is_qed_sink {
-                qed_sinks[i] += w;
-            }
-        }
-    };
-
-    for strand in ensemble {
-        let outcome = classify_outcome(strand);
-        let out_idx = match outcome {
-            RunOutcome::Qed => {
-                qed_runs += 1;
-                0
-            }
-            RunOutcome::Hold => {
-                hold_runs += 1;
-                1
-            }
-            RunOutcome::Quarantine => {
-                quarantine_runs += 1;
-                2
+        let splat = |cx: f32,
+                     cz: f32,
+                     vx: f32,
+                     vz: f32,
+                     out_idx: usize,
+                     is_qed_sink: bool,
+                     cells: &mut [PhaseCell],
+                     outcome_counts: &mut [[f32; 3]],
+                     qed_sinks: &mut [f32]| {
+            let radius = sigma * 2.4;
+            let start = ((cz - radius - WORLD_MIN_Z) / cell_h) as usize;
+            let end = (((cz + radius - WORLD_MIN_Z) / cell_h) as usize + 1).min(GRID_H);
+            let left = (((cx - radius - WORLD_MIN_X) / cell_w) as usize).min(GRID_W);
+            let right = (((cx + radius - WORLD_MIN_X) / cell_w) as usize + 1).min(GRID_W);
+            for row in start..end {
+                for i in row * GRID_W + left..row * GRID_W + right {
+                    let cell = &mut cells[i];
+                    let dx = cell.x - cx;
+                    let dz = cell.z - cz;
+                    let d2 = dx * dx + dz * dz;
+                    if d2 > (sigma * 2.4) * (sigma * 2.4) {
+                        continue;
+                    }
+                    let w = (-d2 * inv_2s2).exp();
+                    cell.vx += vx * w;
+                    cell.vz += vz * w;
+                    cell.density += w;
+                    outcome_counts[i][out_idx] += w;
+                    if is_qed_sink {
+                        qed_sinks[i] += w;
+                    }
+                }
             }
         };
-        let traj = strand_floor_trajectory(strand);
-        for pair in traj.windows(2) {
-            let mx = (pair[0][0] + pair[1][0]) * 0.5;
-            let mz = (pair[0][1] + pair[1][1]) * 0.5;
-            let dx = pair[1][0] - pair[0][0];
-            let dz = pair[1][1] - pair[0][1];
-            let len = dx.hypot(dz).max(1.0);
-            splat(
-                mx,
-                mz,
-                dx / len,
-                dz / len,
-                out_idx,
-                false,
-                &mut cells,
-                &mut outcome_counts,
-                &mut qed_sinks,
-            );
-        }
-        // Splat explicit `Opposes` cycle links to carve sharp rotational curl vortices!
-        for l in &strand.links {
-            if l.style == LinkStyle::Opposes && l.from < traj.len() && l.to < traj.len() {
-                let p0 = traj[l.from];
-                let p1 = traj[l.to];
-                let mx = (p0[0] + p1[0]) * 0.5;
-                let mz = (p0[1] + p1[1]) * 0.5;
-                let dx = p1[0] - p0[0];
-                let dz = p1[1] - p0[1];
+        for strand in runs {
+            let outcome = classify_outcome(strand);
+            let out_idx = match outcome {
+                RunOutcome::Qed => {
+                    qed_runs += 1;
+                    0
+                }
+                RunOutcome::Hold => {
+                    hold_runs += 1;
+                    1
+                }
+                RunOutcome::Quarantine => {
+                    quarantine_runs += 1;
+                    2
+                }
+            };
+            let traj = strand_floor_trajectory(strand);
+            for pair in traj.windows(2) {
+                let mx = (pair[0][0] + pair[1][0]) * 0.5;
+                let mz = (pair[0][1] + pair[1][1]) * 0.5;
+                let dx = pair[1][0] - pair[0][0];
+                let dz = pair[1][1] - pair[0][1];
                 let len = dx.hypot(dz).max(1.0);
-                // Boost tangential curl signature around attack cycles.
                 splat(
                     mx,
                     mz,
-                    (dx / len) * 2.2,
-                    (dz / len) * 2.2,
+                    dx / len,
+                    dz / len,
                     out_idx,
                     false,
                     &mut cells,
@@ -205,21 +200,104 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
                     &mut qed_sinks,
                 );
             }
-        }
-        if outcome == RunOutcome::Qed {
-            if let Some(&last) = traj.last() {
-                splat(
-                    last[0],
-                    last[1],
-                    0.0,
-                    0.0,
-                    out_idx,
-                    true,
-                    &mut cells,
-                    &mut outcome_counts,
-                    &mut qed_sinks,
-                );
+            // Splat explicit `Opposes` cycle links to carve sharp rotational curl vortices!
+            for l in &strand.links {
+                if l.style == LinkStyle::Opposes && l.from < traj.len() && l.to < traj.len() {
+                    let p0 = traj[l.from];
+                    let p1 = traj[l.to];
+                    let mx = (p0[0] + p1[0]) * 0.5;
+                    let mz = (p0[1] + p1[1]) * 0.5;
+                    let dx = p1[0] - p0[0];
+                    let dz = p1[1] - p0[1];
+                    let len = dx.hypot(dz).max(1.0);
+                    // Boost tangential curl signature around attack cycles.
+                    splat(
+                        mx,
+                        mz,
+                        (dx / len) * 2.2,
+                        (dz / len) * 2.2,
+                        out_idx,
+                        false,
+                        &mut cells,
+                        &mut outcome_counts,
+                        &mut qed_sinks,
+                    );
+                }
             }
+            if outcome == RunOutcome::Qed {
+                if let Some(&last) = traj.last() {
+                    splat(
+                        last[0],
+                        last[1],
+                        0.0,
+                        0.0,
+                        out_idx,
+                        true,
+                        &mut cells,
+                        &mut outcome_counts,
+                        &mut qed_sinks,
+                    );
+                }
+            }
+        }
+
+        (
+            cells,
+            outcome_counts,
+            qed_sinks,
+            qed_runs,
+            hold_runs,
+            quarantine_runs,
+        )
+    };
+    // Independent, deterministic chunks for large histories. Keep this
+    // optional 2D calculation off the critical path of the graph solve.
+    let steps = ensemble.iter().map(|p| p.nodes.len()).sum::<usize>();
+    let (terrain, parts) = if steps >= 4096 && ensemble.len() > 1 {
+        std::thread::scope(|scope| {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .clamp(1, 8);
+            let tasks: Vec<_> = ensemble
+                .chunks(ensemble.len().div_ceil(workers))
+                .map(|batch| scope.spawn(move || accumulate(batch)))
+                .collect();
+            let terrain = crate::Terrain::compute(ensemble);
+            (
+                terrain,
+                tasks
+                    .into_iter()
+                    .map(|t| t.join().unwrap())
+                    .collect::<Vec<_>>(),
+            )
+        })
+    } else {
+        (
+            crate::Terrain::compute(ensemble),
+            vec![accumulate(ensemble)],
+        )
+    };
+    let mut parts = parts.into_iter();
+    let (
+        mut cells,
+        mut outcome_counts,
+        mut qed_sinks,
+        mut qed_runs,
+        mut hold_runs,
+        mut quarantine_runs,
+    ) = parts.next().unwrap();
+    for (chunk, counts, sinks, q, h, r) in parts {
+        qed_runs += q;
+        hold_runs += h;
+        quarantine_runs += r;
+        for (i, c) in chunk.iter().enumerate() {
+            cells[i].vx += c.vx;
+            cells[i].vz += c.vz;
+            cells[i].density += c.density;
+            for j in 0..3 {
+                outcome_counts[i][j] += counts[i][j]
+            }
+            qed_sinks[i] += sinks[i];
         }
     }
 
@@ -317,6 +395,13 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
     }
 
     PhaseField {
+        mode: if ensemble.len() > 1 {
+            crate::FloorMode::HodgeTerrain
+        } else {
+            crate::FloorMode::Ashby2D
+        },
+        terrain: std::sync::Arc::new(terrain),
+        overlay: None,
         runs_count: ensemble.len(),
         qed_runs,
         hold_runs,
@@ -335,6 +420,11 @@ pub fn load_ensemble_dir(dir: &Path) -> Result<Vec<ProofStrand>, String> {
         let p = entry.path();
         if p.extension().and_then(|s| s.to_str()) == Some("json") {
             if let Ok(raw) = std::fs::read_to_string(&p) {
+                if !serde_json::from_str::<serde_json::Value>(&raw)
+                    .is_ok_and(|v| v["format"] == "scry-trace/1")
+                {
+                    continue;
+                }
                 let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("trace");
                 if let Ok(strand) = parse_scry_trace_json(name, &raw) {
                     runs.push(strand);
@@ -342,6 +432,7 @@ pub fn load_ensemble_dir(dir: &Path) -> Result<Vec<ProofStrand>, String> {
             }
         }
     }
+    runs.sort_by(|a, b| a.source_label.cmp(&b.source_label));
     Ok(runs)
 }
 
@@ -352,24 +443,26 @@ pub fn load_ensemble_dir(dir: &Path) -> Result<Vec<ProofStrand>, String> {
 pub fn demo_constellation_ensemble() -> Vec<ProofStrand> {
     let mut runs = Vec::with_capacity(40);
 
-    let mk_node = |id: usize, kind: NodeKind, title: &str, dead_end: bool, side_of: Option<usize>| Node {
-        id,
-        step_num: id as u64 + 1,
-        kind,
-        title: title.into(),
-        tactic: format!("{kind:?}"),
-        goal_state: String::new(),
-        detail: String::new(),
-        weight: 2,
-        dead_end,
-        open_hole: kind == NodeKind::Hole,
-        bundle_count: None,
-        side_of,
-    };
+    let mk_node =
+        |id: usize, kind: NodeKind, title: &str, dead_end: bool, side_of: Option<usize>| Node {
+            id,
+            step_num: id as u64 + 1,
+            kind,
+            title: title.into(),
+            tactic: format!("{kind:?}"),
+            goal_state: String::new(),
+            detail: String::new(),
+            weight: 2,
+            dead_end,
+            open_hole: kind == NodeKind::Hole,
+            bundle_count: None,
+            side_of,
+        };
 
     // 22 Clean Qed runs
     for i in 0..22 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("bgp-key-rotation · clean #{i}"),
             statement: String::new(),
             source_label: "ensemble".into(),
@@ -401,6 +494,7 @@ pub fn demo_constellation_ensemble() -> Vec<ProofStrand> {
     // 11 Paradox Vortex runs (Condorcet 3-cycle -> Hold)
     for i in 0..11 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("bgp-key-rotation · paradox #{i}"),
             statement: String::new(),
             source_label: "ensemble".into(),
@@ -418,9 +512,21 @@ pub fn demo_constellation_ensemble() -> Vec<ProofStrand> {
             outposts: Vec::new(),
             tethers: Vec::new(),
             links: vec![
-                Link { from: 4, to: 5, style: LinkStyle::Opposes },
-                Link { from: 5, to: 6, style: LinkStyle::Opposes },
-                Link { from: 6, to: 4, style: LinkStyle::Opposes },
+                Link {
+                    from: 4,
+                    to: 5,
+                    style: LinkStyle::Opposes,
+                },
+                Link {
+                    from: 5,
+                    to: 6,
+                    style: LinkStyle::Opposes,
+                },
+                Link {
+                    from: 6,
+                    to: 4,
+                    style: LinkStyle::Opposes,
+                },
             ],
             notice: None,
             demo: true,
@@ -430,6 +536,7 @@ pub fn demo_constellation_ensemble() -> Vec<ProofStrand> {
     // 7 Early Quarantine flares
     for i in 0..7 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("bgp-key-rotation · quarantine #{i}"),
             statement: String::new(),
             source_label: "ensemble".into(),

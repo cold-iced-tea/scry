@@ -52,6 +52,11 @@ pub enum Font {
 
 #[derive(Debug, Clone)]
 pub enum Drawing {
+    Terrain {
+        terrain: std::sync::Arc<crate::Terrain>,
+        camera: Camera,
+        size: [f32; 2],
+    },
     Path {
         points: Vec<[f32; 2]>,
         ink: Ink,
@@ -126,7 +131,7 @@ pub enum FoldMode {
     Extended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Target {
     Node(usize),
     Outpost(usize),
@@ -176,8 +181,19 @@ pub struct Link {
     pub style: LinkStyle,
 }
 
+/// Stable producer IDs live alongside the dense indices used by the viewer.
+/// Built-in strands without producer IDs use their step numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceIdentity {
+    pub nodes: Vec<String>,
+    pub states: Vec<String>,
+    pub outposts: Vec<String>,
+    pub ordered: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofStrand {
+    pub identity: TraceIdentity,
     pub theorem: String,
     pub statement: String,
     pub source_label: String,
@@ -281,142 +297,40 @@ impl CounterfactualState {
             }
         }
 
-        // 2. Build incoming `Opposes` and `Supports` maps.
-        let mut attackers: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut participants: HashSet<usize> = HashSet::new();
-        for l in &proof.links {
-            if l.style == LinkStyle::Opposes {
-                attackers.entry(l.to).or_default().push(l.from);
-                participants.insert(l.from);
-                participants.insert(l.to);
-            }
-        }
-
-        // Helper: solve Dung grounded extension `(in_set, out_set)` given a disabled set.
-        let solve_grounded = |disabled: &HashSet<usize>| -> (HashSet<usize>, HashSet<usize>) {
-            let mut in_set: HashSet<usize> = HashSet::new();
-            let mut out_set: HashSet<usize> = HashSet::new();
-            for &id in &participants {
-                if disabled.contains(&id) {
-                    out_set.insert(id);
+        let circuit = crate::diagnostics::Circuit::new(proof);
+        let base = circuit.solve(&[], &[]);
+        let injections: Vec<_> = poisoned
+            .iter()
+            .filter(|&&i| i < proof.nodes.len())
+            .map(|&i| (Target::Node(i), u64::MAX, 0))
+            .collect();
+        let now = circuit.solve(&injections, &[]);
+        let mut node_effects = HashMap::new();
+        let mut shattered_holds = HashSet::new();
+        for node in &proof.nodes {
+            let id = node.id;
+            let effect = if poisoned.contains(&id) {
+                CounterfactualEffect::Poisoned
+            } else if base[id].yes == 0 && now[id].yes != 0 {
+                if node.open_hole {
+                    shattered_holds.insert(id);
                 }
-            }
-            loop {
-                let mut changed = false;
-                for &id in &participants {
-                    if in_set.contains(&id) || out_set.contains(&id) {
-                        continue;
-                    }
-                    let atks = attackers.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-                    if atks.iter().all(|a| out_set.contains(a)) {
-                        in_set.insert(id);
-                        changed = true;
-                    } else if atks.iter().any(|a| in_set.contains(a)) {
-                        out_set.insert(id);
-                        changed = true;
-                    }
+                if base[id].no != 0 {
+                    CounterfactualEffect::Resurrected
+                } else {
+                    CounterfactualEffect::Resolved
                 }
-                if !changed {
-                    break;
-                }
-            }
-            (in_set, out_set)
-        };
-
-        let empty = HashSet::new();
-        let (base_in, base_out) = solve_grounded(&empty);
-        let (now_in, now_out) = solve_grounded(&poisoned);
-
-        let mut node_effects: HashMap<usize, CounterfactualEffect> = HashMap::new();
-        for &id in &poisoned {
-            node_effects.insert(id, CounterfactualEffect::Poisoned);
-        }
-        for &id in &participants {
-            if poisoned.contains(&id) {
-                continue;
-            }
-            let was_undecided = !base_in.contains(&id) && !base_out.contains(&id);
-            if was_undecided && now_in.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Resolved);
-            } else if was_undecided && now_out.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Collapsed);
-            } else if base_out.contains(&id) && now_in.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Resurrected);
-            } else if base_in.contains(&id) && (now_out.contains(&id) || !now_in.contains(&id)) {
-                node_effects.insert(id, CounterfactualEffect::Collapsed);
-            }
-        }
-
-        // 2b. Paradox Shatter check: if an open `Hold` gate depended on previously-UNDECIDED
-        //     cycle participants and every one of them is now decided (with >=1 `IN` winner),
-        //     the chiral rotor shatters and the `Hold` resolves into a live `✦ Qed` state!
-        let mut shattered_holds: HashSet<usize> = HashSet::new();
-        for n in &proof.nodes {
-            if !n.open_hole || poisoned.contains(&n.id) {
-                continue;
-            }
-            let mut cycle_parents: Vec<usize> = proof
-                .links
-                .iter()
-                .filter(|l| l.style == LinkStyle::Supports && l.to == n.id)
-                .map(|l| l.from)
-                .filter(|p| participants.contains(p) && !base_in.contains(p) && !base_out.contains(p))
-                .collect();
-            // Fallback: if the Hold wasn't explicitly linked via `Supports` from each cycle vertex,
-            // check if any previously-UNDECIDED cycle participant shares an outpost with this Hold.
-            if cycle_parents.is_empty() {
-                let hold_ops: HashSet<usize> = proof
-                    .tethers
-                    .iter()
-                    .filter(|t| t.node_id == n.id)
-                    .map(|t| t.outpost_id)
-                    .collect();
-                cycle_parents = participants
-                    .iter()
-                    .copied()
-                    .filter(|p| !base_in.contains(p) && !base_out.contains(p))
-                    .filter(|p| {
-                        proof
-                            .tethers
-                            .iter()
-                            .any(|t| t.node_id == *p && hold_ops.contains(&t.outpost_id))
-                    })
-                    .collect();
-            }
-            if !cycle_parents.is_empty()
-                && cycle_parents
-                    .iter()
-                    .all(|p| now_in.contains(p) || now_out.contains(p))
-                && cycle_parents.iter().any(|p| now_in.contains(p))
+            } else if (base[id].yes != 0 && now[id].yes == 0)
+                || (base[id].no == 0 && now[id].no != 0)
             {
-                shattered_holds.insert(n.id);
-                node_effects.insert(n.id, CounterfactualEffect::Resolved);
-            }
+                CounterfactualEffect::Collapsed
+            } else {
+                continue;
+            };
+            node_effects.insert(id, effect);
         }
 
-        // 3. Propagate lost `Supports` edges (skipping shattered Holds that resolved to `Qed`!).
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for l in &proof.links {
-                if l.style != LinkStyle::Supports {
-                    continue;
-                }
-                if shattered_holds.contains(&l.to) {
-                    continue;
-                }
-                let src_bad = matches!(
-                    node_effects.get(&l.from),
-                    Some(CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed)
-                );
-                if src_bad && !node_effects.contains_key(&l.to) {
-                    node_effects.insert(l.to, CounterfactualEffect::Collapsed);
-                    changed = true;
-                }
-            }
-        }
-
-        // 4. Identify load-bearing bridge links that transmitted the shockwave.
+        // Identify load-bearing bridge links that transmitted the shockwave.
         let mut bridge_links: HashSet<(usize, usize)> = HashSet::new();
         for l in &proof.links {
             if node_effects.contains_key(&l.from) || node_effects.contains_key(&l.to) {
@@ -434,7 +348,12 @@ impl CounterfactualState {
             .count();
         let resurrected_count = node_effects
             .values()
-            .filter(|&&e| e == CounterfactualEffect::Resurrected)
+            .filter(|&&e| {
+                matches!(
+                    e,
+                    CounterfactualEffect::Resurrected | CounterfactualEffect::Resolved
+                )
+            })
             .count();
         let resolved_count = node_effects
             .values()
@@ -702,6 +621,59 @@ fn node_ink(node: &Node) -> Ink {
     }
 }
 
+pub(crate) fn attack_rings(
+    proof: &ProofStrand,
+    visible: impl Fn(usize) -> bool,
+) -> Vec<Vec<usize>> {
+    let mut opp_adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    for l in &proof.links {
+        if l.style == LinkStyle::Opposes && visible(l.from) && visible(l.to) {
+            opp_adj.entry(l.from).or_default().push(l.to);
+        }
+    }
+    let mut opp_starts: Vec<usize> = opp_adj.keys().copied().collect();
+    opp_starts.sort_unstable();
+    for nexts in opp_adj.values_mut() {
+        nexts.sort_unstable();
+    }
+    let mut cycle_rings: Vec<Vec<usize>> = Vec::new();
+    let mut placed_cycle_nodes: HashSet<usize> = HashSet::new();
+    for start in opp_starts {
+        if placed_cycle_nodes.contains(&start) {
+            continue;
+        }
+        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
+        let mut found: Option<Vec<usize>> = None;
+        while let Some((cur, path)) = stack.pop() {
+            if path.len() > 6 {
+                continue;
+            }
+            if let Some(nexts) = opp_adj.get(&cur) {
+                for &nxt in nexts {
+                    if nxt == start && path.len() >= 2 {
+                        found = Some(path.clone());
+                        break;
+                    } else if !path.contains(&nxt) && !placed_cycle_nodes.contains(&nxt) {
+                        let mut p2 = path.clone();
+                        p2.push(nxt);
+                        stack.push((nxt, p2));
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Some(cyc) = found {
+            for &id in &cyc {
+                placed_cycle_nodes.insert(id);
+            }
+            cycle_rings.push(cyc);
+        }
+    }
+    cycle_rings
+}
+
 fn node_glyph(node: &Node) -> &'static str {
     if node.dead_end {
         return "✕";
@@ -882,6 +854,10 @@ fn layout_shifted(
         .count()
         .max(1);
 
+    let terrain = phase_field
+        .filter(|pf| pf.mode == crate::FloorMode::HodgeTerrain)
+        .map(|pf| &pf.terrain);
+    let floor_y = |x, z| terrain.map_or(PLAIN_Y, |t| t.floor(x, z));
     // 0. 3D reference shore grid.
     if draw_shore {
         let shore_alpha = if frame.scan.is_some() { 0.12 } else { 0.24 };
@@ -921,7 +897,15 @@ fn layout_shifted(
 
         // 0b. Ashby Phase-Space Attractor Landscape on `PLAIN_Y` (low-luminance floor field:
         //     gravity wells, chiral curl vortex rings, separatrix entropy ridge, laminar chevrons).
-        if let Some(pf) = phase_field {
+        if let Some(t) = terrain {
+            let shore = items.last_mut().unwrap();
+            shore.alpha = 1.0;
+            shore.drawings = vec![Drawing::Terrain {
+                terrain: t.clone(),
+                camera: *camera,
+                size: [frame.w, frame.h],
+            }];
+        } else if let Some(pf) = phase_field.filter(|pf| pf.mode == crate::FloorMode::Ashby2D) {
             let mut field_drawings = Vec::new();
 
             // Gravity Wells (Qed basins): subtle dark emerald-basalt depression rings + inward ticks.
@@ -1082,7 +1066,10 @@ fn layout_shifted(
                 let corner3d = |s_t: f32, s_n: f32| -> [f32; 3] {
                     [
                         bay.center_x + t[0] * s_t * hw + n[0] * s_n * hd,
-                        PLAIN_Y,
+                        floor_y(
+                            bay.center_x + t[0] * s_t * hw + n[0] * s_n * hd,
+                            bay.center_z + t[1] * s_t * hw + n[1] * s_n * hd,
+                        ),
                         bay.center_z + t[1] * s_t * hw + n[1] * s_n * hd,
                     ]
                 };
@@ -1186,55 +1173,7 @@ fn layout_shifted(
 
     // 1c. Detect directed `Opposes` cycles (e.g. Condorcet 3-cycles) and open them into
     //     a tilted equilateral orbital ring physically orbiting the amber `Hole` airlock!
-    let mut opp_adj: HashMap<usize, Vec<usize>> = HashMap::new();
-    for l in &proof.links {
-        if l.style == LinkStyle::Opposes
-            && positions.contains_key(&l.from)
-            && positions.contains_key(&l.to)
-        {
-            opp_adj.entry(l.from).or_default().push(l.to);
-        }
-    }
-    let mut opp_starts: Vec<usize> = opp_adj.keys().copied().collect();
-    opp_starts.sort_unstable();
-    for nexts in opp_adj.values_mut() {
-        nexts.sort_unstable();
-    }
-    let mut cycle_rings: Vec<Vec<usize>> = Vec::new();
-    let mut placed_cycle_nodes: HashSet<usize> = HashSet::new();
-    for start in opp_starts {
-        if placed_cycle_nodes.contains(&start) {
-            continue;
-        }
-        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
-        let mut found: Option<Vec<usize>> = None;
-        while let Some((cur, path)) = stack.pop() {
-            if path.len() > 6 {
-                continue;
-            }
-            if let Some(nexts) = opp_adj.get(&cur) {
-                for &nxt in nexts {
-                    if nxt == start && path.len() >= 2 {
-                        found = Some(path.clone());
-                        break;
-                    } else if !path.contains(&nxt) && !placed_cycle_nodes.contains(&nxt) {
-                        let mut p2 = path.clone();
-                        p2.push(nxt);
-                        stack.push((nxt, p2));
-                    }
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-        }
-        if let Some(cyc) = found {
-            for &id in &cyc {
-                placed_cycle_nodes.insert(id);
-            }
-            cycle_rings.push(cyc);
-        }
-    }
+    let cycle_rings = attack_rings(proof, |i| positions.contains_key(&i));
     let cycle_ring: Vec<usize> = cycle_rings.iter().flatten().copied().collect();
     if !cycle_rings.is_empty() {
         let base_hub = visible_nodes
@@ -1679,7 +1618,8 @@ fn layout_shifted(
         let side = if idx.is_multiple_of(2) { 1.0 } else { -1.0 };
         let pos = [
             anchor[0] + 100.0 * side,
-            (anchor[1] - 400.0).max(PLAIN_Y + 90.0),
+            (anchor[1] - 400.0).max(PLAIN_Y + 90.0)
+                + (floor_y(anchor[0] + 100.0 * side, anchor[2] + 500.0 * side) - PLAIN_Y),
             anchor[2] + 500.0 * side,
         ];
         outpost_pos.insert(outpost.id, pos);
@@ -1691,6 +1631,77 @@ fn layout_shifted(
         entry.0[2] += pos[2];
         entry.1 += 1;
     }
+    if let Some(audit) = phase_field.and_then(|f| f.overlay.as_ref()) {
+        let mut marks = vec![];
+        let foot = |t: Target| {
+            let pos = match t {
+                Target::Node(i) => positions.get(&i),
+                Target::Outpost(i) => outpost_pos.get(&i),
+            }?;
+            Some([pos[0], floor_y(pos[0], pos[2]), pos[2]])
+        };
+        let mut drawn = HashSet::new();
+        let mut strut = |from, to, ink, width| {
+            if !drawn.insert((from, to)) {
+                return;
+            }
+            let (Some(a), Some(b)) = (foot(from), foot(to)) else {
+                return;
+            };
+            let line: Vec<_> = (0..=48)
+                .map(|i| {
+                    let u = i as f32 / 48.0;
+                    let x = a[0] + (b[0] - a[0]) * u;
+                    let z = a[2] + (b[2] - a[2]) * u;
+                    [x, floor_y(x, z), z]
+                })
+                .collect();
+            let (points, _) = project_polyline_clipped(camera, &line, frame.w, frame.h);
+            let p = project(camera, a, frame.w, frame.h);
+            marks.push(Drawing::Path {
+                points,
+                ink,
+                alpha: 0.8,
+                width,
+                dash: Some([5., 3.]),
+            });
+            marks.push(Drawing::Dot {
+                at: [p.x, p.y],
+                radius: 3.0 * width,
+                ink,
+            });
+        };
+        // A cycle arc can also be a resurrection path. Paint the
+        // resolution only once, with priority over the hazard stroke.
+        for (gate, product) in &audit.hold_tie_breakers {
+            for fix in product.atoms() {
+                let (a, b) = match *fix {
+                    crate::Resolution::Pin(i) => (i, *gate),
+                    crate::Resolution::Edge(i, j) => (i, j),
+                };
+                strut(Target::Node(a), Target::Node(b), Ink::Violet, 1.3);
+            }
+        }
+        for (v, product) in &audit.keystones {
+            for &t in product.atoms() {
+                strut(t, Target::Node(*v), Ink::Apricot, 1.4);
+            }
+        }
+        for (t, live) in &audit.resurrection_hazards {
+            for &v in live {
+                strut(*t, Target::Node(v), Ink::Rubric, 1.9);
+            }
+        }
+        items.push(SceneItem {
+            target: None,
+            depth: 9000.,
+            alpha: alpha_scale,
+            centre: [0., 0.],
+            hit_radius: 0.,
+            drawings: marks,
+        });
+    }
+
     let comp_hubs: HashMap<&str, [f32; 3]> = comp_sums
         .into_iter()
         .map(|(k, (s, c))| {
@@ -1837,25 +1848,33 @@ fn layout_shifted(
             .unwrap_or('O')
             .to_ascii_uppercase();
         let proj = project(camera, pos, frame.w, frame.h);
-        let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
-        let is_poisoned_outpost = counterfactual
-            .is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
+        let floor = project(
+            camera,
+            [pos[0], floor_y(pos[0], pos[2]), pos[2]],
+            frame.w,
+            frame.h,
+        );
+        let is_poisoned_outpost =
+            counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
         let is_quarantine = is_poisoned_outpost
             || outpost.library.eq_ignore_ascii_case("quarantine")
             || outpost.name.to_ascii_lowercase().contains("taint");
         let pad_r = if is_quarantine { 155.0_f32 } else { 115.0_f32 };
-        let ward_pts: Vec<[f32; 2]> = [
-            [pos[0] - pad_r, PLAIN_Y, pos[2] - pad_r],
-            [pos[0] + pad_r, PLAIN_Y, pos[2] - pad_r],
-            [pos[0] + pad_r, PLAIN_Y, pos[2] + pad_r],
-            [pos[0] - pad_r, PLAIN_Y, pos[2] + pad_r],
-        ]
-        .iter()
-        .map(|&w| {
-            let p = project(camera, w, frame.w, frame.h);
-            [p.x, p.y]
-        })
-        .collect();
+        let slices = if terrain.is_some() { 16 } else { 1 };
+        let ward_pts: Vec<_> = (0..4 * slices)
+            .map(|i| {
+                let u = 2.0 * (i % slices) as f32 / slices as f32 - 1.0;
+                let (dx, dz) = match i / slices {
+                    0 => (u, -1.0),
+                    1 => (1.0, u),
+                    2 => (-u, 1.0),
+                    _ => (-1.0, -u),
+                };
+                let (x, z) = (pos[0] + pad_r * dx, pos[2] + pad_r * dz);
+                let p = project(camera, [x, floor_y(x, z), z], frame.w, frame.h);
+                [p.x, p.y]
+            })
+            .collect();
         let mut ward_closed = ward_pts.clone();
         ward_closed.push(ward_pts[0]);
 
@@ -2036,7 +2055,9 @@ fn layout_shifted(
         // token (`+`, `×`, `◇`, `●`, `∨`, `○`) — zero duplicate inline pills and zero occlusion
         // of the amber `◇ Hold` gate at the center of the 3-cycle rotor!
         let is_shattered_hold = cf_report.shattered_holds.contains(&node.id);
-        let world_glyph = if is_shattered_hold {
+        let world_glyph = if cf_eff == CounterfactualEffect::Resurrected {
+            "↺"
+        } else if is_shattered_hold {
             "✦"
         } else {
             node_glyph(node)

@@ -1,4 +1,6 @@
+mod terrain;
 mod paint;
+mod query;
 mod repo_view;
 
 use gpui::{prelude::*, *};
@@ -7,7 +9,7 @@ use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
-    digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty, generate_erdos_ensemble,
+    digest_repo_file_pretty, digest_repo_pretty, generate_erdos_ensemble,
     generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, generate_raft_ensemble,
     generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
     generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
@@ -25,7 +27,7 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE | FILE>>";
+const USAGE: &str = "usage: scry <query OP TRACE_OR_REPO [OPTIONS] | lean [--demo | --erdos | FILE] [--ensemble DIR] | raft | siege | repo [PATH] [--commits N] | dom|digest [--compact] <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE [--ensemble DIR] | FILE>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
@@ -302,7 +304,6 @@ struct ScryView {
     counterfactual: CounterfactualState,
     boundary: BoundaryState,
     phase_field: PhaseField,
-    show_phase: bool,
     beta1_loops: Vec<PersistenceLoop>,
     focused_loop_idx: Option<usize>,
     scene: Rc<Scene>,
@@ -312,9 +313,29 @@ struct ScryView {
     focus: FocusHandle,
 }
 
+fn trace_field(proof: &ProofStrand, ensemble: Option<Vec<ProofStrand>>) -> PhaseField {
+    let mut runs = ensemble.unwrap_or_else(|| {
+        if proof.theorem.starts_with("siege-of-hall") {
+            generate_siege_ensemble(&SiegeConfig::default())
+        } else if proof.theorem.starts_with("raft") {
+            generate_raft_ensemble()
+        } else if proof.theorem.starts_with("erdos_szekeres") {
+            generate_erdos_ensemble()
+        } else if proof.theorem.starts_with("bgp-key-rotation") {
+            demo_constellation_ensemble()
+        } else {
+            Vec::new()
+        }
+    });
+    if let Some(i) = runs.iter().position(|p| p == proof) { runs.remove(i); }
+    runs.push(proof.clone());
+    compute_phase_field(&runs)
+}
+
 impl ScryView {
     fn new(
         proof: ProofStrand,
+        ensemble: Option<Vec<ProofStrand>>,
         reduced_motion: bool,
         start_animator: bool,
         window: &mut Window,
@@ -324,17 +345,7 @@ impl ScryView {
         focus.focus(window, cx);
         let selected = proof.nodes.first().map(|n| Target::Node(n.id));
         let beta1_loops = compute_beta1_persistence(&proof);
-        let mut ensemble = if proof.theorem.starts_with("siege-of-hall") {
-            generate_siege_ensemble(&SiegeConfig::default())
-        } else if proof.theorem.starts_with("raft") {
-            generate_raft_ensemble()
-        } else if proof.theorem.starts_with("erdos_szekeres") {
-            generate_erdos_ensemble()
-        } else {
-            demo_constellation_ensemble()
-        };
-        ensemble.push(proof.clone());
-        let phase_field = compute_phase_field(&ensemble);
+        let phase_field = trace_field(&proof, ensemble);
         let view = Self {
             proof,
             compare: None,
@@ -351,7 +362,6 @@ impl ScryView {
             counterfactual: CounterfactualState::default(),
             boundary: BoundaryState::default(),
             phase_field,
-            show_phase: true,
             beta1_loops,
             focused_loop_idx: None,
             scene: Rc::new(Scene::default()),
@@ -1043,18 +1053,17 @@ impl ScryView {
                         div()
                             .font_family(fonts.mono.clone())
                             .text_size(px(10.0))
-                            .text_color(if self.show_phase {
-                                rgb(Ink::Apricot.hex())
-                            } else {
-                                rgb(Ink::Faint.hex())
-                            })
-                            .child(if self.show_phase {
-                                format!("Ashby {}r (A)", self.phase_field.runs_count)
-                            } else {
-                                "Ashby off (A)".into()
-                            }),
+                            .rounded_md().px_2().bg(rgb(Ink::Panel.hex()))
+                            .text_color(rgb(Ink::Apricot.hex()))
+                            .child(format!("A · {:?}", self.phase_field.mode)),
                     ),
             )
+            .child(div().rounded_md().px_2().bg(rgb(Ink::Panel.hex()))
+                .font_family(fonts.mono.clone()).text_size(px(10.0))
+                .text_color(rgb(Ink::Violet.hex()))
+                .child(if self.phase_field.overlay.is_some() {
+                    "K · Keystones   amber cut / red risk / violet tie"
+                } else { "K · Keystones off     H · Next hold" }))
             .child(
                 div()
                     .w_full()
@@ -1355,7 +1364,7 @@ impl Render for ScryView {
                 Some(&self.clay),
                 Some(&self.counterfactual),
                 Some(&mut self.boundary),
-                self.show_phase.then_some(&self.phase_field),
+                Some(&self.phase_field),
                 focused_loop_slice,
             )
         });
@@ -1432,6 +1441,12 @@ impl Render for ScryView {
                         }
                     }
                     "k" => {
+                        if this.phase_field.overlay.take().is_none() {
+                            this.phase_field.overlay = Some(scry_core::diagnose(&this.proof));
+                        }
+                        cx.notify();
+                    }
+                    "h" => {
                         let cur = match this.selected {
                             Some(Target::Node(id)) => Some(id),
                             _ => None,
@@ -1468,7 +1483,7 @@ impl Render for ScryView {
                         cx.notify();
                     }
                     "a" => {
-                        this.show_phase = !this.show_phase;
+                        this.phase_field.mode = this.phase_field.mode.next();
                         cx.notify();
                     }
                     "x" => {
@@ -1567,7 +1582,7 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
     }
 }
 
-fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
+fn run_headless_digest(mode: &CliMode, dom: bool, compact: bool, ensemble: Option<Vec<ProofStrand>>) -> Result<(String, bool), String> {
     match mode {
         CliMode::DigestRepo {
             path,
@@ -1592,37 +1607,24 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
             digest_check_diff_pretty(&atlas, base, *min_weight)
         }
         CliMode::DigestTrace(target) => {
-            let (proof, ensemble, baseline) = match target {
-                DigestTarget::Raft => (
-                    generate_raft_livelock(),
-                    Some(generate_raft_ensemble()),
-                    Some(generate_raft_jitter_baseline()),
-                ),
+            let (proof, baseline) = match target {
+                DigestTarget::Raft => (generate_raft_livelock(), Some(generate_raft_jitter_baseline())),
                 DigestTarget::Siege => (
                     generate_siege_active(&SiegeConfig::default()),
-                    Some(generate_siege_ensemble(&SiegeConfig::default())),
                     Some(generate_siege_baseline(&SiegeConfig::default())),
                 ),
-                DigestTarget::LeanDemo => (
-                    demo_euclid_ai_search(),
-                    None,
-                    Some(demo_euclid_human_proof()),
-                ),
+                DigestTarget::LeanDemo => (demo_euclid_ai_search(), Some(demo_euclid_human_proof())),
                 DigestTarget::LeanErdos => (
                     generate_erdos_szekeres_search(),
-                    Some(generate_erdos_ensemble()),
                     Some(generate_erdos_szekeres_human_baseline()),
                 ),
-                DigestTarget::File(path) => {
-                    let p = load_proof(&CliMode::LeanFile(path.clone()))?;
-                    (p, None, None)
-                }
+                DigestTarget::File(path) => (load_proof(&CliMode::LeanFile(path.clone()))?, None),
             };
-            let pf = ensemble.map(|mut ens| {
-                ens.push(proof.clone());
-                compute_phase_field(&ens)
-            });
-            Ok((digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()), true))
+            let pf = trace_field(&proof, ensemble);
+            let json = scry_core::digest::trace_export(
+                &proof, Some(&pf), baseline.as_ref(), dom, compact,
+            );
+            Ok((json, true))
         }
         _ => unreachable!(),
     }
@@ -1703,7 +1705,37 @@ fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> 
 }
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().is_some_and(|s|s=="query"){
+        match query::run(&raw_args[1..]) {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("{}",serde_json::json!({"error":error}));
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    let dom = raw_args.first().is_some_and(|s| s == "dom");
+    let compact = raw_args.first().is_some_and(|s| s == "digest")
+        && raw_args.iter().any(|s| s == "--compact");
+    if compact { raw_args.retain(|s| s != "--compact"); }
+    let ensemble = raw_args.iter().position(|s| s == "--ensemble").map(|i| {
+        let Some(path) = raw_args.get(i+1) else {
+            eprintln!("--ensemble requires a trace directory");
+            std::process::exit(2);
+        };
+        let runs = scry_core::load_ensemble_dir(Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("scry: {e}");
+            std::process::exit(1);
+        });
+        if runs.is_empty() {
+            eprintln!("No readable traces in {path}");
+            std::process::exit(1);
+        }
+        raw_args.drain(i..=i+1);
+        runs
+    });
     let mode = match parse_cli(&raw_args) {
         Ok(m) => m,
         Err(usage) => {
@@ -1712,6 +1744,12 @@ fn main() {
         }
     };
 
+    if (compact && !matches!(mode, CliMode::DigestTrace(_)))
+        || (ensemble.is_some() && matches!(mode, CliMode::Repo { .. } | CliMode::DigestRepo { .. }
+            | CliMode::Watch { .. } | CliMode::CheckDiff { .. })) {
+        eprintln!("--compact applies to trace digests and --ensemble to trace commands");
+        std::process::exit(2);
+    }
     // Headless live streaming β₁ circuit breaker (`scry watch`) runs with ZERO display/GPU.
     if let CliMode::Watch { threshold, sock } = &mode {
         if let Err(e) = run_headless_watch(*threshold, sock.as_deref()) {
@@ -1725,7 +1763,7 @@ fn main() {
         mode,
         CliMode::DigestRepo { .. } | CliMode::CheckDiff { .. } | CliMode::DigestTrace(_)
     ) {
-        match run_headless_digest(&mode) {
+        match run_headless_digest(&mode, dom, compact, ensemble) {
             Ok((json, ok)) => {
                 println!("{json}");
                 if !ok {
@@ -1794,7 +1832,7 @@ fn main() {
                 })
                 .detach();
                 if let Err(err) = cx.open_window(window_options(&title, "scry.lean", cx), |w, cx| {
-                    cx.new(|cx| ScryView::new(proof, reduced_motion, true, w, cx))
+                    cx.new(|cx| ScryView::new(proof, ensemble, reduced_motion, true, w, cx))
                 }) {
                     eprintln!("scry: failed to open window: {err}");
                     cx.quit();
@@ -1886,7 +1924,7 @@ mod tests {
             let proof = demo_euclid_ai_search();
             let win = cx
                 .open_window(window_options("Scry", "scry.lean", cx), |w, cx| {
-                    cx.new(|cx| ScryView::new(proof, true, false, w, cx))
+                    cx.new(|cx| ScryView::new(proof, None, true, false, w, cx))
                 })
                 .expect("open headless scry window");
 

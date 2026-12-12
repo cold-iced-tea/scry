@@ -3,21 +3,8 @@
 //! - Normalized Graph Laplacian Fiedler vector `v2` (`X` axis, with TF-IDF hub down-weighting)
 //! - Holten cubic B-spline edge bundling (`beta in [0, 1]`) + fixed-length laminar particles
 
-/// Compute normalized Condensation-DAG topological depth for `n` nodes given directed
-/// dependency edges `(from, to)` meaning "`from` depends on `to`".
-///
-/// Leaf primitives (nothing they depend on) get `0.0`; top-level clients/entry points get `1.0`.
-pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut adj = vec![Vec::<usize>::new(); n];
-    for &(u, v) in edges {
-        if u < n && v < n && u != v {
-            adj[u].push(v);
-        }
-    }
-
+pub(crate) fn components(adj: &[Vec<usize>]) -> (Vec<usize>, usize) {
+    let n = adj.len();
     // Tarjan's strongly connected components.
     struct Tarjan<'a> {
         adj: &'a [Vec<usize>],
@@ -61,7 +48,7 @@ pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
     }
 
     let mut t = Tarjan {
-        adj: &adj,
+        adj,
         index: 0,
         indices: vec![None; n],
         lowlink: vec![0; n],
@@ -76,13 +63,31 @@ pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
         }
     }
 
+    (t.comp, t.comp_count)
+}
+
+/// Compute normalized Condensation-DAG topological depth for `n` nodes given directed
+/// dependency edges `(from, to)` meaning "`from` depends on `to`".
+///
+/// Leaf primitives (nothing they depend on) get `0.0`; top-level clients/entry points get `1.0`.
+pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut adj = vec![Vec::<usize>::new(); n];
+    for &(u, v) in edges {
+        if u < n && v < n && u != v {
+            adj[u].push(v);
+        }
+    }
+
+    let (comp, c_n) = components(&adj);
     // Build condensation DAG and compute longest-path depth from leaves (out-degree 0).
-    let c_n = t.comp_count;
     let mut dag = vec![Vec::<usize>::new(); c_n];
     for (u, nbrs) in adj.iter().enumerate() {
-        let cu = t.comp[u];
+        let cu = comp[u];
         for &v in nbrs {
-            let cv = t.comp[v];
+            let cv = comp[v];
             if cu != cv && !dag[cu].contains(&cv) {
                 dag[cu].push(cv);
             }
@@ -110,7 +115,7 @@ pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
 
     let denom = max_d.max(1) as f32;
     (0..n)
-        .map(|v| memo[t.comp[v]].unwrap_or(0) as f32 / denom)
+        .map(|v| memo[comp[v]].unwrap_or(0) as f32 / denom)
         .collect()
 }
 

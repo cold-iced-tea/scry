@@ -1,6 +1,7 @@
 pub mod boundary;
 pub mod chassis;
 pub mod color;
+pub mod diagnostics;
 pub mod digest;
 pub mod graph_math;
 pub mod house;
@@ -8,17 +9,20 @@ pub mod lean;
 pub mod lean_search;
 pub mod persistence;
 pub mod phase;
+pub mod query;
 pub mod raft;
 pub mod repo;
 pub mod scene;
 pub mod siege;
 pub mod space;
+pub mod terrain;
 pub mod voronoi;
 pub mod watch;
 
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
+pub use diagnostics::{diagnose, Diagnostics, DisputeClause, Product, Resolution};
 pub use digest::{
     digest_check_diff_json, digest_check_diff_pretty, digest_repo_file_json,
     digest_repo_file_pretty, digest_repo_focused_json, digest_repo_json, digest_repo_pretty,
@@ -69,4 +73,5 @@ pub use space::{
     project, project_fly, project_poly_target, project_target, Camera, FlyCamera, OrbitCamera,
     Projected, LOOK_Y, PLAIN_Y,
 };
+pub use terrain::{FloorMode, Hodge, Terrain};
 pub use watch::{strand_to_ndjson_events, InterruptEvent, LiveWatcher, WatchConfig};

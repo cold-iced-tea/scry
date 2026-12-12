@@ -250,6 +250,7 @@ pub fn generate_raft_livelock() -> ProofStrand {
     b.link(jitter_win, hold, LinkStyle::Supports);
 
     ProofStrand {
+        identity: Default::default(),
         theorem: "raft · Split-Vote Election Livelock (5-Node Cluster)".into(),
         statement: "Synchronized timeouts (T4→T6 helix + 3-node split-vote cycle) vs. randomized jitter symmetry break".into(),
         source_label: "raft-split-vote (synchronized)".into(),
@@ -274,6 +275,7 @@ pub fn generate_raft_jitter_baseline() -> ProofStrand {
     b.push(NodeKind::Qed, "Qed · Term 4 leader replicating cleanly", "Committed log index advances with zero livelock.", false, None, &[1]);
 
     ProofStrand {
+        identity: Default::default(),
         theorem: "raft · Randomized-Jitter Baseline".into(),
         statement: "150–300ms randomized timeouts break symmetry on Term 4".into(),
         source_label: "raft (randomized jitter)".into(),
@@ -310,6 +312,7 @@ pub fn generate_raft_ensemble() -> Vec<ProofStrand> {
 
     for i in 0..48 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("raft · jitter Qed #{i}"),
             statement: String::new(),
             source_label: "raft-ensemble".into(),
@@ -329,6 +332,7 @@ pub fn generate_raft_ensemble() -> Vec<ProofStrand> {
     }
     for i in 0..22 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("raft · split-vote vortex #{i}"),
             statement: String::new(),
             source_label: "raft-ensemble".into(),
@@ -354,6 +358,7 @@ pub fn generate_raft_ensemble() -> Vec<ProofStrand> {
     }
     for i in 0..10 {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("raft · minority partition #{i}"),
             statement: String::new(),
             source_label: "raft-ensemble".into(),

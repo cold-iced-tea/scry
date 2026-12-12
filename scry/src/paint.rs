@@ -93,6 +93,10 @@ pub fn render_scene(scene: Rc<Scene>, selected: Option<Target>, fonts: Fonts) ->
                     }
                     for drawing in &item.drawings {
                         match drawing {
+                            Drawing::Terrain { terrain, camera, size: [w, h] } => {
+                                let bounds = Bounds::new(origin, size(px(*w), px(*h)));
+                                crate::terrain::paint(window, bounds, terrain, *camera);
+                            }
                             Drawing::Path {
                                 points,
                                 ink,

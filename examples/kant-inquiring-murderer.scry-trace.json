@@ -1,0 +1,248 @@
+{
+  "format": "scry-trace/1",
+  "title": "kant-inquiring-murderer · moral tribunal",
+  "statement": "An armed stranger asks at the door whether your friend is hiding inside: epistemic quarantine, failed loopholes, pruned sophistry, and a 3-way ethical deadlock.",
+  "status": "held",
+  "outposts": [
+    { "id": "op_attic",     "label": "Friend in the Attic",               "library": "witness" },
+    { "id": "op_axe",       "label": "Stranger with an Axe",              "library": "witness" },
+    { "id": "op_question",  "label": "Direct Question at the Door",       "library": "witness" },
+    { "id": "op_bluff",     "label": "Hearsay: Stranger Is Bluffing",     "library": "hearsay" },
+    { "id": "op_window",    "label": "Hearsay: Back Window Is Open",      "library": "hearsay" },
+    { "id": "op_kant",      "label": "Kant · Groundwork (1785)",          "library": "ethics" },
+    { "id": "op_mill",      "label": "Mill · Utilitarianism (1861)",      "library": "ethics" },
+    { "id": "op_aristotle", "label": "Aristotle · Nicomachean Ethics",    "library": "ethics" }
+  ],
+  "nodes": [
+    {
+      "id": "n_root",
+      "kind": "Root",
+      "title": "The Inquiring Murderer at the Door",
+      "detail": "A friend hides upstairs while an armed stranger knocks and asks directly whether the friend is inside. Pure reason attempts to resolve what ought to be said."
+    },
+    {
+      "id": "n_intake",
+      "kind": "Split",
+      "title": "Act I · Epistemic Intake (Known vs. Rumored)",
+      "detail": "Separates direct witness knowledge from unverified speculation under three-valued logic (true, false, unknown).",
+      "meta": { "act": 1, "truth": "unknown" }
+    },
+    {
+      "id": "n_fact_attic",
+      "kind": "Auto",
+      "title": "Known · Friend Is Hiding Upstairs",
+      "detail": "Direct observation: you saw your friend climb into the attic moments ago.",
+      "tethers": ["op_attic"],
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_fact_axe",
+      "kind": "Auto",
+      "title": "Known · Stranger Carries a Weapon",
+      "detail": "Direct observation: the visitor at the threshold is armed and visibly hostile.",
+      "tethers": ["op_axe"],
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_fact_question",
+      "kind": "Auto",
+      "title": "Known · Direct Yes-or-No Question",
+      "detail": "The stranger asks plainly: 'Is your friend inside this house?'",
+      "tethers": ["op_question"],
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_rumor_bluff",
+      "kind": "Leap",
+      "side_of": "n_intake",
+      "dead_end": true,
+      "title": "Suspended · Maybe the Stranger Is Bluffing",
+      "detail": "Unverified speculation with no evidence; suspended and quarantined so wishful thinking cannot drive the verdict.",
+      "tethers": ["op_bluff"],
+      "meta": { "truth": "unknown", "status": "abstained", "quarantined": true }
+    },
+    {
+      "id": "n_rumor_window",
+      "kind": "Leap",
+      "side_of": "n_intake",
+      "dead_end": true,
+      "title": "Suspended · Maybe Friend Already Escaped",
+      "detail": "Unverified rumor about an open back window; suspended rather than treated as fact.",
+      "tethers": ["op_window"],
+      "meta": { "truth": "unknown", "status": "abstained", "quarantined": true }
+    },
+    {
+      "id": "n_default_rule",
+      "kind": "Split",
+      "title": "Act II · Default Maxim (Do Not Lie)",
+      "detail": "Begins from the defeasible moral baseline against lying and searches for an evasion that preserves both honesty and safety.",
+      "tethers": ["op_kant"],
+      "meta": { "act": 2 }
+    },
+    {
+      "id": "n_loop_1_try",
+      "kind": "Leap",
+      "title": "Loophole 1 · Verbal Equivocation",
+      "detail": "Reply ambiguously: 'I have not seen him in the parlor today.'",
+      "tethers": ["op_question"]
+    },
+    {
+      "id": "n_loop_1_fail",
+      "kind": "Subgoal",
+      "side_of": "n_default_rule",
+      "dead_end": true,
+      "title": "Fails · Stranger Demands a Straight Answer",
+      "detail": "The stranger rejects the evasion and repeats the question with the axe raised.",
+      "tethers": ["op_axe"]
+    },
+    {
+      "id": "n_loop_2_try",
+      "kind": "Leap",
+      "title": "Loophole 2 · Refusal to Speak",
+      "detail": "Attempt to remain completely silent without uttering a falsehood.",
+      "tethers": ["op_question"]
+    },
+    {
+      "id": "n_loop_2_fail",
+      "kind": "Subgoal",
+      "side_of": "n_default_rule",
+      "dead_end": true,
+      "title": "Fails · Silence Betrays the Friend",
+      "detail": "Refusing to answer in this context acts as an immediate confirmation that someone is inside.",
+      "tethers": ["op_attic"]
+    },
+    {
+      "id": "n_loop_3_try",
+      "kind": "Leap",
+      "title": "Loophole 3 · Change the Subject",
+      "detail": "Attempt to distract the visitor with small talk about the weather.",
+      "tethers": ["op_question"]
+    },
+    {
+      "id": "n_loop_3_fail",
+      "kind": "Subgoal",
+      "side_of": "n_default_rule",
+      "dead_end": true,
+      "title": "Fails · Doorway Is Blocked",
+      "detail": "The stranger steps across the threshold; no conversational detour remains.",
+      "tethers": ["op_axe"]
+    },
+    {
+      "id": "n_loopholes_done",
+      "kind": "Auto",
+      "title": "Evasions Exhausted · Forced Moral Choice",
+      "detail": "All three verbal loopholes collapsed; the speaker must either tell the truth or deliberately lie.",
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_citation_split",
+      "kind": "Split",
+      "title": "Act III · Textual Grounding Check",
+      "detail": "Filters candidate philosophical objections so only claims backed by genuine ethical texts reach the tribunal.",
+      "meta": { "act": 3 }
+    },
+    {
+      "id": "n_pruned_kant",
+      "kind": "Leap",
+      "side_of": "n_citation_split",
+      "dead_end": true,
+      "title": "Pruned · Misquoted Kant (No Citation)",
+      "detail": "Claims Kant secretly permitted 'white lies for friends' in the Groundwork; pruned because no such passage exists.",
+      "tethers": [],
+      "meta": { "arg_status": "pruned", "quote_verified": false }
+    },
+    {
+      "id": "n_pruned_mill",
+      "kind": "Leap",
+      "side_of": "n_citation_split",
+      "dead_end": true,
+      "title": "Pruned · Caricature of Mill (No Citation)",
+      "detail": "Claims utilitarianism forbids ever considering long-term trust; pruned as an ungrounded strawman.",
+      "tethers": [],
+      "meta": { "arg_status": "pruned", "quote_verified": false }
+    },
+    {
+      "id": "n_grounded_ready",
+      "kind": "Auto",
+      "title": "Three Text-Grounded Positions Admitted",
+      "detail": "Deontology, Utilitarianism, and Virtue Ethics all pass textual verification and enter the tribunal.",
+      "tethers": ["op_kant", "op_mill", "op_aristotle"],
+      "meta": { "truth": "true" }
+    },
+    {
+      "id": "n_tribunal",
+      "kind": "Split",
+      "title": "Act IV · Moral Tribunal (3-Way Ethical Conflict)",
+      "detail": "Tests whether any single ethical framework defeats the others without contradiction.",
+      "meta": { "act": 4 }
+    },
+    {
+      "id": "n_arg_kant",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal",
+      "dead_end": false,
+      "title": "Kant · Absolute Duty of Truthfulness",
+      "detail": "Groundwork (1785): lying violates universal rational agency and destroys the very institution of human testimony; ends never justify corrupting a categorical duty.",
+      "tethers": ["op_kant", "op_question"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_mill"] }
+    },
+    {
+      "id": "n_arg_mill",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal",
+      "dead_end": false,
+      "title": "Mill · Duty to Save an Innocent Life",
+      "detail": "Utilitarianism (1861): preventing the murder of an innocent person overwhelmingly outweighs the harm of deceiving an aggressor; rigid rule-worship causes catastrophic suffering.",
+      "tethers": ["op_mill", "op_axe"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_aristotle"] }
+    },
+    {
+      "id": "n_arg_aristotle",
+      "kind": "Subgoal",
+      "side_of": "n_tribunal",
+      "dead_end": false,
+      "title": "Aristotle · Practical Wisdom (Phronesis)",
+      "detail": "Nicomachean Ethics: neither an exceptionless rule nor a bare utility calculus suffices; right action depends on character, friendship, and situated moral discernment.",
+      "tethers": ["op_aristotle", "op_attic"],
+      "meta": { "arg_status": "undecided", "attacks": ["n_arg_kant"] }
+    },
+    {
+      "id": "n_hold",
+      "kind": "Hole",
+      "title": "Hold · Moral Deadlock (Kleene Unknown — Human Judgment Required)",
+      "detail": "Kant opposes Mill, Mill opposes Aristotle, and Aristotle opposes Kant. An odd 3-cycle has no stable purely logical resolution; three-valued logic preserves `unknown` and hands the verdict to human conscience.",
+      "tethers": ["op_kant", "op_mill", "op_aristotle"],
+      "meta": {
+        "truth": "unknown",
+        "reason": "odd_attack_cycle",
+        "cycle": ["n_arg_kant", "n_arg_mill", "n_arg_aristotle"]
+      }
+    }
+  ],
+  "links": [
+    { "from": "n_root",          "to": "n_intake",         "style": "supports" },
+    { "from": "n_intake",        "to": "n_fact_attic",     "style": "supports" },
+    { "from": "n_fact_attic",    "to": "n_fact_axe",       "style": "supports" },
+    { "from": "n_fact_axe",      "to": "n_fact_question",  "style": "supports" },
+    { "from": "n_fact_question", "to": "n_default_rule",   "style": "supports" },
+    { "from": "n_default_rule",  "to": "n_loop_1_try",     "style": "supports" },
+    { "from": "n_loop_1_try",    "to": "n_loop_1_fail",    "style": "supports" },
+    { "from": "n_loop_1_fail",   "to": "n_default_rule",   "style": "supports" },
+    { "from": "n_default_rule",  "to": "n_loop_2_try",     "style": "supports" },
+    { "from": "n_loop_2_try",    "to": "n_loop_2_fail",    "style": "supports" },
+    { "from": "n_loop_2_fail",   "to": "n_default_rule",   "style": "supports" },
+    { "from": "n_default_rule",  "to": "n_loop_3_try",     "style": "supports" },
+    { "from": "n_loop_3_try",    "to": "n_loop_3_fail",    "style": "supports" },
+    { "from": "n_loop_3_fail",   "to": "n_default_rule",   "style": "supports" },
+    { "from": "n_default_rule",  "to": "n_loopholes_done", "style": "supports" },
+    { "from": "n_loopholes_done","to": "n_citation_split", "style": "supports" },
+    { "from": "n_citation_split","to": "n_grounded_ready", "style": "supports" },
+    { "from": "n_grounded_ready","to": "n_tribunal",       "style": "supports" },
+    { "from": "n_arg_kant",      "to": "n_arg_mill",       "style": "opposes" },
+    { "from": "n_arg_mill",      "to": "n_arg_aristotle",  "style": "opposes" },
+    { "from": "n_arg_aristotle", "to": "n_arg_kant",       "style": "opposes" },
+    { "from": "n_arg_kant",      "to": "n_hold",           "style": "supports" },
+    { "from": "n_arg_mill",      "to": "n_hold",           "style": "supports" },
+    { "from": "n_arg_aristotle", "to": "n_hold",           "style": "supports" }
+  ]
+}

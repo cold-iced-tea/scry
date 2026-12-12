@@ -6,5 +6,10 @@ license = "Apache-2.0"
 
 [dependencies]
 scry-core = { path = "../scry-core" }
+serde_json = "1"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["wayland", "x11"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "gles"] }
+image = {version = "0.25", default-features = false}
+bytemuck = "1"
+futures-lite = "2"

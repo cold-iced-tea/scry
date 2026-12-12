@@ -4407,9 +4407,14 @@ dependencies = [
 name = "scry"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "futures-lite",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "scry-core",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

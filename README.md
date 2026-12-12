@@ -35,6 +35,43 @@ cargo run --release -- lean --demo
 cargo run --release -- lean examples/constellation-paradox.scry-trace.json
 ```
 
+## Trace floor and diagnostics
+
+```bash
+scry dom trace examples/constellation-paradox.scry-trace.json
+scry digest --compact raft
+scry lean run.json --ensemble ./history
+scry digest trace run.json --ensemble ./history
+```
+
+The viewer and headless commands use the same phase field. An explicit directory replaces the built-in history. It loads readable `scry-trace/1` JSON files in filename order and adds the active trace if absent. Ensembles start in Hodge terrain mode. Single runs start in Ashby 2D.
+
+The Hodge solve runs on canonical states before layout. Use stable node IDs across runs, or supply `state_id` (also accepted under `meta`) to group occurrences. Supply `step_num` for chronological transitions. Named traces without explicit chronology use graph links and parent relations. The sparse Laplacian gives potential, the circulation projection uses cycles inside strongly connected components, and residual flow is harmonic. Each run contributes its fate once per visited state. A transition crosses the ridge when it crosses normalized entropy 0.55. The viewer interpolates the results onto the 64×64 mesh and caches an offscreen wgpu readback. Headless queries need no GPU.
+
+Full trace DOM and digest exports include `step_fields`, `transition_fields`, `active_step` (last serialized node), and `bays`. Bay values are mean potential, peak curl, peak entropy and whether any transition crossed the contour. Compact output prioritizes dispute clauses, including up to six bay summaries when space permits.
+
+### Read-only agent queries
+
+```sh
+t=examples/pressure/review-12.json
+scry query digest "$t"
+scry query explain "$t" --target 'accept build'
+scry query counterfactual "$t" --poison freeze-lease,signer-a
+scry query keystones "$t" --target 'accept build'
+scry query resurrection-hazards "$t"
+scry query resolve-hold "$t" --gate gate
+scry query detect-cycles "$t"
+scry query blast-radius . --file scry-core/src/scene.rs
+```
+
+Each command returns one JSON value and calls a function in `scry_core::query`. Trace digests accept `--ensemble DIR`. Repository digests and blast radius accept `--commits N` (default 300). Static dependencies are module-level and historical co-changes also include file pairs. Use `node:ID` or `outpost:ID` for ambiguous producer IDs.
+
+For each gate or verdict, choose one alternative from **every** clause and apply all members of each chosen set. `total_combinations` multiplies the alternative counts and is null on integer overflow. Compact `{"cycle":[a,b,c]}` means withdraw any one of a→b, b→c or c→a. Use `resolve-hold` to inspect large gates in full. Independent disputes stay factored. Coupled disputes can still require combinatorial search.
+
+Run `cargo run --release -p scry-core --example pressure -- /tmp/scry-trial` with a fresh destination to generate review-1 through review-12 and 255 historical runs. See [pressure measurements](docs/pressure.md).
+
+Diagnostic targets use zero-based trace array indices with `o` for outposts and `n` for nodes. A cut removes or stales evidence. A pin resolution confirms an unknown input. An edge resolution withdraws that attack. A contingent OUT argument can return when its defeater loses evidence. Quarantined, abstained, unverified and pruned arguments remain excluded even when a trace includes intended attacks.
+
 ## Controls
 
 | Input | Action |
@@ -43,6 +80,9 @@ cargo run --release -- lean examples/constellation-paradox.scry-trace.json
 | **Drag a 3D node** (`lean`) | Spore soft-jelly clay sculpt |
 | **Scroll wheel** | Logarithmic POI zoom |
 | **`Alt-Click` or `x`** (`lean`) | Toggle live Counterfactual Poison Pill |
+| **`A`** (trace) | Cycle flat, Ashby 2D and Hodge terrain |
+| **`K`** (trace) | Show single cuts in amber, resurrection hazards in red and minimum Hold resolutions in violet |
+| **`H`** (trace) | Select the next Hold |
 | **`Space`** | Fire Scan pulse |
 | **`p`** / **`[` `]`** | Play / scrub 4D timeline |
 | **`M`** (`repo`) | Toggle Vitrification Terrain / Mapper Cloud |

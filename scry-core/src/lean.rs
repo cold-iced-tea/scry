@@ -236,6 +236,7 @@ pub fn parse_lean_source(source_label: &str, src: &str) -> ProofStrand {
     }
 
     ProofStrand {
+        identity: Default::default(),
         theorem,
         statement,
         source_label: source_label.to_string(),
@@ -249,6 +250,14 @@ pub fn parse_lean_source(source_label: &str, src: &str) -> ProofStrand {
     }
 }
 
+pub(crate) fn rejected_anchor(node: &Value) -> bool {
+    let m = &node["meta"];
+    m["quarantined"] == true
+        || m["status"] == "abstained"
+        || m["quote_verified"] == false
+        || m["arg_status"] == "pruned"
+}
+
 /// Parse a generic `scry-trace/1` JSON document (tool-agnostic: supports Lean proofs,
 /// `K_3` epistemic branches, quarantines, and Dung attack cycles via `links`).
 pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStrand, String> {
@@ -260,22 +269,28 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
         .to_string();
     let statement = v["statement"].as_str().unwrap_or("").to_string();
 
+    let mut identity = crate::scene::TraceIdentity::default();
+    let key = |v: &Value| {
+        v.as_str()
+            .map(str::to_owned)
+            .or_else(|| v.as_i64().map(|id| id.to_string()))
+    };
     let mut outposts = Vec::new();
     let mut outpost_id_map: HashMap<String, usize> = HashMap::new();
     if let Some(ops) = v["outposts"].as_array() {
         for op in ops {
             let oid = outposts.len();
-            let key = op["id"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| oid.to_string());
+            let key = key(&op["id"]).unwrap_or_else(|| oid.to_string());
             let label = op["label"]
                 .as_str()
                 .or_else(|| op["name"].as_str())
                 .unwrap_or(&key)
                 .to_string();
             let library = op["library"].as_str().unwrap_or("outpost").to_string();
-            outpost_id_map.insert(key, oid);
+            identity.outposts.push(key.clone());
+            if outpost_id_map.insert(key, oid).is_some() {
+                return Err("duplicate outpost id".into());
+            }
             outposts.push(Outpost {
                 id: oid,
                 name: label,
@@ -290,11 +305,22 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
         .ok_or_else(|| "scry-trace/1 missing `nodes` array".to_string())?;
     let mut node_id_map: HashMap<String, usize> = HashMap::new();
     for (idx, n) in raw_nodes.iter().enumerate() {
-        if let Some(s) = n["id"].as_str() {
-            node_id_map.insert(s.to_string(), idx);
+        let id = key(&n["id"]).unwrap_or_else(|| format!("n{idx}"));
+        if node_id_map.insert(id.clone(), idx).is_some() {
+            return Err(format!("duplicate node id {id}"));
         }
+        identity.states.push(
+            key(&n["state_id"])
+                .or_else(|| key(&n["meta"]["state_id"]))
+                .unwrap_or_else(|| id.clone()),
+        );
+        identity.nodes.push(id);
     }
 
+    identity.ordered = raw_nodes.iter().all(|n| n["step_num"].is_u64());
+    // An OUT attack participant can be reinstated. A rejected anchor
+    // cannot participate even if the producer serialized intended attacks.
+    let rejected: Vec<_> = raw_nodes.iter().map(rejected_anchor).collect();
     let mut nodes = Vec::with_capacity(raw_nodes.len());
     let mut tethers = Vec::new();
     let mut has_hole = false;
@@ -309,8 +335,8 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
             "Qed" => NodeKind::Qed,
             _ => NodeKind::Auto,
         };
-        let dead_end = n["dead_end"].as_bool().unwrap_or(false);
-        let open_hole = kind == NodeKind::Hole;
+        let dead_end = rejected[idx] || n["dead_end"].as_bool().unwrap_or(false);
+        let open_hole = kind == NodeKind::Hole && !rejected[idx];
         if open_hole {
             has_hole = true;
         }
@@ -326,13 +352,11 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
             }
             detail.push_str(&format!("meta: {meta}"));
         }
-        let side_of = n["side_of"]
-            .as_str()
-            .and_then(|s| node_id_map.get(s).copied());
+        let side_of = key(&n["side_of"]).and_then(|s| node_id_map.get(&s).copied());
         if let Some(ts) = n["tethers"].as_array() {
             for t in ts {
-                if let Some(op_key) = t.as_str() {
-                    if let Some(&oid) = outpost_id_map.get(op_key) {
+                if let Some(op_key) = key(t) {
+                    if let Some(&oid) = outpost_id_map.get(&op_key) {
                         tethers.push(Tether {
                             node_id: idx,
                             outpost_id: oid,
@@ -344,13 +368,18 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
         }
         nodes.push(Node {
             id: idx,
-            step_num: (idx + 1) as u64,
+            step_num: n["step_num"].as_u64().unwrap_or((idx + 1) as u64),
             kind,
             title: ntitle.clone(),
             tactic: n["kind"].as_str().unwrap_or("Auto").to_string(),
             goal_state: n["meta"]["truth"]
                 .as_str()
                 .map(|s| format!("truth = {s}"))
+                .or_else(|| {
+                    n["meta"]["arg_status"]
+                        .as_str()
+                        .map(|s| format!("arg_status = {s}"))
+                })
                 .unwrap_or_default(),
             detail,
             weight: if kind == NodeKind::Leap || open_hole { 6 } else { 2 },
@@ -365,8 +394,8 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
     if let Some(raw_links) = v["links"].as_array() {
         for l in raw_links {
             let (Some(f), Some(t)) = (
-                l["from"].as_str().and_then(|s| node_id_map.get(s).copied()),
-                l["to"].as_str().and_then(|s| node_id_map.get(s).copied()),
+                key(&l["from"]).and_then(|s| node_id_map.get(&s).copied()),
+                key(&l["to"]).and_then(|s| node_id_map.get(&s).copied()),
             ) else {
                 continue;
             };
@@ -374,6 +403,9 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
                 "opposes" => LinkStyle::Opposes,
                 _ => LinkStyle::Supports,
             };
+            if rejected[t] || (rejected[f] && style == LinkStyle::Opposes) {
+                continue;
+            }
             links.push(Link {
                 from: f,
                 to: t,
@@ -382,7 +414,14 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
         }
     }
 
+    // A contingent OUT argument still depends on its own evidence.
+    for t in &mut tethers {
+        if !rejected[t.node_id] && raw_nodes[t.node_id]["meta"]["arg_status"] == "out" {
+            t.dead_end = false;
+        }
+    }
     Ok(ProofStrand {
+        identity,
         theorem: title,
         statement,
         source_label: source_label.to_string(),
@@ -481,6 +520,7 @@ pub fn parse_lean_search_json(source_label: &str, raw: &str) -> Result<ProofStra
     }
 
     Ok(ProofStrand {
+        identity: Default::default(),
         theorem,
         statement,
         source_label: source_label.to_string(),
@@ -695,6 +735,7 @@ pub fn demo_euclid_ai_search() -> ProofStrand {
     ];
 
     ProofStrand {
+        identity: Default::default(),
         theorem: "Nat.exists_infinite_primes".into(),
         statement: "∀ (n : ℕ), ∃ p, n ≤ p ∧ Nat.Prime p".into(),
         source_label: "AI proof search (local-prover-32b)".into(),

@@ -455,6 +455,7 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
     b.link(rebase_guard, bounce, LinkStyle::Supports);
 
     ProofStrand {
+        identity: Default::default(),
         theorem: "siege-of-hall · 6-Act Supply-Chain Incident".into(),
         statement: "12-way K3 intake · PEP reject · 4-turn mender helix · 2-cycle + 3-cycle tribunal · rebase bounce".into(),
         source_label: "siege-of-hall (active)".into(),
@@ -530,6 +531,7 @@ pub fn generate_siege_ensemble(cfg: &SiegeConfig) -> Vec<ProofStrand> {
 
     for i in 0..n_qed {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("siege · laminar Qed #{i}"),
             statement: String::new(),
             source_label: "siege-ensemble".into(),
@@ -550,6 +552,7 @@ pub fn generate_siege_ensemble(cfg: &SiegeConfig) -> Vec<ProofStrand> {
     }
     for i in 0..n_helix {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("siege · mender thrash #{i}"),
             statement: String::new(),
             source_label: "siege-ensemble".into(),
@@ -574,6 +577,7 @@ pub fn generate_siege_ensemble(cfg: &SiegeConfig) -> Vec<ProofStrand> {
     }
     for i in 0..n_paradox {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("siege · tribunal paradox #{i}"),
             statement: String::new(),
             source_label: "siege-ensemble".into(),
@@ -600,6 +604,7 @@ pub fn generate_siege_ensemble(cfg: &SiegeConfig) -> Vec<ProofStrand> {
     }
     for i in 0..n_quar {
         runs.push(ProofStrand {
+            identity: Default::default(),
             theorem: format!("siege · quarantine shear #{i}"),
             statement: String::new(),
             source_label: "siege-ensemble".into(),

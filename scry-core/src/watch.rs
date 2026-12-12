@@ -52,6 +52,7 @@ pub struct LiveWatcher {
     first_seen_goal: HashMap<String, usize>,
     fired_loops: HashSet<Vec<usize>>,
     fired_holds: HashSet<usize>,
+    rejected: HashSet<usize>,
 }
 
 impl LiveWatcher {
@@ -59,6 +60,7 @@ impl LiveWatcher {
         Self {
             cfg,
             strand: ProofStrand {
+                identity: Default::default(),
                 theorem: title.into(),
                 statement: String::new(),
                 source_label: "live-stream".into(),
@@ -75,6 +77,7 @@ impl LiveWatcher {
             first_seen_goal: HashMap::new(),
             fired_loops: HashSet::new(),
             fired_holds: HashSet::new(),
+            rejected: HashSet::new(),
         }
     }
 
@@ -150,6 +153,7 @@ impl LiveWatcher {
             .or_else(|| v["library"].as_str())
             .unwrap_or("outpost")
             .to_string();
+        self.strand.identity.outposts.push(key.clone());
         self.outpost_id_by_key.insert(key, oid);
         self.strand.outposts.push(Outpost {
             id: oid,
@@ -167,7 +171,12 @@ impl LiveWatcher {
             .unwrap_or_else(|| idx.to_string());
         let raw_kind = v["kind"].as_str().unwrap_or("Auto");
         let status = v["status"].as_str().unwrap_or("ok");
-        let dead_end = v["dead_end"].as_bool().unwrap_or(false)
+        let rejected = crate::lean::rejected_anchor(v);
+        if rejected {
+            self.rejected.insert(idx);
+        }
+        let dead_end = rejected
+            || v["dead_end"].as_bool().unwrap_or(false)
             || matches!(status, "failed" | "backtracked" | "timeout");
         let kind = match raw_kind {
             "Root" | "root" => NodeKind::Root,
@@ -180,7 +189,8 @@ impl LiveWatcher {
             _ if status == "sorry" => NodeKind::Hole,
             _ => NodeKind::Auto,
         };
-        let open_hole = kind == NodeKind::Hole || v["open_hole"].as_bool().unwrap_or(false);
+        let open_hole =
+            !rejected && (kind == NodeKind::Hole || v["open_hole"].as_bool().unwrap_or(false));
         let title = v["title"]
             .as_str()
             .or_else(|| v["tactic"].as_str())
@@ -230,6 +240,15 @@ impl LiveWatcher {
             None
         };
 
+        self.strand.identity.ordered = true;
+        self.strand.identity.nodes.push(key.clone());
+        self.strand.identity.states.push(
+            v["state_id"]
+                .as_str()
+                .or_else(|| v["meta"]["state_id"].as_str())
+                .unwrap_or(&key)
+                .to_string(),
+        );
         self.node_id_by_key.insert(key, idx);
         self.strand.nodes.push(Node {
             id: idx,
@@ -264,6 +283,9 @@ impl LiveWatcher {
                 style: LinkStyle::Supports,
             });
         }
+        if rejected {
+            return;
+        }
         // Optional inline links (`links: [{ to, style }]` or `opposes: [...]`).
         if let Some(opp) = v["opposes"].as_array() {
             for target in opp {
@@ -271,6 +293,9 @@ impl LiveWatcher {
                     .as_str()
                     .and_then(|s| self.node_id_by_key.get(s).copied())
                 {
+                    if self.rejected.contains(&tid) {
+                        continue;
+                    }
                     self.strand.links.push(Link {
                         from: idx,
                         to: tid,
@@ -297,6 +322,13 @@ impl LiveWatcher {
             "opposes" | "Opposes" => LinkStyle::Opposes,
             _ => LinkStyle::Supports,
         };
+        if from >= self.strand.nodes.len()
+            || to >= self.strand.nodes.len()
+            || self.rejected.contains(&to)
+            || (style == LinkStyle::Opposes && self.rejected.contains(&from))
+        {
+            return;
+        }
         self.strand.links.push(Link { from, to, style });
     }
 

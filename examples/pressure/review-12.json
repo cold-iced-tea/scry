@@ -1,0 +1,1888 @@
+{
+  "format": "scry-trace/1",
+  "links": [
+    {
+      "from": "job20",
+      "style": "supports",
+      "to": "job12"
+    },
+    {
+      "from": "signature A",
+      "style": "opposes",
+      "to": "reject build"
+    },
+    {
+      "from": "signature B",
+      "style": "opposes",
+      "to": "reject build"
+    },
+    {
+      "from": "reject build",
+      "style": "opposes",
+      "to": "accept build"
+    },
+    {
+      "from": "freeze",
+      "style": "opposes",
+      "to": "deploy"
+    },
+    {
+      "from": "fake override",
+      "style": "opposes",
+      "to": "deploy"
+    },
+    {
+      "from": "review-0-0",
+      "style": "opposes",
+      "to": "review-0-1"
+    },
+    {
+      "from": "review-0-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-0-1",
+      "style": "opposes",
+      "to": "review-0-2"
+    },
+    {
+      "from": "review-0-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-0-2",
+      "style": "opposes",
+      "to": "review-0-0"
+    },
+    {
+      "from": "review-0-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-1-0",
+      "style": "opposes",
+      "to": "review-1-1"
+    },
+    {
+      "from": "review-1-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-1-1",
+      "style": "opposes",
+      "to": "review-1-2"
+    },
+    {
+      "from": "review-1-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-1-2",
+      "style": "opposes",
+      "to": "review-1-0"
+    },
+    {
+      "from": "review-1-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-2-0",
+      "style": "opposes",
+      "to": "review-2-1"
+    },
+    {
+      "from": "review-2-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-2-1",
+      "style": "opposes",
+      "to": "review-2-2"
+    },
+    {
+      "from": "review-2-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-2-2",
+      "style": "opposes",
+      "to": "review-2-0"
+    },
+    {
+      "from": "review-2-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-3-0",
+      "style": "opposes",
+      "to": "review-3-1"
+    },
+    {
+      "from": "review-3-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-3-1",
+      "style": "opposes",
+      "to": "review-3-2"
+    },
+    {
+      "from": "review-3-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-3-2",
+      "style": "opposes",
+      "to": "review-3-0"
+    },
+    {
+      "from": "review-3-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-4-0",
+      "style": "opposes",
+      "to": "review-4-1"
+    },
+    {
+      "from": "review-4-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-4-1",
+      "style": "opposes",
+      "to": "review-4-2"
+    },
+    {
+      "from": "review-4-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-4-2",
+      "style": "opposes",
+      "to": "review-4-0"
+    },
+    {
+      "from": "review-4-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-5-0",
+      "style": "opposes",
+      "to": "review-5-1"
+    },
+    {
+      "from": "review-5-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-5-1",
+      "style": "opposes",
+      "to": "review-5-2"
+    },
+    {
+      "from": "review-5-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-5-2",
+      "style": "opposes",
+      "to": "review-5-0"
+    },
+    {
+      "from": "review-5-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-6-0",
+      "style": "opposes",
+      "to": "review-6-1"
+    },
+    {
+      "from": "review-6-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-6-1",
+      "style": "opposes",
+      "to": "review-6-2"
+    },
+    {
+      "from": "review-6-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-6-2",
+      "style": "opposes",
+      "to": "review-6-0"
+    },
+    {
+      "from": "review-6-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-7-0",
+      "style": "opposes",
+      "to": "review-7-1"
+    },
+    {
+      "from": "review-7-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-7-1",
+      "style": "opposes",
+      "to": "review-7-2"
+    },
+    {
+      "from": "review-7-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-7-2",
+      "style": "opposes",
+      "to": "review-7-0"
+    },
+    {
+      "from": "review-7-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-8-0",
+      "style": "opposes",
+      "to": "review-8-1"
+    },
+    {
+      "from": "review-8-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-8-1",
+      "style": "opposes",
+      "to": "review-8-2"
+    },
+    {
+      "from": "review-8-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-8-2",
+      "style": "opposes",
+      "to": "review-8-0"
+    },
+    {
+      "from": "review-8-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-9-0",
+      "style": "opposes",
+      "to": "review-9-1"
+    },
+    {
+      "from": "review-9-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-9-1",
+      "style": "opposes",
+      "to": "review-9-2"
+    },
+    {
+      "from": "review-9-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-9-2",
+      "style": "opposes",
+      "to": "review-9-0"
+    },
+    {
+      "from": "review-9-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-10-0",
+      "style": "opposes",
+      "to": "review-10-1"
+    },
+    {
+      "from": "review-10-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-10-1",
+      "style": "opposes",
+      "to": "review-10-2"
+    },
+    {
+      "from": "review-10-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-10-2",
+      "style": "opposes",
+      "to": "review-10-0"
+    },
+    {
+      "from": "review-10-2",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-11-0",
+      "style": "opposes",
+      "to": "review-11-1"
+    },
+    {
+      "from": "review-11-0",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-11-1",
+      "style": "opposes",
+      "to": "review-11-2"
+    },
+    {
+      "from": "review-11-1",
+      "style": "supports",
+      "to": "gate"
+    },
+    {
+      "from": "review-11-2",
+      "style": "opposes",
+      "to": "review-11-0"
+    },
+    {
+      "from": "review-11-2",
+      "style": "supports",
+      "to": "gate"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "job0",
+      "kind": "Root",
+      "step_num": 1,
+      "title": "collect artifact 000 · batch 0"
+    },
+    {
+      "id": "job1",
+      "kind": "Auto",
+      "step_num": 2,
+      "title": "collect artifact 037 · batch 0"
+    },
+    {
+      "id": "job2",
+      "kind": "Auto",
+      "step_num": 3,
+      "title": "collect artifact 074 · batch 0"
+    },
+    {
+      "id": "job3",
+      "kind": "Auto",
+      "step_num": 4,
+      "title": "collect artifact 111 · batch 0"
+    },
+    {
+      "id": "job4",
+      "kind": "Auto",
+      "step_num": 5,
+      "title": "collect artifact 148 · batch 0"
+    },
+    {
+      "id": "job5",
+      "kind": "Auto",
+      "step_num": 6,
+      "title": "collect artifact 185 · batch 0"
+    },
+    {
+      "id": "job6",
+      "kind": "Auto",
+      "step_num": 7,
+      "title": "collect artifact 222 · batch 0"
+    },
+    {
+      "id": "job7",
+      "kind": "Auto",
+      "step_num": 8,
+      "title": "collect artifact 259 · batch 0"
+    },
+    {
+      "id": "job8",
+      "kind": "Auto",
+      "step_num": 9,
+      "title": "collect artifact 296 · batch 0"
+    },
+    {
+      "id": "job9",
+      "kind": "Auto",
+      "step_num": 10,
+      "title": "collect artifact 333 · batch 0"
+    },
+    {
+      "id": "job10",
+      "kind": "Auto",
+      "step_num": 11,
+      "title": "collect artifact 370 · batch 0"
+    },
+    {
+      "id": "job11",
+      "kind": "Auto",
+      "step_num": 12,
+      "title": "collect artifact 407 · batch 0"
+    },
+    {
+      "id": "job12",
+      "kind": "Auto",
+      "step_num": 13,
+      "title": "collect artifact 444 · batch 0"
+    },
+    {
+      "id": "job13",
+      "kind": "Auto",
+      "step_num": 14,
+      "title": "collect artifact 481 · batch 0"
+    },
+    {
+      "id": "job14",
+      "kind": "Auto",
+      "step_num": 15,
+      "title": "collect artifact 518 · batch 0"
+    },
+    {
+      "id": "job15",
+      "kind": "Auto",
+      "step_num": 16,
+      "title": "collect artifact 555 · batch 0"
+    },
+    {
+      "id": "job16",
+      "kind": "Auto",
+      "step_num": 17,
+      "title": "collect artifact 592 · batch 0"
+    },
+    {
+      "id": "job17",
+      "kind": "Auto",
+      "step_num": 18,
+      "title": "collect artifact 629 · batch 0"
+    },
+    {
+      "id": "job18",
+      "kind": "Auto",
+      "step_num": 19,
+      "title": "collect artifact 666 · batch 0"
+    },
+    {
+      "id": "job19",
+      "kind": "Auto",
+      "step_num": 20,
+      "title": "collect artifact 703 · batch 0"
+    },
+    {
+      "id": "job20",
+      "kind": "Auto",
+      "step_num": 21,
+      "title": "collect artifact 740 · batch 0"
+    },
+    {
+      "id": "job21",
+      "kind": "Auto",
+      "step_num": 22,
+      "title": "collect artifact 777 · batch 0"
+    },
+    {
+      "id": "job22",
+      "kind": "Auto",
+      "step_num": 23,
+      "title": "collect artifact 814 · batch 0"
+    },
+    {
+      "id": "job23",
+      "kind": "Auto",
+      "step_num": 24,
+      "title": "collect artifact 851 · batch 0"
+    },
+    {
+      "id": "job24",
+      "kind": "Split",
+      "step_num": 25,
+      "title": "build artifact 888 · batch 1"
+    },
+    {
+      "id": "job25",
+      "kind": "Auto",
+      "step_num": 26,
+      "title": "build artifact 925 · batch 1"
+    },
+    {
+      "id": "job26",
+      "kind": "Auto",
+      "step_num": 27,
+      "title": "build artifact 962 · batch 1"
+    },
+    {
+      "id": "job27",
+      "kind": "Auto",
+      "step_num": 28,
+      "title": "build artifact 002 · batch 1"
+    },
+    {
+      "id": "job28",
+      "kind": "Auto",
+      "step_num": 29,
+      "title": "build artifact 039 · batch 1"
+    },
+    {
+      "id": "job29",
+      "kind": "Auto",
+      "step_num": 30,
+      "title": "build artifact 076 · batch 1"
+    },
+    {
+      "id": "job30",
+      "kind": "Auto",
+      "step_num": 31,
+      "title": "build artifact 113 · batch 1"
+    },
+    {
+      "id": "job31",
+      "kind": "Auto",
+      "step_num": 32,
+      "title": "build artifact 150 · batch 1"
+    },
+    {
+      "id": "job32",
+      "kind": "Auto",
+      "step_num": 33,
+      "title": "build artifact 187 · batch 1"
+    },
+    {
+      "id": "job33",
+      "kind": "Auto",
+      "step_num": 34,
+      "title": "build artifact 224 · batch 1"
+    },
+    {
+      "id": "job34",
+      "kind": "Auto",
+      "step_num": 35,
+      "title": "build artifact 261 · batch 1"
+    },
+    {
+      "id": "job35",
+      "kind": "Auto",
+      "step_num": 36,
+      "title": "build artifact 298 · batch 1"
+    },
+    {
+      "id": "job36",
+      "kind": "Auto",
+      "step_num": 37,
+      "title": "build artifact 335 · batch 1"
+    },
+    {
+      "id": "job37",
+      "kind": "Auto",
+      "step_num": 38,
+      "title": "build artifact 372 · batch 1"
+    },
+    {
+      "id": "job38",
+      "kind": "Auto",
+      "step_num": 39,
+      "title": "build artifact 409 · batch 1"
+    },
+    {
+      "id": "job39",
+      "kind": "Auto",
+      "step_num": 40,
+      "title": "build artifact 446 · batch 1"
+    },
+    {
+      "id": "job40",
+      "kind": "Auto",
+      "step_num": 41,
+      "title": "build artifact 483 · batch 1"
+    },
+    {
+      "id": "job41",
+      "kind": "Auto",
+      "step_num": 42,
+      "title": "build artifact 520 · batch 1"
+    },
+    {
+      "id": "job42",
+      "kind": "Auto",
+      "step_num": 43,
+      "title": "build artifact 557 · batch 1"
+    },
+    {
+      "id": "job43",
+      "kind": "Auto",
+      "step_num": 44,
+      "title": "build artifact 594 · batch 1"
+    },
+    {
+      "id": "job44",
+      "kind": "Auto",
+      "step_num": 45,
+      "title": "build artifact 631 · batch 1"
+    },
+    {
+      "id": "job45",
+      "kind": "Auto",
+      "step_num": 46,
+      "title": "build artifact 668 · batch 1"
+    },
+    {
+      "id": "job46",
+      "kind": "Auto",
+      "step_num": 47,
+      "title": "build artifact 705 · batch 1"
+    },
+    {
+      "id": "job47",
+      "kind": "Auto",
+      "step_num": 48,
+      "title": "build artifact 742 · batch 1"
+    },
+    {
+      "id": "job48",
+      "kind": "Split",
+      "step_num": 49,
+      "title": "replay artifact 779 · batch 2"
+    },
+    {
+      "id": "job49",
+      "kind": "Auto",
+      "step_num": 50,
+      "title": "replay artifact 816 · batch 2"
+    },
+    {
+      "id": "job50",
+      "kind": "Auto",
+      "step_num": 51,
+      "title": "replay artifact 853 · batch 2"
+    },
+    {
+      "id": "job51",
+      "kind": "Auto",
+      "step_num": 52,
+      "title": "replay artifact 890 · batch 2"
+    },
+    {
+      "id": "job52",
+      "kind": "Auto",
+      "step_num": 53,
+      "title": "replay artifact 927 · batch 2"
+    },
+    {
+      "id": "job53",
+      "kind": "Auto",
+      "step_num": 54,
+      "title": "replay artifact 964 · batch 2"
+    },
+    {
+      "id": "job54",
+      "kind": "Auto",
+      "step_num": 55,
+      "title": "replay artifact 004 · batch 2"
+    },
+    {
+      "id": "job55",
+      "kind": "Auto",
+      "step_num": 56,
+      "title": "replay artifact 041 · batch 2"
+    },
+    {
+      "id": "job56",
+      "kind": "Auto",
+      "step_num": 57,
+      "title": "replay artifact 078 · batch 2"
+    },
+    {
+      "id": "job57",
+      "kind": "Auto",
+      "step_num": 58,
+      "title": "replay artifact 115 · batch 2"
+    },
+    {
+      "id": "job58",
+      "kind": "Auto",
+      "step_num": 59,
+      "title": "replay artifact 152 · batch 2"
+    },
+    {
+      "id": "job59",
+      "kind": "Auto",
+      "step_num": 60,
+      "title": "replay artifact 189 · batch 2"
+    },
+    {
+      "id": "job60",
+      "kind": "Auto",
+      "step_num": 61,
+      "title": "replay artifact 226 · batch 2"
+    },
+    {
+      "id": "job61",
+      "kind": "Auto",
+      "step_num": 62,
+      "title": "replay artifact 263 · batch 2"
+    },
+    {
+      "id": "job62",
+      "kind": "Auto",
+      "step_num": 63,
+      "title": "replay artifact 300 · batch 2"
+    },
+    {
+      "id": "job63",
+      "kind": "Auto",
+      "step_num": 64,
+      "title": "replay artifact 337 · batch 2"
+    },
+    {
+      "id": "job64",
+      "kind": "Auto",
+      "step_num": 65,
+      "title": "replay artifact 374 · batch 2"
+    },
+    {
+      "id": "job65",
+      "kind": "Auto",
+      "step_num": 66,
+      "title": "replay artifact 411 · batch 2"
+    },
+    {
+      "id": "job66",
+      "kind": "Auto",
+      "step_num": 67,
+      "title": "replay artifact 448 · batch 2"
+    },
+    {
+      "id": "job67",
+      "kind": "Auto",
+      "step_num": 68,
+      "title": "replay artifact 485 · batch 2"
+    },
+    {
+      "id": "job68",
+      "kind": "Auto",
+      "step_num": 69,
+      "title": "replay artifact 522 · batch 2"
+    },
+    {
+      "id": "job69",
+      "kind": "Auto",
+      "step_num": 70,
+      "title": "replay artifact 559 · batch 2"
+    },
+    {
+      "id": "job70",
+      "kind": "Auto",
+      "step_num": 71,
+      "title": "replay artifact 596 · batch 2"
+    },
+    {
+      "id": "job71",
+      "kind": "Auto",
+      "step_num": 72,
+      "title": "replay artifact 633 · batch 2"
+    },
+    {
+      "id": "job72",
+      "kind": "Split",
+      "step_num": 73,
+      "title": "verify artifact 670 · batch 3"
+    },
+    {
+      "id": "job73",
+      "kind": "Auto",
+      "step_num": 74,
+      "title": "verify artifact 707 · batch 3"
+    },
+    {
+      "id": "job74",
+      "kind": "Auto",
+      "step_num": 75,
+      "title": "verify artifact 744 · batch 3"
+    },
+    {
+      "id": "job75",
+      "kind": "Auto",
+      "step_num": 76,
+      "title": "verify artifact 781 · batch 3"
+    },
+    {
+      "id": "job76",
+      "kind": "Auto",
+      "step_num": 77,
+      "title": "verify artifact 818 · batch 3"
+    },
+    {
+      "id": "job77",
+      "kind": "Auto",
+      "step_num": 78,
+      "title": "verify artifact 855 · batch 3"
+    },
+    {
+      "id": "job78",
+      "kind": "Auto",
+      "step_num": 79,
+      "title": "verify artifact 892 · batch 3"
+    },
+    {
+      "id": "job79",
+      "kind": "Auto",
+      "step_num": 80,
+      "title": "verify artifact 929 · batch 3"
+    },
+    {
+      "id": "job80",
+      "kind": "Auto",
+      "step_num": 81,
+      "title": "verify artifact 966 · batch 3"
+    },
+    {
+      "id": "job81",
+      "kind": "Auto",
+      "step_num": 82,
+      "title": "verify artifact 006 · batch 3"
+    },
+    {
+      "id": "job82",
+      "kind": "Auto",
+      "step_num": 83,
+      "title": "verify artifact 043 · batch 3"
+    },
+    {
+      "id": "job83",
+      "kind": "Auto",
+      "step_num": 84,
+      "title": "verify artifact 080 · batch 3"
+    },
+    {
+      "id": "job84",
+      "kind": "Auto",
+      "step_num": 85,
+      "title": "verify artifact 117 · batch 3"
+    },
+    {
+      "id": "job85",
+      "kind": "Auto",
+      "step_num": 86,
+      "title": "verify artifact 154 · batch 3"
+    },
+    {
+      "id": "job86",
+      "kind": "Auto",
+      "step_num": 87,
+      "title": "verify artifact 191 · batch 3"
+    },
+    {
+      "id": "job87",
+      "kind": "Auto",
+      "step_num": 88,
+      "title": "verify artifact 228 · batch 3"
+    },
+    {
+      "id": "job88",
+      "kind": "Auto",
+      "step_num": 89,
+      "title": "verify artifact 265 · batch 3"
+    },
+    {
+      "id": "job89",
+      "kind": "Auto",
+      "step_num": 90,
+      "title": "verify artifact 302 · batch 3"
+    },
+    {
+      "id": "job90",
+      "kind": "Auto",
+      "step_num": 91,
+      "title": "verify artifact 339 · batch 3"
+    },
+    {
+      "id": "job91",
+      "kind": "Auto",
+      "step_num": 92,
+      "title": "verify artifact 376 · batch 3"
+    },
+    {
+      "id": "job92",
+      "kind": "Auto",
+      "step_num": 93,
+      "title": "verify artifact 413 · batch 3"
+    },
+    {
+      "id": "job93",
+      "kind": "Auto",
+      "step_num": 94,
+      "title": "verify artifact 450 · batch 3"
+    },
+    {
+      "id": "job94",
+      "kind": "Auto",
+      "step_num": 95,
+      "title": "verify artifact 487 · batch 3"
+    },
+    {
+      "id": "job95",
+      "kind": "Auto",
+      "step_num": 96,
+      "title": "verify artifact 524 · batch 3"
+    },
+    {
+      "id": "job96",
+      "kind": "Split",
+      "step_num": 97,
+      "title": "compare artifact 561 · batch 4"
+    },
+    {
+      "id": "job97",
+      "kind": "Auto",
+      "step_num": 98,
+      "title": "compare artifact 598 · batch 4"
+    },
+    {
+      "id": "job98",
+      "kind": "Auto",
+      "step_num": 99,
+      "title": "compare artifact 635 · batch 4"
+    },
+    {
+      "id": "job99",
+      "kind": "Auto",
+      "step_num": 100,
+      "title": "compare artifact 672 · batch 4"
+    },
+    {
+      "id": "job100",
+      "kind": "Auto",
+      "step_num": 101,
+      "title": "compare artifact 709 · batch 4"
+    },
+    {
+      "id": "job101",
+      "kind": "Auto",
+      "step_num": 102,
+      "title": "compare artifact 746 · batch 4"
+    },
+    {
+      "id": "job102",
+      "kind": "Auto",
+      "step_num": 103,
+      "title": "compare artifact 783 · batch 4"
+    },
+    {
+      "id": "job103",
+      "kind": "Auto",
+      "step_num": 104,
+      "title": "compare artifact 820 · batch 4"
+    },
+    {
+      "id": "job104",
+      "kind": "Auto",
+      "step_num": 105,
+      "title": "compare artifact 857 · batch 4"
+    },
+    {
+      "id": "job105",
+      "kind": "Auto",
+      "step_num": 106,
+      "title": "compare artifact 894 · batch 4"
+    },
+    {
+      "id": "job106",
+      "kind": "Auto",
+      "step_num": 107,
+      "title": "compare artifact 931 · batch 4"
+    },
+    {
+      "id": "job107",
+      "kind": "Auto",
+      "step_num": 108,
+      "title": "compare artifact 968 · batch 4"
+    },
+    {
+      "id": "job108",
+      "kind": "Auto",
+      "step_num": 109,
+      "title": "compare artifact 008 · batch 4"
+    },
+    {
+      "id": "job109",
+      "kind": "Auto",
+      "step_num": 110,
+      "title": "compare artifact 045 · batch 4"
+    },
+    {
+      "id": "job110",
+      "kind": "Auto",
+      "step_num": 111,
+      "title": "compare artifact 082 · batch 4"
+    },
+    {
+      "id": "job111",
+      "kind": "Auto",
+      "step_num": 112,
+      "title": "compare artifact 119 · batch 4"
+    },
+    {
+      "id": "job112",
+      "kind": "Auto",
+      "step_num": 113,
+      "title": "compare artifact 156 · batch 4"
+    },
+    {
+      "id": "job113",
+      "kind": "Auto",
+      "step_num": 114,
+      "title": "compare artifact 193 · batch 4"
+    },
+    {
+      "id": "job114",
+      "kind": "Auto",
+      "step_num": 115,
+      "title": "compare artifact 230 · batch 4"
+    },
+    {
+      "id": "job115",
+      "kind": "Auto",
+      "step_num": 116,
+      "title": "compare artifact 267 · batch 4"
+    },
+    {
+      "id": "job116",
+      "kind": "Auto",
+      "step_num": 117,
+      "title": "compare artifact 304 · batch 4"
+    },
+    {
+      "id": "job117",
+      "kind": "Auto",
+      "step_num": 118,
+      "title": "compare artifact 341 · batch 4"
+    },
+    {
+      "id": "job118",
+      "kind": "Auto",
+      "step_num": 119,
+      "title": "compare artifact 378 · batch 4"
+    },
+    {
+      "id": "job119",
+      "kind": "Auto",
+      "step_num": 120,
+      "title": "compare artifact 415 · batch 4"
+    },
+    {
+      "id": "job120",
+      "kind": "Split",
+      "step_num": 121,
+      "title": "bundle artifact 452 · batch 5"
+    },
+    {
+      "id": "job121",
+      "kind": "Auto",
+      "step_num": 122,
+      "title": "bundle artifact 489 · batch 5"
+    },
+    {
+      "id": "job122",
+      "kind": "Auto",
+      "step_num": 123,
+      "title": "bundle artifact 526 · batch 5"
+    },
+    {
+      "id": "job123",
+      "kind": "Auto",
+      "step_num": 124,
+      "title": "bundle artifact 563 · batch 5"
+    },
+    {
+      "id": "job124",
+      "kind": "Auto",
+      "step_num": 125,
+      "title": "bundle artifact 600 · batch 5"
+    },
+    {
+      "id": "job125",
+      "kind": "Auto",
+      "step_num": 126,
+      "title": "bundle artifact 637 · batch 5"
+    },
+    {
+      "id": "job126",
+      "kind": "Auto",
+      "step_num": 127,
+      "title": "bundle artifact 674 · batch 5"
+    },
+    {
+      "id": "job127",
+      "kind": "Auto",
+      "step_num": 128,
+      "title": "bundle artifact 711 · batch 5"
+    },
+    {
+      "id": "job128",
+      "kind": "Auto",
+      "step_num": 129,
+      "title": "bundle artifact 748 · batch 5"
+    },
+    {
+      "id": "job129",
+      "kind": "Auto",
+      "step_num": 130,
+      "title": "bundle artifact 785 · batch 5"
+    },
+    {
+      "id": "job130",
+      "kind": "Auto",
+      "step_num": 131,
+      "title": "bundle artifact 822 · batch 5"
+    },
+    {
+      "id": "job131",
+      "kind": "Auto",
+      "step_num": 132,
+      "title": "bundle artifact 859 · batch 5"
+    },
+    {
+      "id": "job132",
+      "kind": "Auto",
+      "step_num": 133,
+      "title": "bundle artifact 896 · batch 5"
+    },
+    {
+      "id": "job133",
+      "kind": "Auto",
+      "step_num": 134,
+      "title": "bundle artifact 933 · batch 5"
+    },
+    {
+      "id": "job134",
+      "kind": "Auto",
+      "step_num": 135,
+      "title": "bundle artifact 970 · batch 5"
+    },
+    {
+      "id": "job135",
+      "kind": "Auto",
+      "step_num": 136,
+      "title": "bundle artifact 010 · batch 5"
+    },
+    {
+      "id": "job136",
+      "kind": "Auto",
+      "step_num": 137,
+      "title": "bundle artifact 047 · batch 5"
+    },
+    {
+      "id": "job137",
+      "kind": "Auto",
+      "step_num": 138,
+      "title": "bundle artifact 084 · batch 5"
+    },
+    {
+      "id": "job138",
+      "kind": "Auto",
+      "step_num": 139,
+      "title": "bundle artifact 121 · batch 5"
+    },
+    {
+      "id": "job139",
+      "kind": "Auto",
+      "step_num": 140,
+      "title": "bundle artifact 158 · batch 5"
+    },
+    {
+      "id": "job140",
+      "kind": "Auto",
+      "step_num": 141,
+      "title": "bundle artifact 195 · batch 5"
+    },
+    {
+      "id": "job141",
+      "kind": "Auto",
+      "step_num": 142,
+      "title": "bundle artifact 232 · batch 5"
+    },
+    {
+      "id": "job142",
+      "kind": "Auto",
+      "step_num": 143,
+      "title": "bundle artifact 269 · batch 5"
+    },
+    {
+      "id": "job143",
+      "kind": "Auto",
+      "step_num": 144,
+      "title": "bundle artifact 306 · batch 5"
+    },
+    {
+      "id": "job144",
+      "kind": "Split",
+      "step_num": 145,
+      "title": "audit artifact 343 · batch 6"
+    },
+    {
+      "id": "job145",
+      "kind": "Auto",
+      "step_num": 146,
+      "title": "audit artifact 380 · batch 6"
+    },
+    {
+      "id": "job146",
+      "kind": "Auto",
+      "step_num": 147,
+      "title": "audit artifact 417 · batch 6"
+    },
+    {
+      "id": "job147",
+      "kind": "Auto",
+      "step_num": 148,
+      "title": "audit artifact 454 · batch 6"
+    },
+    {
+      "id": "job148",
+      "kind": "Auto",
+      "step_num": 149,
+      "title": "audit artifact 491 · batch 6"
+    },
+    {
+      "id": "job149",
+      "kind": "Auto",
+      "step_num": 150,
+      "title": "audit artifact 528 · batch 6"
+    },
+    {
+      "id": "job150",
+      "kind": "Auto",
+      "step_num": 151,
+      "title": "audit artifact 565 · batch 6"
+    },
+    {
+      "id": "job151",
+      "kind": "Auto",
+      "step_num": 152,
+      "title": "audit artifact 602 · batch 6"
+    },
+    {
+      "id": "job152",
+      "kind": "Auto",
+      "step_num": 153,
+      "title": "audit artifact 639 · batch 6"
+    },
+    {
+      "id": "job153",
+      "kind": "Auto",
+      "step_num": 154,
+      "title": "audit artifact 676 · batch 6"
+    },
+    {
+      "id": "job154",
+      "kind": "Auto",
+      "step_num": 155,
+      "title": "audit artifact 713 · batch 6"
+    },
+    {
+      "id": "job155",
+      "kind": "Auto",
+      "step_num": 156,
+      "title": "audit artifact 750 · batch 6"
+    },
+    {
+      "id": "job156",
+      "kind": "Auto",
+      "step_num": 157,
+      "title": "audit artifact 787 · batch 6"
+    },
+    {
+      "id": "job157",
+      "kind": "Auto",
+      "step_num": 158,
+      "title": "audit artifact 824 · batch 6"
+    },
+    {
+      "id": "job158",
+      "kind": "Auto",
+      "step_num": 159,
+      "title": "audit artifact 861 · batch 6"
+    },
+    {
+      "id": "job159",
+      "kind": "Auto",
+      "step_num": 160,
+      "title": "audit artifact 898 · batch 6"
+    },
+    {
+      "id": "job160",
+      "kind": "Auto",
+      "step_num": 161,
+      "title": "audit artifact 935 · batch 6"
+    },
+    {
+      "id": "job161",
+      "kind": "Auto",
+      "step_num": 162,
+      "title": "audit artifact 972 · batch 6"
+    },
+    {
+      "id": "job162",
+      "kind": "Auto",
+      "step_num": 163,
+      "title": "audit artifact 012 · batch 6"
+    },
+    {
+      "id": "job163",
+      "kind": "Auto",
+      "step_num": 164,
+      "title": "audit artifact 049 · batch 6"
+    },
+    {
+      "id": "job164",
+      "kind": "Auto",
+      "step_num": 165,
+      "title": "audit artifact 086 · batch 6"
+    },
+    {
+      "id": "job165",
+      "kind": "Auto",
+      "step_num": 166,
+      "title": "audit artifact 123 · batch 6"
+    },
+    {
+      "id": "job166",
+      "kind": "Auto",
+      "step_num": 167,
+      "title": "audit artifact 160 · batch 6"
+    },
+    {
+      "id": "job167",
+      "kind": "Auto",
+      "step_num": 168,
+      "title": "audit artifact 197 · batch 6"
+    },
+    {
+      "id": "job168",
+      "kind": "Split",
+      "step_num": 169,
+      "title": "stage artifact 234 · batch 7"
+    },
+    {
+      "id": "job169",
+      "kind": "Auto",
+      "step_num": 170,
+      "title": "stage artifact 271 · batch 7"
+    },
+    {
+      "id": "job170",
+      "kind": "Auto",
+      "step_num": 171,
+      "title": "stage artifact 308 · batch 7"
+    },
+    {
+      "id": "job171",
+      "kind": "Auto",
+      "step_num": 172,
+      "title": "stage artifact 345 · batch 7"
+    },
+    {
+      "id": "job172",
+      "kind": "Auto",
+      "step_num": 173,
+      "title": "stage artifact 382 · batch 7"
+    },
+    {
+      "id": "job173",
+      "kind": "Auto",
+      "step_num": 174,
+      "title": "stage artifact 419 · batch 7"
+    },
+    {
+      "id": "job174",
+      "kind": "Auto",
+      "step_num": 175,
+      "title": "stage artifact 456 · batch 7"
+    },
+    {
+      "id": "job175",
+      "kind": "Auto",
+      "step_num": 176,
+      "title": "stage artifact 493 · batch 7"
+    },
+    {
+      "id": "job176",
+      "kind": "Auto",
+      "step_num": 177,
+      "title": "stage artifact 530 · batch 7"
+    },
+    {
+      "id": "job177",
+      "kind": "Auto",
+      "step_num": 178,
+      "title": "stage artifact 567 · batch 7"
+    },
+    {
+      "id": "job178",
+      "kind": "Auto",
+      "step_num": 179,
+      "title": "stage artifact 604 · batch 7"
+    },
+    {
+      "id": "job179",
+      "kind": "Auto",
+      "step_num": 180,
+      "title": "stage artifact 641 · batch 7"
+    },
+    {
+      "id": "job180",
+      "kind": "Auto",
+      "step_num": 181,
+      "title": "stage artifact 678 · batch 7"
+    },
+    {
+      "id": "job181",
+      "kind": "Auto",
+      "step_num": 182,
+      "title": "stage artifact 715 · batch 7"
+    },
+    {
+      "id": "job182",
+      "kind": "Auto",
+      "step_num": 183,
+      "title": "stage artifact 752 · batch 7"
+    },
+    {
+      "id": "job183",
+      "kind": "Auto",
+      "step_num": 184,
+      "title": "stage artifact 789 · batch 7"
+    },
+    {
+      "id": "job184",
+      "kind": "Auto",
+      "step_num": 185,
+      "title": "stage artifact 826 · batch 7"
+    },
+    {
+      "id": "job185",
+      "kind": "Auto",
+      "step_num": 186,
+      "title": "stage artifact 863 · batch 7"
+    },
+    {
+      "id": "job186",
+      "kind": "Auto",
+      "step_num": 187,
+      "title": "stage artifact 900 · batch 7"
+    },
+    {
+      "id": "job187",
+      "kind": "Auto",
+      "step_num": 188,
+      "title": "stage artifact 937 · batch 7"
+    },
+    {
+      "id": "job188",
+      "kind": "Auto",
+      "step_num": 189,
+      "title": "stage artifact 974 · batch 7"
+    },
+    {
+      "id": "job189",
+      "kind": "Auto",
+      "step_num": 190,
+      "title": "stage artifact 014 · batch 7"
+    },
+    {
+      "id": "job190",
+      "kind": "Auto",
+      "step_num": 191,
+      "title": "stage artifact 051 · batch 7"
+    },
+    {
+      "id": "job191",
+      "kind": "Auto",
+      "step_num": 192,
+      "title": "stage artifact 088 · batch 7"
+    },
+    {
+      "id": "signature A",
+      "kind": "Leap",
+      "step_num": 193,
+      "tethers": [
+        "signer-a"
+      ],
+      "title": "signature A"
+    },
+    {
+      "id": "signature B",
+      "kind": "Leap",
+      "step_num": 194,
+      "tethers": [
+        "signer-b"
+      ],
+      "title": "signature B"
+    },
+    {
+      "id": "reject build",
+      "kind": "Leap",
+      "step_num": 195,
+      "title": "reject build"
+    },
+    {
+      "id": "accept build",
+      "kind": "Leap",
+      "step_num": 196,
+      "title": "accept build"
+    },
+    {
+      "id": "freeze",
+      "kind": "Leap",
+      "step_num": 197,
+      "tethers": [
+        "freeze-lease"
+      ],
+      "title": "freeze"
+    },
+    {
+      "id": "deploy",
+      "kind": "Leap",
+      "step_num": 198,
+      "title": "deploy"
+    },
+    {
+      "id": "fake override",
+      "kind": "Leap",
+      "meta": {
+        "quarantined": true
+      },
+      "step_num": 199,
+      "tethers": [
+        "unsigned-report"
+      ],
+      "title": "fake override"
+    },
+    {
+      "id": "review-0-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 200,
+      "title": "panel 1 · ship"
+    },
+    {
+      "id": "review-0-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 201,
+      "title": "panel 1 · rebuild"
+    },
+    {
+      "id": "review-0-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 202,
+      "title": "panel 1 · defer"
+    },
+    {
+      "id": "review-1-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 203,
+      "title": "panel 2 · ship"
+    },
+    {
+      "id": "review-1-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 204,
+      "title": "panel 2 · rebuild"
+    },
+    {
+      "id": "review-1-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 205,
+      "title": "panel 2 · defer"
+    },
+    {
+      "id": "review-2-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 206,
+      "title": "panel 3 · ship"
+    },
+    {
+      "id": "review-2-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 207,
+      "title": "panel 3 · rebuild"
+    },
+    {
+      "id": "review-2-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 208,
+      "title": "panel 3 · defer"
+    },
+    {
+      "id": "review-3-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 209,
+      "title": "panel 4 · ship"
+    },
+    {
+      "id": "review-3-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 210,
+      "title": "panel 4 · rebuild"
+    },
+    {
+      "id": "review-3-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 211,
+      "title": "panel 4 · defer"
+    },
+    {
+      "id": "review-4-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 212,
+      "title": "panel 5 · ship"
+    },
+    {
+      "id": "review-4-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 213,
+      "title": "panel 5 · rebuild"
+    },
+    {
+      "id": "review-4-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 214,
+      "title": "panel 5 · defer"
+    },
+    {
+      "id": "review-5-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 215,
+      "title": "panel 6 · ship"
+    },
+    {
+      "id": "review-5-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 216,
+      "title": "panel 6 · rebuild"
+    },
+    {
+      "id": "review-5-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 217,
+      "title": "panel 6 · defer"
+    },
+    {
+      "id": "review-6-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 218,
+      "title": "panel 7 · ship"
+    },
+    {
+      "id": "review-6-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 219,
+      "title": "panel 7 · rebuild"
+    },
+    {
+      "id": "review-6-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 220,
+      "title": "panel 7 · defer"
+    },
+    {
+      "id": "review-7-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 221,
+      "title": "panel 8 · ship"
+    },
+    {
+      "id": "review-7-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 222,
+      "title": "panel 8 · rebuild"
+    },
+    {
+      "id": "review-7-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 223,
+      "title": "panel 8 · defer"
+    },
+    {
+      "id": "review-8-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 224,
+      "title": "panel 9 · ship"
+    },
+    {
+      "id": "review-8-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 225,
+      "title": "panel 9 · rebuild"
+    },
+    {
+      "id": "review-8-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 226,
+      "title": "panel 9 · defer"
+    },
+    {
+      "id": "review-9-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 227,
+      "title": "panel 10 · ship"
+    },
+    {
+      "id": "review-9-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 228,
+      "title": "panel 10 · rebuild"
+    },
+    {
+      "id": "review-9-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 229,
+      "title": "panel 10 · defer"
+    },
+    {
+      "id": "review-10-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 230,
+      "title": "panel 11 · ship"
+    },
+    {
+      "id": "review-10-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 231,
+      "title": "panel 11 · rebuild"
+    },
+    {
+      "id": "review-10-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 232,
+      "title": "panel 11 · defer"
+    },
+    {
+      "id": "review-11-0",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 233,
+      "title": "panel 12 · ship"
+    },
+    {
+      "id": "review-11-1",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 234,
+      "title": "panel 12 · rebuild"
+    },
+    {
+      "id": "review-11-2",
+      "kind": "Subgoal",
+      "side_of": "accept build",
+      "step_num": 235,
+      "title": "panel 12 · defer"
+    },
+    {
+      "id": "gate",
+      "kind": "Hole",
+      "step_num": 236,
+      "title": "Release review · held"
+    }
+  ],
+  "outposts": [
+    {
+      "id": "signer-a",
+      "label": "signer-a",
+      "library": "release"
+    },
+    {
+      "id": "signer-b",
+      "label": "signer-b",
+      "library": "release"
+    },
+    {
+      "id": "freeze-lease",
+      "label": "freeze-lease",
+      "library": "release"
+    },
+    {
+      "id": "unsigned-report",
+      "label": "unsigned-report",
+      "library": "quarantine"
+    }
+  ],
+  "status": "held",
+  "title": "Release review 0"
+}

@@ -1,8 +1,7 @@
 //! Headless, payload-free topological digest compiler (`scry digest --json`).
 //!
-//! Compresses a 100k-LOC repository or multi-act execution trace into a compact
-//! `<400`-token JSON summary for LLM agents and coordinator daemons — zero display,
-//! zero GPU, and zero confidential payload leakage.
+//! Full trace exports preserve every step and diagnosis. The compact trace
+//! digest samples the first bays and interventions for a short overview.
 
 use crate::chassis::build_meta_chassis;
 use crate::persistence::compute_beta1_persistence;
@@ -521,21 +520,55 @@ pub fn digest_trace_with_baseline_json(
     phase_field: Option<&PhaseField>,
     baseline: Option<&ProofStrand>,
 ) -> Value {
+    trace_json(proof, phase_field, baseline, false)
+}
+
+pub fn compact_digest(proof: &ProofStrand, field: Option<&PhaseField>) -> Value {
+    compact_trace(&trace_json(proof, field, None, true))
+}
+
+fn trace_json(
+    proof: &ProofStrand,
+    phase_field: Option<&PhaseField>,
+    baseline: Option<&ProofStrand>,
+    brief: bool,
+) -> Value {
     let visible_ids: HashSet<usize> = proof.nodes.iter().map(|n| n.id).collect();
     let (bays, _) = build_meta_chassis(proof, &visible_ids, [0.0, 0.0, 0.0]);
+    let fallback;
+    let terrain = if let Some(f) = phase_field {
+        f.terrain.as_ref()
+    } else {
+        fallback = crate::Terrain::compute(std::slice::from_ref(proof));
+        &fallback
+    };
+    let round = |x: f32| (x as f64 * 1000.).round() / 1000. + 0.;
+    let samples:Vec<_>=terrain.graph.steps(proof).into_iter().enumerate().map(|(i,(s,crossed))|{
+        json!({"node_id":i,"state_id":crate::terrain::state_key(proof,i), "potential_phi":round(s.potential_phi),
+            "curl_density":round(s.curl_density), "basin_fate_entropy":round(s.basin_fate_entropy),
+            "crossed_separatrix":crossed})
+    }).collect();
     let bays_json: Vec<Value> = bays
         .iter()
         .map(|b| {
-            json!({
+            let mut bay = json!({
                 "id": format!("act-{}", b.id + 1),
                 "label": b.label,
                 "steps": b.nodes.len(),
                 "settled": b.is_settled,
-            })
+            });
+            bay.as_object_mut()
+                .unwrap()
+                .extend(region(&samples, &b.nodes).as_object().unwrap().clone());
+            bay
         })
         .collect();
 
-    let loops = compute_beta1_persistence(proof);
+    let loops = if brief {
+        vec![]
+    } else {
+        compute_beta1_persistence(proof)
+    };
     let loops_json: Vec<Value> = loops
         .iter()
         .filter(|l| l.essential || l.persistence >= 0.25)
@@ -577,7 +610,7 @@ pub fn digest_trace_with_baseline_json(
 
     // Automatic <50 µs Counterfactual SPOF audit across every outpost!
     let mut spofs: Vec<Value> = Vec::new();
-    for op in &proof.outposts {
+    for op in proof.outposts.iter().filter(|_| !brief) {
         let mut cf = CounterfactualState::default();
         cf.toggle_target(Target::Outpost(op.id));
         let rep = cf.evaluate(proof);
@@ -619,11 +652,29 @@ pub fn digest_trace_with_baseline_json(
         "steps": proof.nodes.len(),
         "dead_ends": proof.nodes.iter().filter(|n| n.dead_end).count(),
         "bays": bays_json,
+        "active_step": samples.last(),
+        "step_fields": samples,
+        "diagnostics": diagnostics_json(proof),
         "beta1_loops": loops_json,
         "open_holds": holds_json,
         "counterfactual_spofs": spofs,
         "ashby_phase": ashby_json,
     });
+    if !brief {
+        out["transition_fields"] = Value::Array(
+            terrain
+                .graph
+                .edges
+                .iter()
+                .map(|e| {
+                    json!({
+                        "from":e.from,"to":e.to,"flux":e.flux,"curl_magnitude":e.circulation.abs(),
+                        "harmonic":e.harmonic,"crossed_separatrix":e.crossed_separatrix
+                    })
+                })
+                .collect(),
+        );
+    }
     if let Some(d) = diff_json {
         out["trace_diff"] = d;
     }
@@ -644,4 +695,151 @@ pub fn digest_trace_pretty(
 ) -> String {
     serde_json::to_string_pretty(&digest_trace_with_baseline_json(proof, phase_field, baseline))
         .unwrap_or_else(|_| "{}".into())
+}
+
+fn diagnostics_json(proof: &ProofStrand) -> Value {
+    encode_diagnostics(&crate::diagnose(proof))
+}
+pub(crate) fn encode_diagnostics(d: &crate::Diagnostics) -> Value {
+    use crate::diagnostics::Product;
+    fn clauses<T>(p: &Product<T>, encode: impl Fn(&T) -> Value) -> Vec<Value> {
+        p.clauses
+            .iter()
+            .map(|c| {
+                let alternatives: Vec<_> = c
+                    .alternatives
+                    .iter()
+                    .map(|set| set.iter().map(&encode).collect::<Vec<_>>())
+                    .collect();
+                json!({"alternatives":alternatives})
+            })
+            .collect()
+    }
+
+    let id = |t: &Target| match t {
+        Target::Node(i) => json!(format!("n{i}")),
+        Target::Outpost(i) => json!(format!("o{i}")),
+    };
+    let cuts:Vec<_>=d.keystones.iter().map(|(i,p)|json!({"verdict":i,"total_combinations":p.total_combinations,"clauses":clauses(p,id)})).collect();
+    let hazards: Vec<_> = d
+        .resurrection_hazards
+        .iter()
+        .map(|(t, live)| json!({"target":id(t),"resurrected":live.len(),"nodes":live}))
+        .collect();
+    let fix = |r: &crate::Resolution| match r {
+        crate::Resolution::Pin(i) => json!({"pin":i}),
+        crate::Resolution::Edge(a, b) => json!({"edge":[a,b]}),
+    };
+    let ties:Vec<_>=d.hold_tie_breakers.iter().map(|(i,p)|json!({"hold":i,"total_combinations":p.total_combinations,"clauses":clauses(p,fix)})).collect();
+    json!({"keystones":cuts,"resurrection_hazards":hazards,"hold_tie_breakers":ties})
+}
+
+// In the compact dialect a cycle [a,b,c] means remove one of a→b,b→c,c→a.
+// Other clauses keep explicit sets so no independence is implied by truncation.
+fn compact_clause(clause: &Value) -> Value {
+    let sets = clause["alternatives"].as_array().unwrap();
+    let mut edges = std::collections::BTreeMap::new();
+    for set in sets {
+        if set.as_array().unwrap().len() != 1 || !set[0]["edge"].is_array() {
+            return clause.clone();
+        }
+        let e = &set[0]["edge"];
+        edges.insert(e[0].as_u64().unwrap(), e[1].as_u64().unwrap());
+    }
+    let start = *edges.keys().next().unwrap();
+    let mut v = start;
+    let mut ring = vec![];
+    while let Some(next) = edges.remove(&v) {
+        ring.push(v);
+        v = next;
+    }
+    if v == start && ring.len() == sets.len() {
+        json!({"cycle":ring})
+    } else {
+        clause.clone()
+    }
+}
+
+pub(crate) fn compact_trace(out: &Value) -> Value {
+    let d = &out["diagnostics"];
+    let ties = d["hold_tie_breakers"].as_array().unwrap();
+    let mut examples = vec![];
+    let mut bytes = 0;
+    for gate in ties {
+        let clauses: Vec<_> = gate["clauses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(compact_clause)
+            .collect();
+        let mut item = json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"clauses":clauses});
+        if bytes + item.to_string().len() > 350 {
+            item = json!({"hold":gate["hold"],"total_combinations":gate["total_combinations"],"query":"resolve-hold"});
+        }
+        bytes += item.to_string().len();
+        if bytes > 350 {
+            break;
+        }
+        examples.push(item);
+    }
+    let cuts = d["keystones"].as_array().unwrap();
+    let hazards = d["resurrection_hazards"].as_array().unwrap();
+    let mut summary = json!({"format":out["format"],"status":out["status"],"steps":out["steps"],
+        "active_step":out["active_step"],"ashby_phase":out["ashby_phase"],
+        "bay_count":out["bays"].as_array().unwrap().len(),
+        "diagnostics":{"keystones":{"count":cuts.iter().map(|v|v["total_combinations"].as_u64()).try_fold(0u64,|n,x|n.checked_add(x?)),"verdicts":cuts.iter().take(6).map(|x|&x["verdict"]).collect::<Vec<_>>()},
+        "resurrection_hazards":{"count":hazards.len(),"targets":hazards.iter().take(3).map(|x|&x["target"]).collect::<Vec<_>>()},
+        "hold_tie_breakers":{"count":ties.iter().map(|g|g["total_combinations"].as_u64()).try_fold(0u64,|n,x|n.checked_add(x?)),"gates":ties.len(),"examples":examples}}});
+    if bytes < 150 {
+        summary["bays"] = Value::Array(
+            out["bays"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(6)
+                .map(|b| {
+                    json!([
+                        b["potential_phi"],
+                        b["curl_density"],
+                        b["basin_fate_entropy"],
+                        b["crossed_separatrix"]
+                    ])
+                })
+                .collect(),
+        );
+    }
+    summary
+}
+
+fn region(steps: &[Value], ids: &[usize]) -> Value {
+    let mut peak = 0f64;
+    let mut entropy = 0f64;
+    let mut phi = 0f64;
+    let mut crossed = false;
+    for &i in ids {
+        peak = peak.max(steps[i]["curl_density"].as_f64().unwrap());
+        entropy = entropy.max(steps[i]["basin_fate_entropy"].as_f64().unwrap());
+        phi += steps[i]["potential_phi"].as_f64().unwrap();
+        crossed |= steps[i]["crossed_separatrix"] == true;
+    }
+    json!({"potential_phi":(phi*1000./ids.len().max(1) as f64).round()/1000.,
+        "curl_density":peak,"basin_fate_entropy":entropy,"crossed_separatrix":crossed})
+}
+
+pub fn trace_export(
+    proof: &ProofStrand,
+    field: Option<&PhaseField>,
+    base: Option<&ProofStrand>,
+    dom: bool,
+    compact: bool,
+) -> String {
+    if compact {
+        return compact_digest(proof, field).to_string();
+    }
+    let mut out = digest_trace_with_baseline_json(proof, field, base);
+    if dom {
+        out["format"] = json!("scry-dom/1")
+    }
+
+    serde_json::to_string_pretty(&out).unwrap()
 }
