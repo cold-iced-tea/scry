@@ -582,3 +582,207 @@ mod treemap {
         }
     }
 }
+
+mod deps_and_ranking {
+    use scry_core::repo::{
+        compute_repo_blast_radius, dep_section, discover_cargo_deps, rank_co_changes, DepKind,
+    };
+    use scry_core::{digest::digest_check_diff_json, index_git_repo, parse_git_numstat, query};
+    use std::collections::HashSet;
+    use std::{fs, path::PathBuf, process::Command};
+
+    fn fresh(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn write(root: &PathBuf, rel: &str, text: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn git(root: &PathBuf, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn table_headers_are_classified() {
+        assert_eq!(dep_section("[dependencies]"), Some((DepKind::Normal, None)));
+        assert_eq!(dep_section("[dev-dependencies]"), Some((DepKind::Dev, None)));
+        assert_eq!(dep_section("[build-dependencies]"), Some((DepKind::Build, None)));
+        assert_eq!(dep_section("[dependencies.foo]"), Some((DepKind::Normal, Some("foo"))));
+        assert_eq!(dep_section("[dev-dependencies.\"foo-bar\"]"), Some((DepKind::Dev, Some("foo-bar"))));
+        assert_eq!(dep_section("[target.'cfg(unix)'.dependencies]"), Some((DepKind::Normal, None)));
+        assert_eq!(
+            dep_section("[target.'cfg(target_os = \"linux\")'.dev-dependencies]"),
+            Some((DepKind::Dev, None))
+        );
+        assert_eq!(
+            dep_section("[target.x86_64-unknown-linux-gnu.build-dependencies.cc]"),
+            Some((DepKind::Build, Some("cc")))
+        );
+        for not in ["[workspace.dependencies]", "[package]", "[features]", "[[bin]]", "dependencies", "[]"] {
+            assert_eq!(dep_section(not), None, "{not}");
+        }
+    }
+
+    /// core <- app (normal), core <- cli (named table, path), app <- core (dev only: a legal
+    /// cycle), tools <- app (target-specific), macros <- core (renamed package).
+    fn workspace(name: &str) -> PathBuf {
+        let root = fresh(name);
+        write(&root, "Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\ncore = { path = \"crates/core\" }\n");
+        write(&root, "crates/core/Cargo.toml", "[package]\nname = \"core\"\n[dependencies]\n# app = \"1\" (a comment, not a dependency)\nmac = { package = \"my-macros\", version = \"1\" }\npathfinder = \"1.0\"\n[dev-dependencies]\napp = { path = \"../app\" }\n");
+        write(&root, "crates/app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\ncore.workspace = true\n[target.'cfg(unix)'.dependencies]\ntools = { path = \"../tools\" }\n");
+        write(&root, "crates/cli/Cargo.toml", "[package]\nname = \"cli\"\n[dependencies.core]\npath = \"../core\"\nfeatures = [\"x\"]\n[dev-dependencies]\ncore = { path = \"../core\" }\n");
+        write(&root, "crates/tools/Cargo.toml", "[package]\nname = \"tools\"\n");
+        write(&root, "crates/macros/Cargo.toml", "[package]\nname = \"my-macros\"\n");
+        for c in ["core", "app", "cli", "tools", "macros"] {
+            write(&root, &format!("crates/{c}/src/lib.rs"), "pub fn f() {}\n");
+        }
+        root
+    }
+
+    #[test]
+    fn dev_dependencies_are_kept_apart_from_shipping_ones() {
+        let root = workspace("deps-split");
+        let deps = discover_cargo_deps(&root);
+        let edge = |a: &str, b: &str| (format!("crates/{a}"), format!("crates/{b}"));
+        let mut normal = deps.normal.clone();
+        normal.sort();
+        assert_eq!(
+            normal,
+            [edge("app", "core"), edge("app", "tools"), edge("cli", "core"), edge("core", "macros")]
+        );
+        // cli lists core in both tables: the shipping edge wins, no dev duplicate.
+        assert_eq!(deps.dev, [edge("core", "app")]);
+        // Same answer on a second read (manifest order is sorted, not directory order).
+        assert_eq!(discover_cargo_deps(&root), deps);
+    }
+
+    #[test]
+    fn a_dev_dependency_cycle_passes_the_gate_and_a_real_one_fails() {
+        let root = workspace("deps-gate");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        let atlas = index_git_repo(&root, 50).unwrap();
+        let (out, ok) = digest_check_diff_json(&atlas, "HEAD", 2).unwrap();
+        assert!(ok, "{out}");
+        assert_eq!(out["hard_gates"]["crate_cycles"], serde_json::json!([]));
+
+        // Blast radius of core: app and cli ship it, nothing else does.
+        let last = atlas.frames.last().unwrap();
+        let id = |n: &str| last.modules.iter().find(|m| m.name == format!("crates/{n}")).unwrap().id;
+        let r = compute_repo_blast_radius(&atlas, 0, id("app"));
+        assert!(r.direct_static.is_empty() && r.transitive_static.is_empty());
+        assert_eq!(r.dev_dependents, HashSet::from([id("core")]));
+        let r = compute_repo_blast_radius(&atlas, 0, id("tools"));
+        assert_eq!(r.direct_static, HashSet::from([id("app")]));
+        assert_eq!(r.dev_dependents, HashSet::from([id("core")]), "dev edge onto a dependent");
+        let q = query::blast_radius(&atlas, "crates/app/src/lib.rs").unwrap();
+        assert_eq!(q["dev_dependents"], serde_json::json!(["crates/core"]));
+
+        // Promote the dev edge to a shipping one: now it is a cycle. Also leak test-support
+        // through a build table, a target table and a named table, but not a dev table.
+        write(&root, "crates/core/Cargo.toml", "[package]\nname = \"core\"\n[dependencies]\napp = { path = \"../app\" }\n[build-dependencies]\ntest-support = \"1\"\n[target.'cfg(unix)'.dependencies]\nx = { version = \"1\", features = [\"test-support\"] }\n# test-support in a comment\n[dev-dependencies]\ntest-support = \"1\"\n[dependencies.test-support-macros]\nversion = \"1\"\n");
+        git(&root, &["commit", "-qam", "cycle"]);
+        let atlas = index_git_repo(&root, 50).unwrap();
+        let (out, ok) = digest_check_diff_json(&atlas, "HEAD", 2).unwrap();
+        assert!(!ok);
+        assert_eq!(out["hard_gates"]["crate_cycles"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(
+            out["hard_gates"]["non_dev_test_support_leaks"],
+            serde_json::json!(["crates/core/Cargo.toml:6", "crates/core/Cargo.toml:8", "crates/core/Cargo.toml:12"])
+        );
+    }
+
+    fn history() -> String {
+        // a+b together 3 times, a+c twice, b+c twice, a+d twice, d+e twice; one 41-file commit.
+        let mut log = String::new();
+        let mut commit = |i: usize, files: &[&str]| {
+            log += &format!("COMMIT|h{i}|{i}|c\n");
+            for f in files {
+                log += &format!("1\t0\t{f}\n");
+            }
+        };
+        commit(0, &["src/a.rs", "src/b.rs"]);
+        commit(1, &["src/a.rs", "src/b.rs", "src/c.rs"]);
+        commit(2, &["src/a.rs", "src/b.rs", "src/c.rs"]);
+        commit(3, &["src/a.rs", "src/d.rs"]);
+        commit(4, &["src/a.rs", "src/d.rs", "src/e.rs"]);
+        commit(5, &["src/d.rs", "src/e.rs"]);
+        let wide: Vec<String> = (0..41).map(|i| format!("src/w{i}.rs")).collect();
+        let mut all: Vec<&str> = wide.iter().map(String::as_str).collect();
+        all.push("src/a.rs");
+        commit(6, &all);
+        commit(7, &all);
+        log
+    }
+
+    #[test]
+    fn one_ranking_serves_blast_radius_and_check_diff() {
+        let atlas = parse_git_numstat("r", "/nonexistent", &history());
+        let one = |f: &str| HashSet::from([f.to_string()]);
+        let rank = |t: &HashSet<String>, min| -> Vec<(String, u32)> {
+            rank_co_changes(&atlas, t, min).into_iter().map(|o| (o.file, o.score)).collect()
+        };
+        let s = |f: &str, n: u32| (f.to_string(), n);
+        // Score descending, then path; the two 41-file commits contribute nothing.
+        assert_eq!(rank(&one("src/a.rs"), 1), [s("src/b.rs", 3), s("src/c.rs", 2), s("src/d.rs", 2)]);
+        // Scores add across touched files, and touched files are never suggested.
+        let both = HashSet::from(["src/a.rs".to_string(), "src/e.rs".to_string()]);
+        assert_eq!(rank(&both, 1), [s("src/d.rs", 4), s("src/b.rs", 3), s("src/c.rs", 2)]);
+        let top = &rank_co_changes(&atlas, &both, 1)[0];
+        assert_eq!(top.drivers, [s("src/a.rs", 2), s("src/e.rs", 2)]);
+        assert_eq!(rank(&one("src/a.rs"), 3), [s("src/b.rs", 3)]);
+        assert!(rank(&one("src/nope.rs"), 1).is_empty());
+        // Same atlas from the same log, every time (pairs used to leave a hash map unordered).
+        for _ in 0..8 {
+            let again = parse_git_numstat("r", "/nonexistent", &history());
+            assert_eq!(again.file_co_changes, atlas.file_co_changes);
+        }
+        assert!(atlas.file_co_changes.windows(2).all(|w| w[0].2 >= w[1].2));
+    }
+
+    #[test]
+    fn the_cli_commands_agree_on_a_real_repository() {
+        let root = fresh("rank-cli");
+        git(&root, &["init", "-q", "-b", "main"]);
+        for (i, files) in [vec!["a", "b"], vec!["a", "b", "c"], vec!["a", "c"], vec!["a", "b"]].iter().enumerate() {
+            for f in files {
+                write(&root, &format!("src/{f}.rs"), &format!("// {i}\n"));
+            }
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "c"]);
+        }
+        write(&root, "src/a.rs", "// touched\n");
+        git(&root, &["commit", "-qam", "touch a"]);
+        let atlas = index_git_repo(&root, 50).unwrap();
+        let blast = query::blast_radius(&atlas, "src/a.rs").unwrap();
+        let (check, _) = digest_check_diff_json(&atlas, "HEAD~1", 1).unwrap();
+        let from_blast: Vec<(String, u64)> = blast["file_co_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x[0].as_str().unwrap().to_string(), x[1].as_u64().unwrap()))
+            .collect();
+        let from_check: Vec<(String, u64)> = check["omens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x["file"].as_str().unwrap().to_string(), x["score"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(from_blast, [("src/b.rs".to_string(), 3), ("src/c.rs".to_string(), 2)]);
+        assert_eq!(from_blast, from_check);
+    }
+}

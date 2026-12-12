@@ -219,6 +219,9 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
     out
 }
 
+/// The cycle gate reads `atlas.static_deps` only: a cycle that closes through a
+/// `[dev-dependencies]` edge is legal in Cargo and is not reported.
+///
 /// Evaluate hard architectural gates (crate cycles, non-dev `test-support` leaks)
 /// and soft co-change omens (`u not in delta`, ranked by `sum_{t in delta} co_commits(t, u)`
 /// for arches with `weight >= min_weight`) for `git diff --name-only <base>...HEAD`.
@@ -299,83 +302,45 @@ pub fn digest_check_diff_json(
         }
     }
 
-    // 3. Hard gate B: zero `test-support` in non-dev `[dependencies]` of any Cargo.toml.
+    // 3. Hard gate B: no `test-support` crate or feature in a table that ships. Dev tables
+    //    are exempt; build and target-specific tables are not.
     let mut test_support_leaks: Vec<String> = Vec::new();
-    let mut cargo_files: Vec<std::path::PathBuf> = Vec::new();
-    let root_cargo = repo_root.join("Cargo.toml");
-    if root_cargo.is_file() {
-        cargo_files.push(root_cargo);
-    }
-    if let Ok(entries) = std::fs::read_dir(repo_root.join("crates")) {
-        for entry in entries.flatten() {
-            let c = entry.path().join("Cargo.toml");
-            if c.is_file() {
-                cargo_files.push(c);
-            }
-        }
-    }
-    for cargo in cargo_files {
-        let dir_name = cargo
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if dir_name.contains("test-support") {
+    for (key, cargo) in crate::repo::cargo_manifests(repo_root) {
+        if key.contains("test-support") {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&cargo) {
-            let mut section = "";
-            for (idx, line) in text.lines().enumerate() {
-                let s = line.trim();
-                if s.starts_with('[') && s.ends_with(']') {
-                    section = s;
-                } else if section == "[dependencies]" && s.contains("test-support") {
-                    let rel = cargo
-                        .strip_prefix(repo_root)
-                        .unwrap_or(&cargo)
-                        .display()
-                        .to_string();
-                    test_support_leaks.push(format!("{rel}:{}", idx + 1));
-                }
+        let Ok(text) = std::fs::read_to_string(&cargo) else {
+            continue;
+        };
+        let mut ships = false;
+        for (idx, line) in text.lines().enumerate() {
+            let s = line.trim();
+            let hit = if s.starts_with('[') {
+                let parsed = crate::repo::dep_section(s);
+                ships = parsed.is_some_and(|(kind, _)| kind != crate::repo::DepKind::Dev);
+                ships && parsed.and_then(|p| p.1).is_some_and(|name| name.contains("test-support"))
+            } else {
+                ships && !s.starts_with('#') && s.contains("test-support")
+            };
+            if hit {
+                let rel = cargo.strip_prefix(repo_root).unwrap_or(&cargo).display().to_string();
+                test_support_leaks.push(format!("{rel}:{}", idx + 1));
             }
         }
     }
 
-    // 4. Soft Co-Change Advisory (omens): untouched files u ∉ Δ with co_commits >= min_weight.
-    let mut scores: HashMap<&str, u32> = HashMap::new();
-    let mut drivers: HashMap<&str, Vec<(&str, u32)>> = HashMap::new();
-    for (a, b, w) in &atlas.file_co_changes {
-        if *w < min_weight {
-            continue;
-        }
-        let a_in = touched.contains(a);
-        let b_in = touched.contains(b);
-        if a_in && !b_in {
-            *scores.entry(b.as_str()).or_insert(0) += *w;
-            drivers.entry(b.as_str()).or_default().push((a.as_str(), *w));
-        } else if b_in && !a_in {
-            *scores.entry(a.as_str()).or_insert(0) += *w;
-            drivers.entry(a.as_str()).or_default().push((b.as_str(), *w));
-        }
-    }
-    let mut ranked: Vec<(&str, u32)> = scores.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    ranked.truncate(8);
-    let omens: Vec<Value> = ranked
+    // 4. Soft co-change advisory, from the same ranking `scry query blast-radius` uses.
+    let omens: Vec<Value> = crate::repo::rank_co_changes(atlas, &touched, min_weight)
         .into_iter()
-        .map(|(file, score)| {
-            let mut drv = drivers.remove(file).unwrap_or_default();
-            drv.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-            drv.truncate(4);
-            let drv_json: Vec<Value> = drv
-                .into_iter()
+        .take(8)
+        .map(|o| {
+            let drivers: Vec<Value> = o
+                .drivers
+                .iter()
+                .take(4)
                 .map(|(t, w)| json!({ "touched": t, "co_commits": w }))
                 .collect();
-            json!({
-                "file": file,
-                "score": score,
-                "drivers": drv_json,
-            })
+            json!({ "file": o.file, "score": o.score, "drivers": drivers })
         })
         .collect();
 

@@ -276,24 +276,13 @@ pub fn blast_radius(atlas: &RepoAtlas, file: &str) -> Result<Value, String> {
             .map(|m| &m.name)
             .collect::<BTreeSet<_>>()
     };
-    let mut cochange: Vec<_> = atlas
-        .file_co_changes
-        .iter()
-        .filter_map(|(a, b, w)| {
-            let peer = if a == file {
-                b
-            } else if b == file {
-                a
-            } else {
-                return None;
-            };
-            Some((peer, *w))
-        })
+    let cochange: Vec<_> = crate::repo::rank_co_changes(atlas, &HashSet::from([file.to_string()]), 1)
+        .into_iter()
+        .map(|o| (o.file, o.score))
         .collect();
-    cochange.sort_by_key(|(p, w)| (std::cmp::Reverse(*w), *p));
     Ok(
         json!({"file":file,"module":name,"commits":atlas.frames.len(),"direct_static":names(&r.direct_static),
-        "transitive_static":names(&r.transitive_static),"cochange_ghosts":names(&r.cochange_ghosts),"file_co_changes":cochange}),
+        "transitive_static":names(&r.transitive_static),"dev_dependents":names(&r.dev_dependents),"cochange_ghosts":names(&r.cochange_ghosts),"file_co_changes":cochange}),
     )
 }
 

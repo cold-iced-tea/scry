@@ -60,11 +60,18 @@ pub struct RepoAtlas {
     pub name: String,
     pub path: String,
     pub frames: Vec<CommitFrame>,
-    /// Real static dependency edges `(from_module_name, to_module_name)` parsed from Cargo.toml.
+    /// Static dependency edges `(from_module_name, to_module_name)` from the `[dependencies]`
+    /// and `[build-dependencies]` tables of each Cargo.toml (target-specific tables included).
+    /// These are crate-level edges; Scry does not resolve `use`/`mod` paths between files.
     pub static_deps: Vec<(String, String)>,
+    /// Edges that exist only through `[dev-dependencies]`. Kept apart because Cargo allows a
+    /// dev-dependency cycle and because they do not ship in the dependent crate.
+    pub dev_deps: Vec<(String, String)>,
     /// Public symbols (`fn`, `struct`, `enum`) per relative file path for close-up Semantic LOD.
     pub file_symbols: HashMap<String, Vec<String>>,
-    /// Top file-to-file co-change pairs `(file_a, file_b, co_commits)` folded across git renames.
+    /// File pairs changed together in at least two commits of at most
+    /// [`CO_CHANGE_MAX_COMMIT_FILES`] files, `(file_a, file_b, co_commits)` with `file_a <
+    /// file_b`, heaviest first then by path, at most [`CO_CHANGE_MAX_PAIRS`] of them.
     pub file_co_changes: Vec<(String, String, u32)>,
     /// Deterministic Hilbert-seeded Power-Diagram Voronoi floor (zero reflow across all commits!).
     pub voronoi_cells: Vec<VoronoiCell>,
@@ -147,8 +154,9 @@ pub struct RepoFlyFrame {
     pub selected_file: Option<usize>,
 }
 
-/// Pre-Flight Blast-Radius Forecast computed in `<50 µs` when simulating a breaking API change
-/// in `source_id` (`Alt-Click` or `X` in `scry repo`).
+/// Which modules a breaking change in `source_id` can reach (`Alt-Click` or `X` in `scry repo`).
+/// Reverse reachability over crate-level Cargo edges plus co-change; measured at 1.5–39 µs for
+/// 12–240 modules (`docs/pressure.md`).
 #[derive(Debug, Clone, Default)]
 pub struct RepoBlastReport {
     pub source_id: usize,
@@ -156,7 +164,10 @@ pub struct RepoBlastReport {
     pub direct_static: HashSet<usize>,
     /// Crates depending on `source_id` transitively (e.g. through a facade like `crates/grep`).
     pub transitive_static: HashSet<usize>,
-    /// Crates with ZERO static dependency on `source_id` that historically co-mutated with it!
+    /// Crates whose only path to `source_id` or to one of its static dependents is a
+    /// `[dev-dependencies]` edge: their tests can break, their shipped code cannot.
+    pub dev_dependents: HashSet<usize>,
+    /// Crates with no static or dev dependency on `source_id` that changed in the same commits.
     pub cochange_ghosts: HashSet<usize>,
 }
 
@@ -165,6 +176,7 @@ impl RepoBlastReport {
         id == self.source_id
             || self.direct_static.contains(&id)
             || self.transitive_static.contains(&id)
+            || self.dev_dependents.contains(&id)
             || self.cochange_ghosts.contains(&id)
     }
 }
@@ -220,6 +232,22 @@ pub fn compute_repo_blast_radius(
             }
         }
     }
+    // 2b. Dev-only dependents of the source or of anything it reaches.
+    for (from, to) in &atlas.dev_deps {
+        if let (Some(&u), Some(&v)) = (name_to_id.get(from.as_str()), name_to_id.get(to.as_str())) {
+            static_pairs.insert((u.min(v), u.max(v)));
+            let hit = v == source_id
+                || rep.direct_static.contains(&v)
+                || rep.transitive_static.contains(&v);
+            if hit
+                && u != source_id
+                && !rep.direct_static.contains(&u)
+                && !rep.transitive_static.contains(&u)
+            {
+                rep.dev_dependents.insert(u);
+            }
+        }
+    }
     // 3. Hidden Co-Change Ghost targets (zero static edge, but historically co-mutated!).
     for c in &commit.couplings {
         let peer = if c.a == source_id {
@@ -234,6 +262,7 @@ pub fn compute_repo_blast_radius(
             if !static_pairs.contains(&pair)
                 && !rep.direct_static.contains(&p)
                 && !rep.transitive_static.contains(&p)
+                && !rep.dev_dependents.contains(&p)
                 && commit.modules.get(p).is_some_and(|m| m.loc > 0)
             {
                 rep.cochange_ghosts.insert(p);
@@ -241,6 +270,58 @@ pub fn compute_repo_blast_radius(
         }
     }
     rep
+}
+
+/// Commits touching more files than this (format passes, mass renames) add no file pairs.
+pub const CO_CHANGE_MAX_COMMIT_FILES: usize = 40;
+/// Upper bound on retained file pairs.
+pub const CO_CHANGE_MAX_PAIRS: usize = 20_000;
+
+/// One untouched file that history says tends to change with the touched ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoChangeOmen {
+    pub file: String,
+    /// Sum over touched files of the commits both changed in.
+    pub score: u32,
+    /// The touched files behind the score, heaviest first.
+    pub drivers: Vec<(String, u32)>,
+}
+
+/// The one co-change ranking, shared by `scry query blast-radius` and `scry dom check-diff`.
+///
+/// For every file `u` outside `touched`, `score(u) = Σ_{t ∈ touched} co_commits(t, u)` over
+/// pairs with `co_commits ≥ min_weight`. Order: score descending, then path ascending, so the
+/// result is a function of the atlas alone. It is a raw co-occurrence count: no normalisation
+/// for how often either file changes, and no static-import signal.
+pub fn rank_co_changes(
+    atlas: &RepoAtlas,
+    touched: &HashSet<String>,
+    min_weight: u32,
+) -> Vec<CoChangeOmen> {
+    let mut by_file: BTreeMap<&str, Vec<(&str, u32)>> = BTreeMap::new();
+    for (a, b, w) in &atlas.file_co_changes {
+        if *w < min_weight {
+            continue;
+        }
+        match (touched.contains(a), touched.contains(b)) {
+            (true, false) => by_file.entry(b).or_default().push((a, *w)),
+            (false, true) => by_file.entry(a).or_default().push((b, *w)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<CoChangeOmen> = by_file
+        .into_iter()
+        .map(|(file, mut drivers)| {
+            drivers.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(y.0)));
+            CoChangeOmen {
+                file: file.to_string(),
+                score: drivers.iter().map(|d| d.1).sum(),
+                drivers: drivers.into_iter().map(|(f, w)| (f.to_string(), w)).collect(),
+            }
+        })
+        .collect();
+    out.sort_by(|x, y| y.score.cmp(&x.score).then_with(|| x.file.cmp(&y.file)));
+    out
 }
 
 pub(crate) fn module_for_path(rel_path: &str) -> String {
@@ -438,7 +519,7 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         touched_files.sort();
         touched_files.dedup();
         // Skip mega-commits (>40 files, e.g. repo-wide renames/format passes) for file-level co-change signal.
-        if touched_files.len() <= 40 {
+        if touched_files.len() <= CO_CHANGE_MAX_COMMIT_FILES {
             for i in 0..touched_files.len() {
                 for j in (i + 1)..touched_files.len() {
                     let key = (touched_files[i].clone(), touched_files[j].clone());
@@ -545,14 +626,17 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         .filter(|(_, w)| *w >= 2)
         .map(|((a, b), w)| (a, b, w))
         .collect();
-    file_co_changes.sort_by_key(|x| std::cmp::Reverse(x.2));
-    file_co_changes.truncate(500);
+    // The pairs come out of a hash map: without the path tie-break, which pairs survive the
+    // cap (and so what `blast-radius` reports) changed from run to run.
+    file_co_changes.sort_by(|x, y| y.2.cmp(&x.2).then_with(|| (&x.0, &x.1).cmp(&(&y.0, &y.1))));
+    file_co_changes.truncate(CO_CHANGE_MAX_PAIRS);
 
     RepoAtlas {
         name: name.to_string(),
         path: path.to_string(),
         frames,
         static_deps: Vec::new(),
+        dev_deps: Vec::new(),
         file_symbols: HashMap::new(),
         file_co_changes,
         voronoi_cells,
@@ -610,7 +694,60 @@ fn scan_file_symbols(repo_path: &Path, latest: &CommitFrame) -> HashMap<String, 
 /// Scan `Cargo.toml` manifests in a workspace to extract real crate-to-crate dependency edges,
 /// resolving both `[package] name = "..."` and relative `{ path = "../..." }` dependencies
 /// as well as root `[[bin]] path = "crates/<dir>/..."` targets (e.g. `ripgrep`).
-fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
+/// Which Cargo table a dependency was declared in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepKind {
+    Normal,
+    Build,
+    Dev,
+}
+
+/// Classify a Cargo.toml table header. `[dependencies]`, `[target.'cfg(unix)'.dependencies]`
+/// and `[dependencies.foo]` are `Normal` (the last also names the dependency);
+/// `[workspace.dependencies]` only declares versions and is not a dependency of any crate.
+pub fn dep_section(header: &str) -> Option<(DepKind, Option<&str>)> {
+    let inner = header.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.starts_with("workspace.") {
+        return None;
+    }
+    let targeted = inner.starts_with("target.");
+    for (token, kind) in [
+        ("dev-dependencies", DepKind::Dev),
+        ("build-dependencies", DepKind::Build),
+        ("dependencies", DepKind::Normal),
+    ] {
+        let rest = if targeted {
+            let dotted = format!(".{token}");
+            match inner.rfind(&dotted) {
+                // `.dependencies` also ends `.dev-dependencies`; the loop order settles that.
+                Some(at) => &inner[at + 1..],
+                None => continue,
+            }
+        } else {
+            inner
+        };
+        if rest == token {
+            return Some((kind, None));
+        }
+        if let Some(name) = rest.strip_prefix(token).and_then(|r| r.strip_prefix('.')) {
+            return Some((kind, Some(name.trim().trim_matches(|c| c == '"' || c == '\''))));
+        }
+    }
+    None
+}
+
+/// Crate-level dependency edges read from the workspace's manifests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CargoDeps {
+    /// `[dependencies]` and `[build-dependencies]`.
+    pub normal: Vec<(String, String)>,
+    /// `[dev-dependencies]` edges not already in `normal`.
+    pub dev: Vec<(String, String)>,
+}
+
+/// Manifests Scry knows how to find: the root, member crates directly under it, and
+/// `crates/*` and `panels/*`. Returns `(module key, manifest path)`, sorted.
+pub(crate) fn cargo_manifests(repo_path: &Path) -> Vec<(String, std::path::PathBuf)> {
     let mut manifests: Vec<(String, std::path::PathBuf)> = Vec::new();
     let root_toml = repo_path.join("Cargo.toml");
     if root_toml.is_file() {
@@ -658,6 +795,16 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
             }
         }
     }
+    manifests.sort();
+    manifests.dedup();
+    manifests
+}
+
+/// Read crate-level dependency edges with a line scanner (no TOML parser): inline
+/// `name = …` entries and `[dependencies.name]` tables, resolved by `path = "…"` when present
+/// and otherwise by package or directory name. Multi-line inline tables are not understood.
+pub fn discover_cargo_deps(repo_path: &Path) -> CargoDeps {
+    let manifests = cargo_manifests(repo_path);
 
     // Build lookup from crate package name (both dir name and `[package] name = "..."`) -> module key.
     let mut pkg_to_mod: HashMap<String, String> = HashMap::new();
@@ -684,56 +831,86 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
     }
 
     let canon_root = repo_path.canonicalize().ok();
-    let mut edges = Vec::new();
+    let mut deps = CargoDeps::default();
     for (from_mod, toml_path) in &manifests {
         let Ok(text) = std::fs::read_to_string(toml_path) else {
             continue;
         };
         let toml_dir = toml_path.parent().unwrap_or(repo_path);
-        let mut in_deps = false;
+        let by_path = |rel: &str| -> Option<String> {
+            let target = toml_dir.join(rel).canonicalize().ok()?;
+            let stripped = target.strip_prefix(canon_root.as_ref()?).ok()?;
+            let s = stripped.to_string_lossy().replace('\\', "/");
+            Some(module_for_path(&format!("{s}/lib.rs"))).filter(|m| m != "(root)")
+        };
+        let mut found: Vec<(DepKind, String)> = Vec::new();
+        // `Some((kind, in_named_table))` while inside a dependency table.
+        let mut section: Option<(DepKind, bool)> = None;
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') || trimmed.is_empty() {
                 continue;
             }
             if trimmed.starts_with('[') {
-                in_deps = trimmed.contains("dependencies");
-                continue;
-            }
-            if !in_deps || !trimmed.contains('=') {
-                continue;
-            }
-            let dep_key = trimmed.split('=').next().unwrap_or("").trim();
-            // 1. Resolve explicit `{ path = "..." }` relative to this Cargo.toml.
-            let mut resolved_target: Option<String> = None;
-            if let Some(path_pos) = trimmed.find("path") {
-                if let Some(rel) = extract_quoted_value(&trimmed[path_pos..]) {
-                    let joined = toml_dir.join(rel);
-                    if let (Some(ref root_c), Ok(target_c)) = (&canon_root, joined.canonicalize()) {
-                        if let Ok(stripped) = target_c.strip_prefix(root_c) {
-                            let s = stripped.to_string_lossy().replace('\\', "/");
-                            let candidate = module_for_path(&format!("{s}/lib.rs"));
-                            if candidate != "(root)" {
-                                resolved_target = Some(candidate);
-                            }
-                        }
+                let parsed = dep_section(trimmed);
+                section = parsed.map(|(kind, name)| (kind, name.is_some()));
+                if let Some((kind, Some(name))) = parsed {
+                    if let Some(m) = pkg_to_mod.get(name) {
+                        found.push((kind, m.clone()));
                     }
                 }
+                continue;
             }
-            // 2. Fallback to `[package] name` / directory name lookup.
-            if resolved_target.is_none() {
-                resolved_target = pkg_to_mod.get(dep_key).cloned();
+            let Some((kind, named_table)) = section else {
+                continue;
+            };
+            let Some((key, value)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().trim_matches('"');
+            if named_table {
+                // Attribute lines of `[dependencies.name]`.
+                let target = match key {
+                    "path" => extract_quoted_value(trimmed).and_then(by_path),
+                    "package" => extract_quoted_value(trimmed).and_then(|p| pkg_to_mod.get(p).cloned()),
+                    _ => None,
+                };
+                found.extend(target.map(|m| (kind, m)));
+                continue;
             }
-            if let Some(target_mod) = resolved_target {
-                if &target_mod != from_mod
-                    && !edges.iter().any(|e| e == &(from_mod.clone(), target_mod.clone()))
-                {
-                    edges.push((from_mod.clone(), target_mod));
-                }
+            let dep_key = key.split('.').next().unwrap_or(key);
+            let attr = |name: &str| {
+                value.match_indices(name).find_map(|(at, _)| {
+                    let before = value[..at].trim_end();
+                    let boundary = before.ends_with('{') || before.ends_with(',');
+                    let after = value[at + name.len()..].trim_start();
+                    (boundary && after.starts_with('=')).then(|| extract_quoted_value(after)).flatten()
+                })
+            };
+            let target = attr("path")
+                .and_then(by_path)
+                .or_else(|| attr("package").and_then(|p| pkg_to_mod.get(p).cloned()))
+                .or_else(|| pkg_to_mod.get(dep_key).cloned());
+            found.extend(target.map(|m| (kind, m)));
+        }
+        for (kind, target) in &found {
+            let edge = (from_mod.clone(), target.clone());
+            if target != from_mod && *kind != DepKind::Dev && !deps.normal.contains(&edge) {
+                deps.normal.push(edge);
+            }
+        }
+        for (kind, target) in found {
+            let edge = (from_mod.clone(), target);
+            if edge.1 != *from_mod
+                && kind == DepKind::Dev
+                && !deps.normal.contains(&edge)
+                && !deps.dev.contains(&edge)
+            {
+                deps.dev.push(edge);
             }
         }
     }
-    edges
+    deps
 }
 
 fn extract_quoted_value(s: &str) -> Option<&str> {
@@ -782,7 +959,9 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
     if atlas.frames.is_empty() {
         return Err("no commits found in repository".into());
     }
-    atlas.static_deps = discover_cargo_deps(repo_path);
+    let deps = discover_cargo_deps(repo_path);
+    atlas.static_deps = deps.normal;
+    atlas.dev_deps = deps.dev;
     // Hard invariant: only files present in HEAD may contribute to the latest frame's
     // active `top_modules` / `top_files`. Deleted paths belong strictly in `extinct_lots`.
     if let Ok(ls_out) = Command::new("git")
