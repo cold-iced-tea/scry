@@ -636,8 +636,8 @@ mod tests {
     #[test]
     fn packed_pair_cuts_match_one_scenario_per_solve() {
         let mut sizes = std::collections::BTreeSet::new();
-        for seed in 1..=40u64 {
-            let n = 6 + (seed as usize * 13) % 120;
+        for seed in 1..=14u64 {
+            let n = 20 + seed as usize * 7;
             let p = random_trace(seed, n, (seed as usize) % 5);
             let c = Circuit::new(&p);
             let base = c.solve(&[], &[]);

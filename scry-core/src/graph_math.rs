@@ -1,7 +1,9 @@
-//! Pure-Rust graph topology math for TDA Mapper lenses and Holten B-spline bundling:
+//! Pure-Rust graph math for the Mapper Cloud and edge bundles:
 //! - Tarjan SCC condensation + longest-path topological depth (`Y` axis, 0.0 leaves -> 1.0 clients)
-//! - Normalized Graph Laplacian Fiedler vector `v2` (`X` axis, with TF-IDF hub down-weighting)
-//! - Holten cubic B-spline edge bundling (`beta in [0, 1]`) + fixed-length laminar particles
+//! - `v₂`, `v₃` of the normalized graph Laplacian by deflated power iteration with a measured
+//!   residual (`X`, `Z` axes; edges damped by `1 / ln(max degree + 2)`)
+//! - Holten-style straightening of a control polygon toward its chord (`beta in [0, 1]`),
+//!   evaluated as a Bézier curve by de Casteljau (not a B-spline), + fixed-length particles
 
 /// Tarjan's strongly connected components, iteratively: traces and dependency chains can be
 /// hundreds of thousands of nodes deep, far past what the call stack holds.
@@ -105,199 +107,195 @@ pub fn condensation_dag_depths(n: usize, edges: &[(usize, usize)]) -> Vec<f32> {
         .collect()
 }
 
-/// Compute the Normalized Graph Laplacian Fiedler vector `v2` (2nd smallest eigenvector of
-/// `L = I - D^{-1/2} A D^{-1/2}`) with TF-IDF hub down-weighting `w_uv = 1 / ln(deg(v) + 2)`.
+/// Iteration cap for one eigenvector. Reaching it is reported, never hidden.
+pub const SPECTRAL_MAX_ITERS: usize = 2000;
+/// Convergence test: `‖Mv − ρv‖₂ ≤ SPECTRAL_TOL` for unit `v`, `ρ` its Rayleigh quotient.
+pub const SPECTRAL_TOL: f32 = 1e-4;
+
+/// One eigenvector estimate and how good it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eigen {
+    /// Scaled so the largest magnitude is `1.0` (all zero when the graph has no such mode).
+    pub vector: Vec<f32>,
+    /// Rayleigh quotient of the normalized Laplacian `L = I − D^{-1/2} A D^{-1/2}`.
+    pub lambda: f32,
+    /// `‖Lv − λv‖₂` for the unit vector. Small means "an eigenvector of *some* eigenvalue
+    /// near λ": when `λ₂ ≈ λ₃` any unit vector in their span passes, and which one is
+    /// returned depends on the deterministic seed.
+    pub residual: f32,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+/// `v₂` and `v₃` of the normalized Laplacian, with their convergence evidence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spectrum {
+    pub v2: Eigen,
+    pub v3: Eigen,
+}
+
+struct Normalized {
+    adj: Vec<Vec<(usize, f32)>>,
+    inv_sqrt_d: Vec<f32>,
+    /// Unit vector `∝ √deg`: the trivial eigenvector of `M = D^{-1/2} A D^{-1/2}`.
+    phi0: Vec<f32>,
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+impl Normalized {
+    /// Symmetrized adjacency with hub damping `w / ln(max(deg_count) + 2)`.
+    fn new(n: usize, weighted_edges: &[(usize, usize, f32)]) -> Self {
+        let mut deg_count = vec![0usize; n];
+        for &(u, v, _) in weighted_edges {
+            if u < n && v < n && u != v {
+                deg_count[u] += 1;
+                deg_count[v] += 1;
+            }
+        }
+        let mut adj = vec![Vec::<(usize, f32)>::new(); n];
+        let mut deg = vec![0.0_f32; n];
+        for &(u, v, w) in weighted_edges {
+            if u < n && v < n && u != v && w > 0.0 && w.is_finite() {
+                let eff = w / ((deg_count[u].max(deg_count[v]) as f32) + 2.0).ln();
+                adj[u].push((v, eff));
+                adj[v].push((u, eff));
+                deg[u] += eff;
+                deg[v] += eff;
+            }
+        }
+        // An isolated vertex has no row in `M`; give it a zero row rather than a 1/√ε blow-up.
+        let inv_sqrt_d: Vec<f32> =
+            deg.iter().map(|&d| if d > 0.0 { 1.0 / d.sqrt() } else { 0.0 }).collect();
+        let mut phi0: Vec<f32> = deg.iter().map(|&d| d.sqrt()).collect();
+        let norm0 = dot(&phi0, &phi0).sqrt();
+        if norm0 > 0.0 {
+            phi0.iter_mut().for_each(|x| *x /= norm0);
+        }
+        Self { adj, inv_sqrt_d, phi0 }
+    }
+
+    fn apply(&self, v: &[f32]) -> Vec<f32> {
+        (0..v.len())
+            .map(|i| {
+                self.adj[i]
+                    .iter()
+                    .map(|&(j, w)| w * self.inv_sqrt_d[i] * self.inv_sqrt_d[j] * v[j])
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// Power iteration on `M + I` (positive semidefinite, same eigenvectors as `L`), deflated
+    /// against `basis`. Stops on the residual test or at [`SPECTRAL_MAX_ITERS`].
+    fn eigen(&self, basis: &[&[f32]], mut v: Vec<f32>, prev: Option<&[f32]>) -> Eigen {
+        let n = v.len();
+        let deflate = |x: &mut [f32]| {
+            for b in basis {
+                let p = dot(x, b);
+                x.iter_mut().zip(*b).for_each(|(xi, bi)| *xi -= p * bi);
+            }
+        };
+        let unit = |x: &mut [f32]| {
+            let norm = dot(x, x).sqrt();
+            if norm > 1e-12 {
+                x.iter_mut().for_each(|xi| *xi /= norm);
+                true
+            } else {
+                false
+            }
+        };
+        deflate(&mut v);
+        let mut out = Eigen {
+            vector: vec![0.0; n],
+            lambda: 0.0,
+            residual: 0.0,
+            iterations: 0,
+            converged: true,
+        };
+        if !unit(&mut v) {
+            return out; // nothing orthogonal to the basis: no such mode
+        }
+        out.converged = false;
+        for it in 1..=SPECTRAL_MAX_ITERS {
+            let mut mv = self.apply(&v);
+            deflate(&mut mv);
+            let rho = dot(&v, &mv);
+            let residual = mv.iter().zip(&v).map(|(m, x)| (m - rho * x).powi(2)).sum::<f32>().sqrt();
+            out.lambda = 1.0 - rho;
+            out.residual = residual;
+            out.iterations = it;
+            if residual <= SPECTRAL_TOL {
+                out.converged = true;
+                break;
+            }
+            // (M + I) v
+            mv.iter_mut().zip(&v).for_each(|(m, x)| *m += x);
+            if !unit(&mut mv) {
+                break;
+            }
+            v = mv;
+        }
+        // Sign: follow the previous frame when given, else a canonical anchor (the entry of
+        // largest magnitude, lowest index on ties, is positive). An eigenvector's sign is
+        // arbitrary, so without this the axis can mirror between commits.
+        let flip = match prev.filter(|p| p.len() == n && dot(p, &v).abs() > 1e-6) {
+            Some(p) => dot(p, &v) < 0.0,
+            None => {
+                let mut anchor = 0;
+                for i in 1..n {
+                    if v[i].abs() > v[anchor].abs() * (1.0 + 1e-4) {
+                        anchor = i
+                    }
+                }
+                v[anchor] < 0.0
+            }
+        };
+        let max_abs = v.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        if max_abs > 0.0 {
+            let k = if flip { -1.0 } else { 1.0 } / max_abs;
+            v.iter_mut().for_each(|x| *x *= k);
+        }
+        out.vector = v;
+        out
+    }
+}
+
+/// `v₂` and `v₃` of the normalized graph Laplacian `L = I − D^{-1/2} A D^{-1/2}` by deflated
+/// power iteration, each scaled to `[-1, 1]`.
 ///
-/// Returns values normalized to `[-1.0, 1.0]`. Passing `prev` enforces Procrustes sign-locking
-/// (`dot(v2, prev) >= 0`) so subsystems never mirror-flip across commits.
+/// `prev` is the previous frame's `(v₂, v₃)`. Each vector's sign is chosen to agree with it
+/// (a sign lock, not a rotation: when `λ₂ ≈ λ₃` the pair can still rotate within its plane
+/// between frames, and no sign choice can undo that).
+///
+/// On a disconnected graph `λ₂ = 0` and `v₂` separates components rather than cutting one.
+pub fn spectrum(
+    n: usize,
+    weighted_edges: &[(usize, usize, f32)],
+    prev: Option<(&[f32], &[f32])>,
+) -> Spectrum {
+    let g = Normalized::new(n, weighted_edges);
+    // Linear ramp: isolated vertices still get a stable order.
+    let seed2 = (0..n).map(|i| (i as f32 / (n.max(2) - 1) as f32) * 2.0 - 1.0).collect();
+    let v2 = g.eigen(&[&g.phi0], seed2, prev.map(|p| p.0));
+    let norm = dot(&v2.vector, &v2.vector).sqrt();
+    let phi1: Vec<f32> = v2.vector.iter().map(|x| if norm > 0.0 { x / norm } else { 0.0 }).collect();
+    let seed3 = (0..n).map(|i| ((i as f32 + 0.5) * 2.399_963_2).cos()).collect();
+    let v3 = g.eigen(&[&g.phi0, &phi1], seed3, prev.map(|p| p.1));
+    Spectrum { v2, v3 }
+}
+
+/// The Fiedler vector `v₂` alone; see [`spectrum`].
 pub fn fiedler_vector(
     n: usize,
     weighted_edges: &[(usize, usize, f32)],
     prev: Option<&[f32]>,
 ) -> Vec<f32> {
-    if n <= 1 {
-        return vec![0.0; n];
-    }
-
-    let mut deg_count = vec![0usize; n];
-    for &(u, v, _) in weighted_edges {
-        if u < n && v < n && u != v {
-            deg_count[u] += 1;
-            deg_count[v] += 1;
-        }
-    }
-
-    // Build symmetrized TF-IDF weighted adjacency list.
-    let mut adj = vec![Vec::<(usize, f32)>::new(); n];
-    let mut deg = vec![0.0_f32; n];
-    for &(u, v, w) in weighted_edges {
-        if u < n && v < n && u != v && w > 0.0 {
-            let hub_damp = 1.0 / ((deg_count[u].max(deg_count[v]) as f32) + 2.0).ln();
-            let eff = w * hub_damp;
-            adj[u].push((v, eff));
-            adj[v].push((u, eff));
-            deg[u] += eff;
-            deg[v] += eff;
-        }
-    }
-
-    // Dominant eigenvector of normalized adjacency M = D^{-1/2} A D^{-1/2} is phi_0[i] = sqrt(deg[i]).
-    // Second largest eigenvector of M = Fiedler vector v2 of L = I - M!
-    // Use shifted power iteration on (M + I) deflated against phi_0.
-    let mut phi0: Vec<f32> = deg.iter().map(|&d| d.max(1e-6).sqrt()).collect();
-    let norm0: f32 = phi0.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-    for x in &mut phi0 {
-        *x /= norm0;
-    }
-
-    let inv_sqrt_d: Vec<f32> = deg.iter().map(|&d| 1.0 / d.max(1e-6).sqrt()).collect();
-
-    // Deterministic initial guess (spread linearly so isolated nodes still get stable ordering).
-    let mut v: Vec<f32> = (0..n)
-        .map(|i| (i as f32 / (n - 1) as f32) * 2.0 - 1.0)
-        .collect();
-
-    for _ in 0..64 {
-        // Deflate against phi0.
-        let proj: f32 = v.iter().zip(&phi0).map(|(a, b)| a * b).sum();
-        for i in 0..n {
-            v[i] -= proj * phi0[i];
-        }
-        // Apply (M + I) * v.
-        let mut next = vec![0.0_f32; n];
-        for i in 0..n {
-            let mut sum = v[i];
-            for &(j, w) in &adj[i] {
-                sum += w * inv_sqrt_d[i] * inv_sqrt_d[j] * v[j];
-            }
-            next[i] = sum;
-        }
-        // Deflate again and normalize.
-        let proj2: f32 = next.iter().zip(&phi0).map(|(a, b)| a * b).sum();
-        for i in 0..n {
-            next[i] -= proj2 * phi0[i];
-        }
-        let norm: f32 = next.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm < 1e-6 {
-            break;
-        }
-        for x in &mut next {
-            *x /= norm;
-        }
-        v = next;
-    }
-
-    // Procrustes sign lock against previous commit's Fiedler vector.
-    if let Some(p) = prev {
-        if p.len() == n {
-            let dot: f32 = v.iter().zip(p).map(|(a, b)| a * b).sum();
-            if dot < 0.0 {
-                for x in &mut v {
-                    *x = -*x;
-                }
-            }
-        }
-    }
-
-    // Scale to [-1.0, 1.0].
-    let max_abs = v
-        .iter()
-        .map(|x| x.abs())
-        .fold(0.0_f32, f32::max)
-        .max(1e-6);
-    for x in &mut v {
-        *x /= max_abs;
-    }
-    v
-}
-
-/// Compute both the 2nd (Fiedler `v2`, X-axis) and 3rd (`v3`, Z-axis) eigenvectors of the
-/// Normalized Graph Laplacian `L = I - D^{-1/2} A D^{-1/2}`, each scaled to `[-1.0, 1.0]`.
-/// Pulling tight leaf clusters apart along `v3` gives `MAPPER CLOUD` true 3D spectral separation.
-pub fn spectral_v2_v3(
-    n: usize,
-    weighted_edges: &[(usize, usize, f32)],
-) -> (Vec<f32>, Vec<f32>) {
-    let v2 = fiedler_vector(n, weighted_edges, None);
-    if n <= 2 {
-        return (v2, vec![0.0; n]);
-    }
-    let mut deg_count = vec![0usize; n];
-    for &(u, v, _) in weighted_edges {
-        if u < n && v < n && u != v {
-            deg_count[u] += 1;
-            deg_count[v] += 1;
-        }
-    }
-    let mut adj = vec![Vec::<(usize, f32)>::new(); n];
-    let mut deg = vec![0.0_f32; n];
-    for &(u, v, w) in weighted_edges {
-        if u < n && v < n && u != v && w > 0.0 {
-            let hub_damp = 1.0 / ((deg_count[u].max(deg_count[v]) as f32) + 2.0).ln();
-            let eff = w * hub_damp;
-            adj[u].push((v, eff));
-            adj[v].push((u, eff));
-            deg[u] += eff;
-            deg[v] += eff;
-        }
-    }
-    let mut phi0: Vec<f32> = deg.iter().map(|&d| d.max(1e-6).sqrt()).collect();
-    let norm0 = phi0.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-    for x in &mut phi0 {
-        *x /= norm0;
-    }
-    let mut phi1 = v2.clone();
-    let dot01: f32 = phi1.iter().zip(&phi0).map(|(a, b)| a * b).sum();
-    for i in 0..n {
-        phi1[i] -= dot01 * phi0[i];
-    }
-    let norm1 = phi1.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
-    for x in &mut phi1 {
-        *x /= norm1;
-    }
-    let inv_sqrt_d: Vec<f32> = deg.iter().map(|&d| 1.0 / d.max(1e-6).sqrt()).collect();
-
-    // Orthogonal deterministic seed (sin wave) deflated against both phi0 and phi1.
-    let mut v3: Vec<f32> = (0..n)
-        .map(|i| ((i as f32 + 0.5) * 2.399_963_2).cos())
-        .collect();
-    for _ in 0..56 {
-        let p0: f32 = v3.iter().zip(&phi0).map(|(a, b)| a * b).sum();
-        let p1: f32 = v3.iter().zip(&phi1).map(|(a, b)| a * b).sum();
-        for i in 0..n {
-            v3[i] -= p0 * phi0[i] + p1 * phi1[i];
-        }
-        let mut next = vec![0.0_f32; n];
-        for i in 0..n {
-            let mut sum = v3[i];
-            for &(j, w) in &adj[i] {
-                sum += w * inv_sqrt_d[i] * inv_sqrt_d[j] * v3[j];
-            }
-            next[i] = sum;
-        }
-        let p0b: f32 = next.iter().zip(&phi0).map(|(a, b)| a * b).sum();
-        let p1b: f32 = next.iter().zip(&phi1).map(|(a, b)| a * b).sum();
-        for i in 0..n {
-            next[i] -= p0b * phi0[i] + p1b * phi1[i];
-        }
-        let norm = next.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm < 1e-6 {
-            break;
-        }
-        for x in &mut next {
-            *x /= norm;
-        }
-        v3 = next;
-    }
-    let max_abs = v3
-        .iter()
-        .map(|x| x.abs())
-        .fold(0.0_f32, f32::max)
-        .max(1e-6);
-    for x in &mut v3 {
-        *x /= max_abs;
-    }
-    (v2, v3)
+    let g = Normalized::new(n, weighted_edges);
+    let seed = (0..n).map(|i| (i as f32 / (n.max(2) - 1) as f32) * 2.0 - 1.0).collect();
+    g.eigen(&[&g.phi0], seed, prev).vector
 }
 
 /// Holten (2006) spline straightening: interpolates control points toward the straight chord

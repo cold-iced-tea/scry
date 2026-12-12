@@ -43,7 +43,7 @@ pub use voronoi::{
 };
 pub use graph_math::{
     condensation_dag_depths, fiedler_vector, fixed_length_particle, holten_bundle_points,
-    spectral_v2_v3,
+    spectrum, Eigen, Spectrum,
 };
 pub use lean::{
     demo_euclid_ai_search, demo_euclid_human_proof, parse_lean_search_json, parse_lean_source,

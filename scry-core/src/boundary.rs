@@ -73,7 +73,12 @@ pub fn segments_intersect(a1: [f32; 2], b1: [f32; 2], a2: [f32; 2], b2: [f32; 2]
         && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
-/// Exact $O(m)$ PAVA Isotonic Regression + guaranteed-zero-crossing sweep.
+/// Place labels on one rail: hysteretic ordering, $O(m)$ pool-adjacent-violators isotonic
+/// regression for the slot positions, then an all-pairs uncrossing pass.
+///
+/// On return no two leaders properly intersect (tested over all pairs). Leaders that only
+/// touch, or overlap collinearly, are not counted as crossings by [`segments_intersect`].
+/// Labels come back sorted by slot position. The uncrossing pass is $O(m^2)$ per sweep.
 pub fn layout_rail_temporally_stable(
     labels: &mut [RailLabel],
     x_rail: f32,
@@ -173,18 +178,25 @@ pub fn layout_rail_temporally_stable(
         max_y = lbl.y_center - h_slot;
     }
 
-    // 4. Final exact crossing sweep (convex quadrilateral inequality guarantees termination).
-    for _ in 0..labels.len() * 2 {
+    // 4. Uncross every pair, not only neighbours. Two leaders can cross while the label
+    //    between them stays clear of both (its anchor inside the triangle they enclose), and
+    //    clamping against the rail bounds produces exactly that. Exchanging the slots of a
+    //    properly crossing pair strictly shortens the total leader length (triangle
+    //    inequality), so the loop cannot cycle; the pass cap only guards float ties.
+    let m = labels.len();
+    for _ in 0..m * m + 1 {
         let mut crossed = false;
-        for i in 0..labels.len() - 1 {
-            let bi = [x_rail, labels[i].y_center];
-            let bj = [x_rail, labels[i + 1].y_center];
-            if segments_intersect(labels[i].anchor_px, bi, labels[i + 1].anchor_px, bj) {
-                let (yi, yj) = (labels[i].y_center, labels[i + 1].y_center);
-                labels.swap(i, i + 1);
-                labels[i].y_center = yi;
-                labels[i + 1].y_center = yj;
-                crossed = true;
+        for i in 0..m {
+            for j in i + 1..m {
+                let bi = [x_rail, labels[i].y_center];
+                let bj = [x_rail, labels[j].y_center];
+                if segments_intersect(labels[i].anchor_px, bi, labels[j].anchor_px, bj) {
+                    let (yi, yj) = (labels[i].y_center, labels[j].y_center);
+                    labels.swap(i, j);
+                    labels[i].y_center = yi;
+                    labels[j].y_center = yj;
+                    crossed = true;
+                }
             }
         }
         if !crossed {

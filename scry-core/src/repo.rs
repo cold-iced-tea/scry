@@ -1,7 +1,7 @@
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel, RailSide};
 use crate::color::{edge_hex, keycap_patina_colors, oklch_to_hex, PaletteHue};
 use crate::graph_math::{
-    condensation_dag_depths, fixed_length_particle, holten_bundle_points, spectral_v2_v3,
+    condensation_dag_depths, fixed_length_particle, holten_bundle_points, spectrum, Spectrum,
 };
 use crate::scene::{Drawing, Font, Ink, Scene, SceneItem, Target};
 use crate::space::{project, project_poly_target, project_target, Camera, OrbitCamera, LOOK_Y, PLAIN_Y};
@@ -66,6 +66,54 @@ pub struct RepoAtlas {
     pub file_co_changes: Vec<(String, String, u32)>,
     /// Deterministic Hilbert-seeded Power-Diagram Voronoi floor (zero reflow across all commits!).
     pub voronoi_cells: Vec<VoronoiCell>,
+    /// Per-commit `(v₂, v₃)`, filled on first use; see [`RepoAtlas::spectrum_at`].
+    pub(crate) spectra: std::sync::OnceLock<Vec<Spectrum>>,
+}
+
+impl RepoAtlas {
+    /// Static dependencies as module-id pairs, and the weighted graph the Mapper Cloud embeds:
+    /// static edges at 3.0 plus this commit's co-change couplings at `max(0.5, ln weight)`.
+    pub(crate) fn mapper_edges(
+        &self,
+        commit: &CommitFrame,
+    ) -> (Vec<(usize, usize)>, Vec<(usize, usize, f32)>) {
+        let ids: HashMap<&str, usize> =
+            commit.modules.iter().map(|m| (m.name.as_str(), m.id)).collect();
+        let mut dep_edges = Vec::new();
+        let mut weighted = Vec::new();
+        for (from, to) in &self.static_deps {
+            if let (Some(&u), Some(&v)) = (ids.get(from.as_str()), ids.get(to.as_str())) {
+                dep_edges.push((u, v));
+                weighted.push((u, v, 3.0));
+            }
+        }
+        for c in &commit.couplings {
+            weighted.push((c.a, c.b, (c.weight as f32).ln().max(0.5)));
+        }
+        (dep_edges, weighted)
+    }
+
+    /// `(v₂, v₃)` of the Mapper graph at a commit (index clamped to the last frame).
+    ///
+    /// Frames are solved once, oldest first, each sign-locked to the one before it and frame 0
+    /// to a canonical anchor, so the spectral axes do not mirror while scrubbing the timeline.
+    /// Computed from `static_deps` as they are at the first call.
+    pub fn spectrum_at(&self, commit_idx: usize) -> Option<&Spectrum> {
+        let all = self.spectra.get_or_init(|| {
+            let mut out: Vec<Spectrum> = Vec::with_capacity(self.frames.len());
+            for frame in &self.frames {
+                let (_, weighted) = self.mapper_edges(frame);
+                let n = frame.modules.len();
+                let prev = out
+                    .last()
+                    .filter(|p| p.v2.vector.len() == n)
+                    .map(|p| (p.v2.vector.as_slice(), p.v3.vector.as_slice()));
+                out.push(spectrum(n, &weighted, prev));
+            }
+            out
+        });
+        all.get(commit_idx.min(all.len().checked_sub(1)?))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -506,6 +554,7 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         file_symbols: HashMap::new(),
         file_co_changes,
         voronoi_cells,
+        spectra: Default::default(),
     }
 }
 
@@ -1265,27 +1314,17 @@ pub fn layout_repo_fly(
     });
 
     // 1. Compute real Tarjan Condensation-DAG depths (Y) and Fiedler vector (X).
-    let mut name_to_id: HashMap<String, usize> = HashMap::new();
-    for m in &commit.modules {
-        name_to_id.insert(m.name.clone(), m.id);
-    }
-    let mut dep_edges: Vec<(usize, usize)> = Vec::new();
-    let mut weighted_edges: Vec<(usize, usize, f32)> = Vec::new();
-    for (from, to) in &atlas.static_deps {
-        if let (Some(&u), Some(&v)) = (name_to_id.get(from), name_to_id.get(to)) {
-            dep_edges.push((u, v));
-            weighted_edges.push((u, v, 3.0));
-        }
-    }
-    for c in &commit.couplings {
-        weighted_edges.push((c.a, c.b, (c.weight as f32).ln().max(0.5)));
-    }
+    let (dep_edges, _) = atlas.mapper_edges(commit);
 
     let dag_y = condensation_dag_depths(n, &dep_edges);
     let blast_rep = frame
         .blast_source
         .map(|src| compute_repo_blast_radius(atlas, frame.commit_idx, src));
-    let (fiedler_x, spectral_z) = spectral_v2_v3(n, &weighted_edges);
+    let zeros = vec![0.0; n];
+    let (fiedler_x, spectral_z) = atlas
+        .spectrum_at(frame.commit_idx)
+        .filter(|sp| sp.v2.vector.len() == n)
+        .map_or((&zeros, &zeros), |sp| (&sp.v2.vector, &sp.v3.vector));
     let morph = frame.morph.clamp(0.0, 1.0);
 
     // True 3D Spectral Constellation: X = Fiedler v2, Y = DAG Depth, Z = Spectral v3,

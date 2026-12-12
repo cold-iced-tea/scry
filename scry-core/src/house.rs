@@ -781,12 +781,8 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
                 }
             }
         }
-        let mut v2 = fiedler_vector(n, &weighted_edges, None);
-        if v2.iter().find(|&&x| x.abs() > 1e-6).is_some_and(|&x| x < 0.0) {
-            for x in &mut v2 {
-                *x = -*x;
-            }
-        }
+        // `fiedler_vector` fixes the sign canonically (largest-magnitude entry positive).
+        let v2 = fiedler_vector(n, &weighted_edges, None);
         for (local, &rid) in runtime_ids.iter().enumerate() {
             let val = v2.get(local).copied().unwrap_or(0.0);
             rooms[rid].fiedler = val;

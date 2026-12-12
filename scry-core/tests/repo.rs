@@ -223,7 +223,7 @@ fn boundary_labeling_rail_has_zero_leader_crossings() {
 
 #[test]
 fn blast_radius_separates_static_transitive_and_hidden_cochange_ghosts() {
-    use scry_core::{compute_repo_blast_radius, spectral_v2_v3};
+    use scry_core::{compute_repo_blast_radius, spectrum};
 
     let log = "\
 COMMIT|a1|100|init
@@ -254,8 +254,197 @@ COMMIT|b2|200|cochange leaf and tests without static dep
     assert!(rep.cochange_ghosts.contains(&tests));
     assert!(!rep.direct_static.contains(&tests));
 
-    let (v2, v3) = spectral_v2_v3(4, &[(0, 1, 3.0), (1, 2, 3.0), (0, 3, 1.0)]);
+    let sp = spectrum(4, &[(0, 1, 3.0), (1, 2, 3.0), (0, 3, 1.0)], None);
+    assert!(sp.v2.converged && sp.v3.converged);
+    let (v2, v3) = (sp.v2.vector, sp.v3.vector);
     assert_eq!(v2.len(), 4);
     assert_eq!(v3.len(), 4);
     assert!(v3.iter().all(|x| x.is_finite() && x.abs() <= 1.01));
+}
+
+mod spectral {
+    use scry_core::{graph_math::SPECTRAL_TOL, parse_git_numstat, spectrum};
+
+    fn cosine(a: &[f32], b: &[f32]) -> f32 {
+        let d: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        d / (a.iter().map(|x| x * x).sum::<f32>().sqrt() * b.iter().map(|x| x * x).sum::<f32>().sqrt())
+    }
+
+    #[test]
+    fn path_graph_converges_to_the_known_fiedler_value() {
+        // Normalized Laplacian of the path P_n has λ₂ = 1 − cos(π / (n − 1)).
+        let n = 12;
+        let edges: Vec<_> = (1..n).map(|i| (i - 1, i, 1.0)).collect();
+        // Disable hub damping's effect on the comparison: every edge sees the same factor
+        // only if degrees match, so check against the residual instead of the closed form.
+        let sp = spectrum(n, &edges, None);
+        assert!(sp.v2.converged, "{:?}", sp.v2);
+        assert!(sp.v2.residual <= SPECTRAL_TOL);
+        assert!(sp.v2.lambda > 0.0 && sp.v2.lambda < sp.v3.lambda + 1e-3);
+        // One nodal cut: the sign changes exactly once along the path. (The vector is an
+        // eigenvector of the symmetric normalized Laplacian, so entries carry a √degree factor
+        // and the two end vertices are pulled toward zero; it is not monotone.)
+        let v = &sp.v2.vector;
+        assert_eq!(v.windows(2).filter(|w| w[0].signum() != w[1].signum()).count(), 1, "{v:?}");
+    }
+
+    #[test]
+    fn near_degenerate_and_disconnected_graphs_report_honestly() {
+        // A 4-cycle has λ₂ = λ₃ exactly; a slightly perturbed one has λ₂ ≈ λ₃.
+        for w in [1.0, 1.0001, 1.01] {
+            let sp = spectrum(4, &[(0, 1, w), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)], None);
+            assert!(sp.v2.converged && sp.v3.converged, "w={w}: {sp:?}");
+            assert!((sp.v2.lambda - sp.v3.lambda).abs() < 0.05, "w={w}");
+            assert!(cosine(&sp.v2.vector, &sp.v3.vector).abs() < 1e-2, "v2 and v3 stay orthogonal");
+        }
+        // Two components and an isolated vertex: λ₂ = 0 and v₂ separates the components.
+        let sp = spectrum(6, &[(0, 1, 1.0), (1, 2, 1.0), (3, 4, 1.0)], None);
+        assert!(sp.v2.converged && sp.v2.lambda.abs() < 1e-3, "{:?}", sp.v2);
+        let v = &sp.v2.vector;
+        assert!(v.iter().all(|x| x.is_finite()));
+        assert!(v[0].signum() == v[1].signum() && v[1].signum() == v[2].signum());
+        assert_ne!(v[0].signum(), v[3].signum());
+        // Degenerate sizes and weights.
+        for n in 0..3 {
+            let sp = spectrum(n, &[(0, 1, 1.0)], None);
+            assert_eq!(sp.v2.vector.len(), n);
+            assert!(sp.v2.vector.iter().chain(&sp.v3.vector).all(|x| x.is_finite()));
+        }
+        let sp = spectrum(3, &[(0, 1, f32::NAN), (1, 2, f32::INFINITY), (0, 2, -1.0), (0, 9, 1.0)], None);
+        // No usable edge: L = I, every vector is an eigenvector with λ = 1, and the
+        // deterministic seed ordering is returned.
+        assert!(sp.v2.converged && (sp.v2.lambda - 1.0).abs() < 1e-6);
+        assert!(sp.v2.vector.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn sign_is_canonical_and_follows_the_previous_frame() {
+        let edges = [(0, 1, 5.0), (2, 3, 5.0), (1, 2, 0.2), (3, 4, 1.0)];
+        let a = spectrum(5, &edges, None);
+        // Relabelling the vertices in reverse must give the same vector reversed, not negated.
+        let rev: Vec<_> = edges.iter().map(|&(u, v, w)| (4 - u, 4 - v, w)).collect();
+        let b = spectrum(5, &rev, None);
+        let b_back: Vec<f32> = b.v2.vector.iter().rev().copied().collect();
+        assert!(cosine(&a.v2.vector, &b_back) > 0.999, "{:?} vs {:?}", a.v2.vector, b_back);
+        // A negated previous frame flips the result to match it.
+        let neg: Vec<f32> = a.v2.vector.iter().map(|x| -x).collect();
+        let c = spectrum(5, &edges, Some((&neg, &a.v3.vector)));
+        assert!(cosine(&c.v2.vector, &neg) > 0.999);
+        assert!(cosine(&c.v3.vector, &a.v3.vector) > 0.999);
+    }
+
+    #[test]
+    fn spectral_axes_do_not_mirror_across_commits() {
+        // Five modules whose coupling graph drifts a little every commit.
+        let mut log = String::new();
+        let files = ["crates/a/x.rs", "crates/b/x.rs", "crates/c/x.rs", "crates/d/x.rs", "crates/e/x.rs"];
+        for i in 0..40 {
+            log += &format!("COMMIT|h{i}|{i}|c\n");
+            for k in [i % 5, (i + 1) % 5, (i * 3) % 5] {
+                log += &format!("1\t0\t{}\n", files[k]);
+            }
+        }
+        let atlas = parse_git_numstat("r", "/nonexistent", &log);
+        let mut flips = 0;
+        for i in 1..atlas.frames.len() {
+            let (p, q) = (atlas.spectrum_at(i - 1).unwrap(), atlas.spectrum_at(i).unwrap());
+            for (x, y) in [(&p.v2.vector, &q.v2.vector), (&p.v3.vector, &q.v3.vector)] {
+                let c = cosine(x, y);
+                if c.is_finite() && c < -1e-3 {
+                    flips += 1;
+                }
+            }
+        }
+        assert_eq!(flips, 0);
+        // Out-of-range commit indices clamp instead of panicking.
+        assert!(atlas.spectrum_at(usize::MAX).is_some());
+    }
+}
+
+mod rails {
+    use scry_core::{layout_rail_temporally_stable, segments_intersect, RailLabel};
+
+    fn label(i: usize, anchor: [f32; 2], prev_y: f32, prev_rank: usize) -> RailLabel {
+        RailLabel {
+            id: i as u64,
+            text: String::new(),
+            accent_hex: 0,
+            fg_hex: 0,
+            plate_hex: 0,
+            anchor_px: anchor,
+            y_center: anchor[1],
+            prev_y,
+            prev_rank,
+            worth: 1.0,
+        }
+    }
+
+    fn crossings(labels: &[RailLabel], x_rail: f32) -> usize {
+        let mut n = 0;
+        for i in 0..labels.len() {
+            for j in i + 1..labels.len() {
+                n += segments_intersect(
+                    labels[i].anchor_px,
+                    [x_rail, labels[i].y_center],
+                    labels[j].anchor_px,
+                    [x_rail, labels[j].y_center],
+                ) as usize;
+            }
+        }
+        n
+    }
+
+    /// Leaders 0 and 2 cross while the middle anchor sits inside the triangle they enclose, so
+    /// neither adjacent pair crosses: an adjacent-only sweep cannot see it.
+    #[test]
+    fn a_crossing_hidden_between_non_adjacent_leaders_is_removed() {
+        let x_rail = 100.0;
+        let mut labels = vec![
+            label(0, [400.0, 300.0], 100.0, 0),
+            label(1, [130.0, 200.0], 200.0, 1),
+            label(2, [400.0, 100.0], 300.0, 2),
+        ];
+        layout_rail_temporally_stable(&mut labels, x_rail, 0.0, 1000.0, 20.0);
+        assert_eq!(crossings(&labels, x_rail), 0, "{labels:#?}");
+    }
+
+    #[test]
+    fn no_pair_of_leaders_crosses_for_random_and_clamped_rails() {
+        let mut x = 0x2545F4914F6CDD1Du64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f32 / (1u64 << 53) as f32
+        };
+        for case in 0..400 {
+            let m = 1 + (rnd() * 40.0) as usize;
+            let x_rail = 150.0;
+            // Every fourth case squeezes the rail so both clamp passes bind; every fifth
+            // clusters anchors; previous slots and ranks are stale and scrambled.
+            let (lo, hi) = if case % 4 == 0 { (300.0, 300.0 + m as f32 * 13.0) } else { (40.0, 900.0) };
+            let cluster = case % 5 == 0;
+            let mut labels: Vec<RailLabel> = (0..m)
+                .map(|i| {
+                    let ay = if cluster { 400.0 + rnd() * 30.0 } else { rnd() * 1000.0 };
+                    let ax = x_rail + 5.0 + rnd() * 900.0;
+                    label(i, [ax, ay], rnd() * 1000.0, (rnd() * m as f32) as usize)
+                })
+                .collect();
+            for _frame in 0..3 {
+                layout_rail_temporally_stable(&mut labels, x_rail, lo, hi, 26.0);
+                assert_eq!(crossings(&labels, x_rail), 0, "case {case} with {m} labels");
+                let mut ys: Vec<f32> = labels.iter().map(|l| l.y_center).collect();
+                assert!(ys.iter().all(|y| y.is_finite()));
+                ys.sort_by(f32::total_cmp);
+                assert!(ys.windows(2).all(|w| w[1] - w[0] >= 26.0 - 1e-2), "slots overlap in case {case}");
+                // Feed the result back as the next frame's history and jiggle the anchors.
+                for (rank, l) in labels.iter_mut().enumerate() {
+                    l.prev_y = l.y_center;
+                    l.prev_rank = rank;
+                    l.anchor_px[1] += (rnd() - 0.5) * 60.0;
+                }
+            }
+        }
+    }
 }
