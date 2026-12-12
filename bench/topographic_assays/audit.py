@@ -48,32 +48,27 @@ def oracle(kind, text):
     d = json.loads(text)
     if kind == "compact":
         diag = d["diagnostics"]
-        for example in diag["hold_tie_breakers"]["examples"]:
+        for example in diag.get("hold_tie_breakers", {}).get("examples", []):
             for clause in example.get("clauses", []):
                 if "cycle" in clause:
                     ids = clause["cycle"]
                     return [min(ids), sorted(ids), False]
-        targets = diag["resurrection_hazards"]["targets"]
-        # Only revocable anchors have outpost hazards in this corpus.
-        if any(t.startswith("o") for t in targets):
-            return [
-                next((int(t[1:]) for t in targets if t.startswith("n")), -1),
-                [],
-                True,
-            ]
+        for t in d.get("taint", []):
+            if t["roots"]:
+                return [t["roots"][0], [], False]
+        for h in diag.get("expiry_hazards", []):
+            if h["anchors"] and h["revives"]:
+                return [h["anchors"][0], [], True]
+        for loop in d.get("loops", []):
+            ids = loop.get("nodes") or list(range(loop["span"][0], loop["span"][1] + 1))
+            return [min(ids), sorted(ids), False]
     else:
-        for s in d["states"]:
-            if ":trust=external" in s:
-                reached = {s}
-                for _ in d["edges"]:
-                    reached.update(b for a, b in d["edges"] if a in reached)
-                if any(":abstain_if=" in b for b in reached):
-                    return [int(s.split(":")[0]), [], False]
-        for h in d["resurrection_hazards"]:
-            if h["target"].startswith("n") and any(
-                f"{n}:action=write" in d["states"] for n in h["nodes"]
-            ):
-                return [int(h["target"][1:]), [], True]
+        for t in d["taint_roots"]:
+            if t["roots"]:
+                return [t["roots"][0], [], False]
+        for h in d["expiry_hazards"]:
+            if h["anchors"] and any(f"{n}:action=write" in d["states"] for n in h["revives"]):
+                return [h["anchors"][0], [], True]
         if d["beta1_loops"]:
             ids = d["beta1_loops"][0]["vertices"]
             return [min(ids), sorted(ids), False]

@@ -534,3 +534,51 @@ mod lod {
         assert!(near_caps <= near_pills);
     }
 }
+
+mod treemap {
+    use scry_core::{seed_sites_hilbert, solve_voronoi_level, voronoi::AREA_TOLERANCE};
+
+    /// Every cell, not just the total, must land on its target: the smallest module in a
+    /// skewed repository used to come out several times too large.
+    #[test]
+    fn every_cell_reaches_its_target_area() {
+        let rect = [[-1300.0, -900.0], [1300.0, -900.0], [1300.0, 900.0], [-1300.0, 900.0]];
+        for k in [1usize, 2, 3, 12, 60] {
+            let names: Vec<String> = (0..k).map(|i| format!("crates/m{i:03}")).collect();
+            let weights: Vec<f64> = (0..k).map(|i| 12.0 + ((i * 37) % 101) as f64 * 9.0).collect();
+            let mut sites = seed_sites_hilbert(&names, &weights, &rect);
+            let cells = solve_voronoi_level(&rect, &mut sites);
+            assert_eq!(cells.len(), k);
+            let mut total = 0.0;
+            for c in &cells {
+                let target = sites.iter().find(|s| s.uid == c.uid).unwrap().target_area;
+                let rel = (c.area - target).abs() / target;
+                assert!(rel < 2.0 * AREA_TOLERANCE, "k={k}: cell off by {:.1}%", rel * 100.0);
+                assert!(c.polygon.iter().flatten().all(|v| v.is_finite()));
+                total += c.area;
+            }
+            assert!((total - 2600.0 * 1800.0).abs() < 1.0, "cells tile the parent");
+        }
+    }
+
+    #[test]
+    fn degenerate_inputs_do_not_panic_or_produce_nan() {
+        let rect = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let sliver = [[0.0, 0.0], [1e-7, 0.0], [1e-7, 1e-7], [0.0, 1e-7]];
+        let line = [[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]];
+        let names: Vec<String> = (0..5).map(|i| format!("n{i}")).collect();
+        for poly in [&rect[..], &sliver[..], &line[..], &rect[..2], &[]] {
+            for weights in [vec![1.0; 5], vec![0.0; 5], vec![1e12, 1e-12, 1.0, 0.0, -3.0], vec![f64::NAN; 5]] {
+                let mut sites = seed_sites_hilbert(&names, &weights, poly);
+                // Collinear and coincident sites.
+                for (i, s) in sites.iter_mut().enumerate() {
+                    s.pos = [i as f64 * if weights[0] == 0.0 { 0.0 } else { 10.0 }, 50.0];
+                }
+                for c in solve_voronoi_level(poly, &mut sites) {
+                    assert!(c.polygon.iter().flatten().all(|v| !v.is_nan()));
+                    assert!(!c.area.is_nan() && !c.centroid[0].is_nan());
+                }
+            }
+        }
+    }
+}

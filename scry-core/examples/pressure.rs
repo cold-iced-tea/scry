@@ -95,6 +95,109 @@ fn main() -> std::io::Result<()> {
             runs.push(p);
         }
     }
+    // Standalone routines, so every latency quoted in docs and comments has a measurement
+    // behind it. Each figure is the median of seven samples; the microsecond ones time a
+    // batch of 200 calls per sample.
+    println!("standalone routines (release, median of 7):");
+    for rings in [1, 6, 12] {
+        let p = parse(&trace(rings, 192, 0, "held"));
+        let per_call_us = |f: &dyn Fn()| {
+            median_ms(|| {
+                for _ in 0..200 {
+                    f()
+                }
+            }) * 1000.
+                / 200.
+        };
+        let events = scry_core::strand_to_ndjson_events(&p);
+        let stream = || {
+            let mut w = scry_core::LiveWatcher::new("bench", scry_core::WatchConfig::default());
+            events
+                .iter()
+                .map(|l| w.ingest_line(l).map_or(0, |a| a.len()))
+                .sum::<usize>()
+        };
+        println!(
+            "review-{rings} ({} nodes, {} links): beta1 persistence {:.3} ms, one counterfactual {:.1} us, \
+             explain {:.1} us, taint roots {:.1} us, compact digest {:.3} ms, redacted digest {:.3} ms, \
+             watch {:.2} us/event over {} events ({} interrupts)",
+            p.nodes.len(),
+            p.links.len(),
+            median_ms(|| scry_core::compute_beta1_persistence(&p)),
+            per_call_us(&|| {
+                black_box(scry_core::query::counterfactual(&p, &["freeze-lease"]).unwrap());
+            }),
+            per_call_us(&|| {
+                black_box(scry_core::query::explain(&p, "deploy").unwrap());
+            }),
+            per_call_us(&|| {
+                black_box(scry_core::taint_roots(&p));
+            }),
+            median_ms(|| scry_core::digest::compact_digest(&p, None)),
+            median_ms(|| scry_core::digest_trace_redacted_json(&p, None)),
+            median_ms(stream) * 1000. / events.len() as f64,
+            events.len(),
+            stream(),
+        );
+    }
+    // The same routines on a long plain chain, where the all-pairs state-return scan dominates.
+    for n in [250usize, 1000, 4000] {
+        let nodes: Vec<Value> = (0..n)
+            .map(|i| serde_json::json!({"id": i, "step_num": i, "title": format!("step {i} shard{}", i % 97)}))
+            .collect();
+        let p = parse(&serde_json::json!({"format":"scry-trace/1","nodes":nodes,"links":[]}));
+        println!(
+            "chain of {n}: beta1 persistence {:.3} ms, graph + mesh {:.3} ms",
+            median_ms(|| scry_core::compute_beta1_persistence(&p)),
+            median_ms(|| scry_core::Terrain::compute(std::slice::from_ref(&p))),
+        );
+    }
+    // Power-diagram treemap and blast radius, the two repository-side latency claims.
+    for k in [12usize, 60, 240] {
+        let names: Vec<String> = (0..k).map(|i| format!("crates/m{i:03}")).collect();
+        let weights: Vec<f64> = (0..k).map(|i| 12.0 + ((i * 37) % 101) as f64 * 9.0).collect();
+        let poly = [[-1300., -900.], [1300., -900.], [1300., 900.], [-1300., 900.]];
+        let solve = || {
+            let mut sites = scry_core::seed_sites_hilbert(&names, &weights, &poly);
+            scry_core::solve_voronoi_level(&poly, &mut sites)
+        };
+        // Sites come back in Hilbert order, so match each cell to its target by uid.
+        let mut sites = scry_core::seed_sites_hilbert(&names, &weights, &poly);
+        let cells = scry_core::solve_voronoi_level(&poly, &mut sites);
+        let errs: Vec<(f64, f64)> = cells
+            .iter()
+            .map(|c| {
+                let target = sites.iter().find(|s| s.uid == c.uid).map_or(f64::NAN, |s| s.target_area);
+                ((c.area - target).abs(), target)
+            })
+            .collect();
+        let l1 = 0.5 * errs.iter().map(|e| e.0).sum::<f64>() / (2600.0 * 1800.0);
+        let worst = errs.iter().map(|e| e.0 / e.1).fold(0.0, f64::max);
+        let mut log = String::new();
+        for i in 0..k {
+            log += &format!("COMMIT|h{i}|{i}|c\n5\t0\tcrates/m{i:03}/src/lib.rs\n5\t0\tcrates/m{:03}/src/lib.rs\n", (i * 7 + 1) % k);
+        }
+        let mut atlas = scry_core::parse_git_numstat("bench", "/nonexistent", &log);
+        atlas.static_deps = (1..k).map(|i| (format!("crates/m{i:03}"), format!("crates/m{:03}", i / 2))).collect();
+        let blast_us = median_ms(|| {
+            for _ in 0..200 {
+                black_box(scry_core::compute_repo_blast_radius(&atlas, k - 1, 0));
+            }
+        }) * 1000.
+            / 200.;
+        println!(
+            "{k} modules: voronoi solve {:.3} ms (normalized L1 area error {:.2}%, worst single cell {:.1}%), blast radius {:.1} us, \
+             per-commit spectra for {k} frames {:.3} ms",
+            median_ms(solve),
+            l1 * 100.,
+            worst * 100.,
+            blast_us,
+            median_ms(|| {
+                let fresh = scry_core::parse_git_numstat("bench", "/nonexistent", &log);
+                fresh.spectrum_at(0).map(|s| s.v2.iterations)
+            }),
+        );
+    }
     for n in [16, 64, 128, 256] {
         let batch = &runs[runs.len() - n..];
         println!(

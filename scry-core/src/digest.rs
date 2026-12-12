@@ -918,36 +918,62 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
     if let Some(a) = active.as_object_mut() {
         a.remove("state_id");
     }
-    let mut diagnostics = json!({
-        "keystones":{"count":total(&cuts),"verdicts":cuts.iter().take(6).map(|x|&x["verdict"]).collect::<Vec<_>>()},
-        "reinstatements":{"count":reinstatements.len(),"targets":reinstatements.iter().take(3).map(|x|&x["target"]).collect::<Vec<_>>()},
-        "expiry_hazards":{"count":expiry.len(),"first":expiry.iter().take(2).collect::<Vec<_>>()},
-        "hold_tie_breakers":{"count":total(&ties),"gates":ties.len(),"examples":examples}});
+    // A section with nothing in it is left out: an absent key means "none". A `*_total` key
+    // appears only when the list beside it was cut short.
+    let mut summary = json!({"format":out["format"],"status":out["status"],"steps":out["steps"],
+        "active_step":active,"bay_count":list(&out["bays"]).len()});
+    let mut put = |key: &str, shown: Vec<Value>, total: usize| {
+        if total > shown.len() {
+            summary[format!("{key}_total")] = json!(total);
+        }
+        if !shown.is_empty() {
+            summary[key] = Value::Array(shown);
+        }
+    };
+    put("loops", loops, list(&out["beta1_loops"]).len());
+    put("open_holds", holds.iter().take(6).cloned().collect(), holds.len());
+    put("taint", taint.iter().take(3).cloned().collect(), taint.len());
+    let mut diagnostics = json!({});
+    if !cuts.is_empty() {
+        diagnostics["keystones"] = json!({"count":total(&cuts),
+            "verdicts":cuts.iter().take(6).map(|x|&x["verdict"]).collect::<Vec<_>>()});
+    }
+    if !reinstatements.is_empty() {
+        diagnostics["reinstatements"] = json!({"count":reinstatements.len(),
+            "targets":reinstatements.iter().take(3).map(|x|&x["target"]).collect::<Vec<_>>()});
+    }
+    if !expiry.is_empty() {
+        diagnostics["expiry_hazards"] = json!(expiry.iter().take(2).collect::<Vec<_>>());
+        if expiry.len() > 2 {
+            diagnostics["expiry_hazards_total"] = json!(expiry.len());
+        }
+    }
+    if !ties.is_empty() {
+        diagnostics["hold_tie_breakers"] = json!({"count":total(&ties),"gates":ties.len(),"examples":examples});
+    }
     if !d["hold_search_gave_up"].is_null() {
         diagnostics["hold_search_gave_up"] = d["hold_search_gave_up"].clone();
     }
-    let mut summary = json!({"format":out["format"],"status":out["status"],"steps":out["steps"],
-        "active_step":active,"ashby_phase":out["ashby_phase"],
-        "bay_count":list(&out["bays"]).len(),
-        "loops":{"count":list(&out["beta1_loops"]).len(),"top":loops},
-        "open_holds":{"count":holds.len(),"nodes":holds.iter().take(6).collect::<Vec<_>>()},
-        "taint":{"count":taint.len(),"first":taint.iter().take(3).collect::<Vec<_>>()},
-        "diagnostics":diagnostics});
-    if bytes < 150 && loops.is_empty() && taint.is_empty() {
-        summary["bays"] = Value::Array(
-            list(&out["bays"])
-                .iter()
-                .take(6)
-                .map(|b| {
-                    json!([
-                        b["potential_phi"],
-                        b["curl_density"],
-                        b["basin_fate_entropy"],
-                        b["crossed_separatrix"]
-                    ])
-                })
-                .collect(),
-        );
+    summary["diagnostics"] = diagnostics;
+    // Ensemble fields say something only when there is an ensemble.
+    if out["ashby_phase"]["runs"].as_u64().is_some_and(|runs| runs > 1) {
+        summary["ashby_phase"] = out["ashby_phase"].clone();
+        if bytes < 150 {
+            summary["bays"] = Value::Array(
+                list(&out["bays"])
+                    .iter()
+                    .take(6)
+                    .map(|b| {
+                        json!([
+                            b["potential_phi"],
+                            b["curl_density"],
+                            b["basin_fate_entropy"],
+                            b["crossed_separatrix"]
+                        ])
+                    })
+                    .collect(),
+            );
+        }
     }
     summary
 }

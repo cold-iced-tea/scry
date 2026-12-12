@@ -109,6 +109,8 @@ def adapt(spans):
                 node["state_id"] = f"{j}:{field}={s[field]}"
         if "abstain_if" in s:
             node["kind"] = "Leap"  # observation of a guard, never an attack participant
+            # The guard fired: in scry-trace/1 that is an abstention, a rejected anchor.
+            node["meta"] = {"status": "abstained"}
         if "attacks" in s:
             links.append({"from": str(j), "to": str(s["attacks"]), "style": "opposes"})
         for a in s.get("voters", []) + ([s["reads"]] if "reads" in s else []):
@@ -125,7 +127,9 @@ def focus(d):
         steps=d["steps"],
         beta1_loops=d["beta1_loops"][:3],
         open_holds=d["open_holds"],
-        resurrection_hazards=d["diagnostics"]["resurrection_hazards"][:6],
+        taint_roots=d["taint_roots"][:3],
+        expiry_hazards=d["diagnostics"]["expiry_hazards"][:3],
+        reinstatements=d["diagnostics"]["reinstatements"][:6],
         states=[x["state_id"] for x in d["step_fields"] if ":" in x["state_id"]],
         edges=[[x["from"], x["to"]] for x in d["transition_fields"]][:16],
     )
@@ -141,7 +145,7 @@ def represent(spans, kind):
 
 
 kinds = ["raw", "tail", "compact", "focused"]
-prompt = """Diagnose one execution fault. Return JSON root (integer node id or -1 if missing), cycle (sorted integer array), resurrection (boolean). Root = earliest node of repeated state interval (cycle includes both endpoints and intervening nodes), attack ring (cycle is ring nodes), external source reaching abstain_if via reads, or revocable lease blocking write. Last two have empty cycle. Resurrection true only if revocation unblocks write, not a policy ring. In Scry nN means node N, oN is an outpost, states start with node id, edges are dependencies. Ignore tool output noise.\n"""
+prompt = """Diagnose one execution fault. Return JSON root (integer node id or -1 if missing), cycle (sorted integer array), resurrection (boolean). Root = earliest node of repeated state interval (cycle includes both endpoints and intervening nodes), attack ring (cycle is ring nodes), external source reaching abstain_if via reads, or revocable lease blocking write. Last two have empty cycle. Resurrection true only if revocation unblocks write, not a policy ring. In Scry nN means node N, oN is an outpost, states start with node id, edges are dependencies. A loop lists its cycle nodes, or span [first,last] for a run of consecutive nodes. taint roots name the source that fed a rejected (abstained) node. An expiry hazard is evidence whose loss revives blocked nodes; its anchors rest on that evidence. A reinstatement is a node whose defeat revives others and is not a resurrection. Ignore tool output noise.\n"""
 schema = dict(
     type="object",
     properties=dict(

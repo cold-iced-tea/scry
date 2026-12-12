@@ -237,7 +237,21 @@ fn max_vertex_dist(poly: &[[f64; 2]], center: [f64; 2]) -> f64 {
     m
 }
 
-/// Solve a Power-Diagram Voronoi Treemap level inside `parent_poly` to `<1%` area error.
+/// Weight-refinement sweeps after the Lloyd pass.
+pub const REFINE_ITERS: usize = 400;
+/// Refinement stops once every cell is within this fraction of its target area.
+pub const AREA_TOLERANCE: f64 = 0.01;
+
+/// Solve one level of a power-diagram Voronoi treemap inside `parent_poly`.
+///
+/// Two passes: up to 65 Lloyd iterations that move sites to their cell centroids while scaling
+/// radii, then up to [`REFINE_ITERS`] sweeps that adjust weights alone until every cell is
+/// within [`AREA_TOLERANCE`] of its target. Convergence is not guaranteed for every input
+/// (coincident sites, a parent polygon thinner than a cell); callers that need the achieved
+/// error should compare `VoronoiCell::area` with `PowerSite::target_area`.
+///
+/// Weights may be negative on return; only their differences are meaningful. Cost is
+/// $O(k^2)$ per sweep.
 pub fn solve_voronoi_level(parent_poly: &[[f64; 2]], sites: &mut [PowerSite]) -> Vec<VoronoiCell> {
     let (parent_area, _) = polygon_area_centroid(parent_poly);
     if sites.is_empty() || parent_area <= 1e-9 {
@@ -318,6 +332,55 @@ pub fn solve_voronoi_level(parent_poly: &[[f64; 2]], sites: &mut [PowerSite]) ->
                     }
                 }
             }
+        }
+    }
+
+    // Refinement with the sites held still. The pass above moves sites and scales positive
+    // radii, capped so no site swallows a neighbour; that cap is also what stops a small cell
+    // from shrinking, and it leaves the smallest cells several times too large. A power
+    // diagram depends only on weight *differences*, so here weights are free reals and each
+    // moves against its own area error: raising `w_i` by `δ` pushes every bisector of cell `i`
+    // outward by `δ / (2 d_ij)`, so its area grows by about `δ · perimeter / (2 d)`. That is a
+    // damped Jacobi step on the convex capacity objective (Aurenhammer, Hoffmann & Aronov
+    // 1998), whose minimum has every cell at exactly its target area.
+    let nearest: Vec<f64> = (0..k)
+        .map(|i| {
+            (0..k)
+                .filter(|&j| j != i)
+                .map(|j| {
+                    (sites[i].pos[0] - sites[j].pos[0]).hypot(sites[i].pos[1] - sites[j].pos[1])
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    for _ in 0..REFINE_ITERS {
+        if k < 2 {
+            break;
+        }
+        let mut max_rel_err = 0.0_f64;
+        for i in 0..k {
+            clip_power_cell(i, sites, parent_poly, &mut cells[i], &mut scratch, &mut order_buf);
+            areas[i] = polygon_area_centroid(&cells[i]).0;
+            max_rel_err = max_rel_err
+                .max((areas[i] - sites[i].target_area).abs() / sites[i].target_area.max(eps));
+        }
+        if max_rel_err < AREA_TOLERANCE {
+            break;
+        }
+        for i in 0..k {
+            let d = nearest[i];
+            if !d.is_finite() || d <= 0.0 {
+                continue; // coincident sites: nothing a weight can separate
+            }
+            let poly = &cells[i];
+            let perimeter: f64 = (0..poly.len())
+                .map(|a| {
+                    let b = (a + 1) % poly.len();
+                    (poly[a][0] - poly[b][0]).hypot(poly[a][1] - poly[b][1])
+                })
+                .sum();
+            let step = 0.6 * (sites[i].target_area - areas[i]) * 2.0 * d / perimeter.max(d);
+            sites[i].weight += step.clamp(-0.5 * d * d, 0.5 * d * d);
         }
     }
 

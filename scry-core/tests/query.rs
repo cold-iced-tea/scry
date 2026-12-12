@@ -191,17 +191,25 @@ mod compact_and_redaction {
         let p = parse_scry_trace_json("t", &sentinel_trace().to_string()).unwrap();
         let c = compact_digest(&p, None);
         // The attack ring a -> b -> c -> a, by node index.
-        assert_eq!(c["loops"]["top"][0]["nodes"], json!([0, 1, 2]));
-        assert_eq!(c["loops"]["top"][0]["essential"], true);
+        assert_eq!(c["loops"][0]["nodes"], json!([0, 1, 2]));
+        assert_eq!(c["loops"][0]["essential"], true);
         // The abstained guard (node 3) was fed by c, whose support chain starts at c itself.
-        assert_eq!(c["taint"], json!({"count":1,"first":[{"rejected":3,"roots":[2]}]}));
-        assert_eq!(c["open_holds"], json!({"count":1,"nodes":[5]}));
+        assert_eq!(c["taint"], json!([{"rejected":3,"roots":[2]}]));
+        assert_eq!(c["open_holds"], json!([5]));
         // Two different keys for two different events.
         let d = &c["diagnostics"];
         assert!(d["reinstatements"]["targets"].as_array().unwrap().iter().all(|t| t.as_str().unwrap().starts_with('n')));
         assert!(d["resurrection_hazards"].is_null(), "the conflated key is gone");
-        assert!(d["expiry_hazards"]["count"].is_u64());
         assert!(c["active_step"]["state_id"].is_null());
+        // Nothing to report is reported as nothing: no empty sections, no single-run ensemble.
+        let quiet = json!({"format":"scry-trace/1","nodes":[{"id":"a"},{"id":"b"},{"id":"c","kind":"Qed"}],
+            "links":[{"from":"a","to":"b"},{"from":"b","to":"c"}]});
+        let q = compact_digest(&parse_scry_trace_json("q", &quiet.to_string()).unwrap(), None);
+        // Key order depends on serde_json's `preserve_order` feature, which other workspace
+        // members switch on; compare as a set.
+        let mut keys: Vec<&String> = q.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["active_step", "bay_count", "diagnostics", "format", "status", "steps"]);
     }
 
     #[test]
@@ -214,7 +222,7 @@ mod compact_and_redaction {
         let c = compact_digest(&p, None);
         assert_eq!(
             c["diagnostics"]["expiry_hazards"],
-            json!({"count":1,"first":[{"outpost":"o0","anchors":[1],"revives":[2]}]})
+            json!([{"outpost":"o0","anchors":[1],"revives":[2]}])
         );
         assert_eq!(c["diagnostics"]["reinstatements"], json!({"count":1,"targets":["n1"]}));
     }
