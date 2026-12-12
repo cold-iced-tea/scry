@@ -169,6 +169,8 @@ fn node_tokens(n: &Node) -> HashSet<String> {
     set
 }
 
+/// Token-set Jaccard distance; `1.0` when either set is empty.
+#[cfg(test)]
 fn jaccard_dist(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     if a.is_empty() || b.is_empty() {
         return 1.0;
@@ -180,6 +182,55 @@ fn jaccard_dist(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     } else {
         1.0 - (inter / union)
     }
+}
+
+/// Pairs `(u, t, distance)` with `t - u >= 2` whose token sets are closer than `0.48`.
+///
+/// Uses an inverted index, so only pairs that share a token are visited: the cost is the sum
+/// of squared posting-list lengths, which is still quadratic when every node shares a word
+/// but with a small constant instead of a set intersection per pair.
+fn state_return_edges(tokens: &[HashSet<String>]) -> Vec<(usize, usize, f32)> {
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let mut postings: Vec<Vec<usize>> = Vec::new();
+    let mut shared = vec![0u32; tokens.len()];
+    let mut out = Vec::new();
+    for (t, set) in tokens.iter().enumerate() {
+        let mine: Vec<usize> = set
+            .iter()
+            .map(|tok| {
+                let next = ids.len();
+                *ids.entry(tok.as_str()).or_insert_with(|| {
+                    postings.push(Vec::new());
+                    next
+                })
+            })
+            .collect();
+        let mut seen = Vec::new();
+        for &k in &mine {
+            for &u in &postings[k] {
+                if shared[u] == 0 {
+                    seen.push(u);
+                }
+                shared[u] += 1;
+            }
+        }
+        seen.sort_unstable();
+        for u in seen {
+            let inter = std::mem::take(&mut shared[u]) as f32;
+            if u + 2 > t {
+                continue;
+            }
+            let union = (tokens[u].len() + set.len()) as f32 - inter;
+            let d = 1.0 - inter / union;
+            if d < 0.48 {
+                out.push((u, t, d));
+            }
+        }
+        for k in mine {
+            postings[k].push(t);
+        }
+    }
+    out
 }
 
 /// Extract the exact homologous vertex ring between `u` and `v` in Kruskal forest `adj`
@@ -270,13 +321,8 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
 
     // 3. Implicit state-return edges via Jaccard token similarity (`t - u >= 2`, `d_S < 0.48`).
     let tokens: Vec<HashSet<String>> = proof.nodes.iter().map(node_tokens).collect();
-    for t in 2..n {
-        for u in 0..(t - 1) {
-            let d = jaccard_dist(&tokens[u], &tokens[t]);
-            if d < 0.48 {
-                insert_edge(u, t, d.max(0.05));
-            }
-        }
+    for (u, t, d) in state_return_edges(&tokens) {
+        insert_edge(u, t, d.max(0.05));
     }
 
     // Build sorted edge list (ascending weight, tie-break by smaller temporal span).
@@ -535,4 +581,35 @@ fn sym_diff_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
     out.extend_from_slice(&a[i..]);
     out.extend_from_slice(&b[j..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_state_returns_equal_the_all_pairs_scan() {
+        let mut seed = 11u64;
+        let mut next = |m: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        for n in [0usize, 1, 2, 3, 40, 170] {
+            let tokens: Vec<HashSet<String>> = (0..n)
+                .map(|_| (0..next(6)).map(|_| format!("tok{}", next(9))).collect())
+                .collect();
+            let mut brute = Vec::new();
+            for t in 2..n {
+                for u in 0..t - 1 {
+                    let d = jaccard_dist(&tokens[u], &tokens[t]);
+                    if d < 0.48 {
+                        brute.push((u, t, d));
+                    }
+                }
+            }
+            let mut fast = state_return_edges(&tokens);
+            fast.sort_by_key(|e| (e.1, e.0));
+            assert_eq!(fast, brute, "n = {n}");
+        }
+    }
 }
