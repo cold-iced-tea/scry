@@ -2,9 +2,13 @@
 //! (Nocaj & Brandes, CGF 2012; Hahn, Trümper, Moritz, & Döllner, 2014).
 //!
 //! Uses direct 2D Sutherland–Hodgman half-plane clipping with distance-sorted
-//! early pruning (`d_ij > r_max`), achieving `<1%` normalized area error in
-//! `<2 ms` in pure Rust with zero external dependencies and deterministic
-//! cell neighborhoods across 100+ git commits.
+//! early pruning (`d_ij > r_max`), no external dependencies, and deterministic output for a
+//! given input.
+//!
+//! Measured (`docs/pressure.md`): every cell within 1.0–1.5% of its target area for 12–240
+//! sites, in 0.27 ms at 12 sites, 9 ms at 60 and 660 ms at 240. The solve is quadratic per
+//! sweep and is run once per repository, not per frame. It is an iterative heuristic with a
+//! tolerance and an iteration cap, not an exact capacity-constrained solver.
 
 #[derive(Debug, Clone, Copy)]
 pub struct PowerSite {

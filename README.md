@@ -8,17 +8,17 @@ Built from first principles on perceptual science and computational geometry —
 
 ### 1. Vitrification Terrain (`scry repo [PATH]`)
 Interactive 3D/4D codebase terrain built directly from Git history and workspace manifests:
-- **Hilbert-Seeded Power-Diagram Voronoi Floor** (Nocaj & Brandes 2012; Hahn et al. 2014) — `<1%` area error and **0% layout reflow** across 100+ commits; deleted crates stay in place as recessed dark fossils.
+- **Hilbert-Seeded Power-Diagram Voronoi Floor** (Nocaj & Brandes 2012; Hahn et al. 2014) — solved once from peak size, so cells do not move while scrubbing commits (each cell within about 1–1.5% of its target area, measured in `docs/pressure.md`); deleted crates stay in place as recessed dark fossils.
 - **95% Dark Basalt Discipline (OKLCH)** — quiet deterministic code rests in low-chroma obsidian so active churn, hotspots, and focused crates ignite pre-attentively in `<200 ms`.
-- **Elevated 3D Holten B-Spline Dependency Arches** + **Co-Change Ghost Arches** — highlights pairs of modules that repeatedly co-mutate in Git despite sharing zero static `Cargo.toml` import.
-- **Temporally Stable PAVA Boundary Labeling Rails** — zero overlapping text and zero leader-line crossings while orbiting.
+- **Elevated 3D Dependency Arches** (Holten-style bundling, drawn as Bézier curves) + **Co-Change Ghost Arches** — highlights pairs of modules that repeatedly co-mutate in Git despite sharing zero static `Cargo.toml` import.
+- **Temporally Stable PAVA Boundary Labeling Rails** — non-overlapping labels and an all-pairs uncrossing sweep for leader lines, with hysteresis to damp jitter while orbiting.
 - **8 px 2-Band Mirrored Horizon Rail** (Heer, Kong, & Agrawala 2009) — scan the entire 4D commit history of your most active modules in one glance.
 - Press `M` to toggle between **Vitrification Terrain** and **Mapper Cloud** (`X` = Normalized Laplacian Fiedler vector, `Y` = Tarjan SCC Condensation DAG depth).
 
 ### 2. 3D/4D Proof & Argumentation Strands (`scry lean [--demo | FILE]`)
 Visualizes Lean 4 `.lean` proofs, AI proof-search traces, and generic `scry-trace/1` JSON (Strong Kleene $K_3$ `unknown` branches, taint quarantines, and Dung abstract argumentation tribunals):
 - **Spore-Style Soft-Jelly Spine Sculpting** — grab and drag any 3D vertebra to bend the spine like warm clay (Gaussian falloff + 60 FPS underdamped spring physics; `R` springs back to rest).
-- **Live Counterfactual "Poison-Pill" Shockwaves** — `Alt-Click` or press `x` on any ground-plane outpost or node to poison it and re-solve the Dung grounded extension + support circuit in `<10 µs` (zero LLM calls). Flipped claims fracture into hollow ghost wireframes, defeated objections resurrect in bright amber, and load-bearing bridge edges light up.
+- **Live Counterfactual "Poison-Pill" Shockwaves** — `Alt-Click` or press `x` on any ground-plane outpost or node to poison it and re-solve the Dung grounded extension + support circuit (4–6 µs measured on ~220-node traces, zero LLM calls). Flipped claims fracture into hollow ghost wireframes, defeated objections resurrect in bright amber, and load-bearing bridge edges light up.
 - **Directed Attack-Cycle Orbital Rings** — odd/even `opposes` cycles (such as Condorcet 3-cycles) open into an equilateral orbital ring with directional chevron arrowheads around the open `Hole`.
 - **14 px 4D Event-Tick Strip** — shows every split, leap, dead end, and open `Hole` across the full timeline.
 
@@ -58,11 +58,17 @@ scry query digest "$t"
 scry query explain "$t" --target 'accept build'
 scry query counterfactual "$t" --poison freeze-lease,signer-a
 scry query keystones "$t" --target 'accept build'
-scry query resurrection-hazards "$t"
+scry query resurrection-hazards "$t"   # {"reinstatements": [...], "expiry_hazards": [...]}
 scry query resolve-hold "$t" --gate gate
 scry query detect-cycles "$t"
 scry query blast-radius . --file scry-core/src/scene.rs
 ```
+
+`scry digest --compact` (and `scry query digest`) is always payload-free: nodes appear by index and no title, tactic, goal state, outpost name or state ID is emitted. It lists persistence loops with their vertices (`nodes`, or `span` for a run of consecutive steps), open Holds, taint roots (the sources feeding each rejected node) and the factored diagnostics; empty sections are omitted, so an absent key means none. Add `--redacted` to `scry dom`, `scry digest` or `scry watch` to strip producer text from the full output and from `scry-interrupt/1` events as well.
+
+Two different things can bring a blocked node back, and they have separate keys. A **reinstatement** is dialectical: defeat this node and the nodes it was blocking are accepted again. An **expiry hazard** is operational: this evidence (for example a lease) can lapse on its own, and when it does the listed `anchors` fall and the `revives` nodes, typically writes, go live.
+
+`scry query blast-radius` and `scry dom check-diff` rank co-changed files with one function: score is the number of commits in which the file changed together with a touched file, summed over touched files, ties broken by path. Commits touching more than 40 files are ignored. Static edges are crate-level, read from Cargo manifests; `[dev-dependencies]` edges are reported separately as `dev_dependents` and do not count toward the cycle gate.
 
 Each command returns one JSON value and calls a function in `scry_core::query`. Trace digests accept `--ensemble DIR`. Repository digests and blast radius accept `--commits N` (default 300). Static dependencies are module-level and historical co-changes also include file pairs. Use `node:ID` or `outpost:ID` for ambiguous producer IDs.
 

@@ -55,6 +55,9 @@ pub struct CommitFrame {
     pub couplings: Vec<Coupling>,
 }
 
+/// Directed dependency edges and weighted undirected edges between module ids.
+pub(crate) type MapperEdges = (Vec<(usize, usize)>, Vec<(usize, usize, f32)>);
+
 #[derive(Debug, Clone)]
 pub struct RepoAtlas {
     pub name: String,
@@ -85,7 +88,7 @@ impl RepoAtlas {
     pub(crate) fn mapper_edges(
         &self,
         commit: &CommitFrame,
-    ) -> (Vec<(usize, usize)>, Vec<(usize, usize, f32)>) {
+    ) -> MapperEdges {
         let ids: HashMap<&str, usize> =
             commit.modules.iter().map(|m| (m.name.as_str(), m.id)).collect();
         let mut dep_edges = Vec::new();
@@ -1426,7 +1429,7 @@ fn module_texton(kind: ModuleKind) -> &'static str {
 /// - **Y:** Condensation DAG topological depth (Tarjan SCC, `0.0` leaves -> `1.0` clients).
 /// - **Dim 4 + 5:** 6 isoluminant OKLCH hues + dual-polarity opaque Lit-Keycap freshness patina.
 /// - **Dim 6 + 7:** Damped screen-space Stevens-corrected (`N=0.70`) keycaps + Julesz textons.
-/// - **Dim 8 + 9:** Holten B-spline bundles (`beta = 0.85 -> 0.25`) + fixed-length laminar particles.
+/// - **Dim 8 + 9:** Holten-style bundles drawn as Bézier curves (`beta = 0.85 -> 0.25`) + fixed-length laminar particles.
 /// - **3-tier semantic LOD** ([`LodTier`]): glyph only below an 18 px badge radius; a name
 ///   caption from 18 px (kept down to 15 px once shown) for modules without a rail label;
 ///   files and symbols for the focused module or the nearest one inside camera depth 820
@@ -1611,7 +1614,7 @@ pub fn layout_repo_fly(
         }
     };
 
-    // 2. Holten B-Spline Dependency Bundles (`beta = 0.85` macro, `0.25` when focused)
+    // 2. Holten-style dependency bundles, Bézier (`beta = 0.85` macro, `0.25` when focused)
     //    + Fixed-Length Laminar Flow Particles (paused when camera is moving!).
     let hub_centroid = [0.0, LOOK_Y + 80.0, 0.0];
     for &(u, v) in &dep_edges {
@@ -2108,10 +2111,11 @@ pub fn layout_repo_fly(
 }
 
 /// `scry` v3 **Vitrification Terrain** Layout:
-/// - **2.5D Hilbert-Seeded Power-Diagram Voronoi Floor** (`<1%` area error, 0% commit-scrub reflow).
+/// - **2.5D Hilbert-seeded power-diagram Voronoi floor**, solved once from peak LOC, so cells
+///   do not move when scrubbing commits (cells within about 1–1.5% of target area, measured).
 /// - **95% Dark Basalt Discipline** (`L ∈ [0.13, 0.26], C ≤ 0.025` for quiet code; active churn &
 ///   focused clusters ignite into high-luminance OKLCH veins).
-/// - **Elevated 3D Holten B-Spline Dependency Arches** + **Pulsing Co-Change Ghost Arches**
+/// - **Elevated 3D dependency arches** (Holten-style, Bézier) + **pulsing co-change ghost arches**
 ///   (git co-mutation with zero static import edge).
 /// - **Temporally Stable Left/Right Boundary Labeling Rails** (Schmitt-trigger + PAVA + 0 crossings).
 pub fn layout_repo_vitrification(
@@ -2502,9 +2506,9 @@ pub fn layout_repo_vitrification(
                 .collect();
             let files: Vec<(String, i64)> = m.top_files.iter().take(24).cloned().collect();
             let fcells = {
-                static FILE_CELLS: std::sync::OnceLock<
-                    std::sync::Mutex<HashMap<(String, usize, usize), std::sync::Arc<Vec<VoronoiCell>>>>,
-                > = std::sync::OnceLock::new();
+                type FileCells = HashMap<(String, usize, usize), std::sync::Arc<Vec<VoronoiCell>>>;
+                static FILE_CELLS: std::sync::OnceLock<std::sync::Mutex<FileCells>> =
+                    std::sync::OnceLock::new();
                 let key = (atlas.path.clone(), frame.commit_idx, m.id);
                 let map = FILE_CELLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
                 let cached = map.lock().ok().and_then(|g| g.get(&key).cloned());
@@ -3184,7 +3188,7 @@ pub fn layout_repo_vitrification(
         }
     };
 
-    // 4. Elevated 3D Holten B-Spline Dependency Arches over the Voronoi floor.
+    // 4. Elevated 3D dependency arches (Holten-style, Bézier) over the Voronoi floor.
     let sky_hub = [0.0, PLAIN_Y + 460.0, 0.0];
     for &(u, v) in &dep_edges {
         let (Some(&pa_raw), Some(&pb_raw)) = (positions.get(&u), positions.get(&v)) else {
@@ -3474,7 +3478,7 @@ pub fn layout_repo_vitrification(
     boundary.record_rail(&left_rail);
     boundary.record_rail(&right_rail);
 
-    // Emit Boundary Rail badges & guaranteed-non-crossing leader lines in foreground (`depth = -1000`).
+    // Emit boundary-rail badges and uncrossed leader lines in foreground (`depth = -1000`).
     let mut emit_rail = |labels: &[RailLabel], is_left: bool| {
         for lbl in labels {
             let rail_x = if is_left { left_edge_x } else { right_edge_x };

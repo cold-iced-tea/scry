@@ -589,7 +589,7 @@ mod deps_and_ranking {
     };
     use scry_core::{digest::digest_check_diff_json, index_git_repo, parse_git_numstat, query};
     use std::collections::HashSet;
-    use std::{fs, path::PathBuf, process::Command};
+    use std::{fs, path::{Path, PathBuf}, process::Command};
 
     fn fresh(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -597,12 +597,12 @@ mod deps_and_ranking {
         fs::create_dir_all(&dir).unwrap();
         dir
     }
-    fn write(root: &PathBuf, rel: &str, text: &str) {
+    fn write(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    fn git(root: &PathBuf, args: &[&str]) {
+    fn git(root: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
             .arg(root)

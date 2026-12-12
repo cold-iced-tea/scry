@@ -262,11 +262,7 @@ fn offscreen_floor_has_coverage() {
     };
     let t = Terrain::compute(&scry_core::demo_constellation_ensemble());
     let image = pass.render(&t, Camera::default(), 641, 480).unwrap();
-    assert!(image
-        .as_bytes(0)
-        .unwrap()
-        .chunks_exact(4)
-        .any(|p| p[3] != 0));
+    assert!(image.as_bytes(0).unwrap().iter().skip(3).step_by(4).any(|&a| a != 0));
 }
 
 #[cfg(test)]

@@ -293,8 +293,8 @@ fn components_agree_with_reachability() {
         let n = 1 + next(9);
         let edges: Vec<(usize, usize)> = (0..next(2 * n + 1)).map(|_| (next(n), next(n))).collect();
         let mut reach = vec![vec![false; n]; n];
-        for i in 0..n {
-            reach[i][i] = true;
+        for (i, row) in reach.iter_mut().enumerate() {
+            row[i] = true;
         }
         for &(a, b) in &edges {
             reach[a][b] = true;

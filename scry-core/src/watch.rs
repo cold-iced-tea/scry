@@ -1,14 +1,20 @@
 //! Live Streaming `β₁` Circuit Breaker (`scry watch` / `scry-interrupt/1`).
 //!
 //! Consumes incremental NDJSON step events from `stdin` or a Unix domain socket (`--sock PATH`),
-//! updates an in-memory `ProofStrand` in `<50 µs` per event, and fires a compact `<250`-token
-//! `scry-interrupt/1` JSON circuit-breaker event the exact millisecond:
+//! updates an in-memory `ProofStrand`, and emits a `scry-interrupt/1` JSON event as soon as the
+//! event that completes one of these is ingested:
 //! - a directed `β₁` retry/paradox loop crosses `persistence >= threshold`, OR
 //! - a `lean-and-or/1` tactic restates a previously seen normalized goal state, OR
 //! - an open `Hole` (`K_3 unknown` / `sorry` airlock) halts the spine.
 //!
-//! Deduplicates already-fired loops and holds so an orchestrator receives exactly ONE crisp
-//! interrupt per distinct topological anomaly.
+//! Already-fired loops and holds are deduplicated, so each distinct anomaly interrupts once.
+//!
+//! Cost: each event does work proportional to the cycles it closes, not to the trace so far
+//! (measured 0.74–0.81 µs per event over 219–318 events, `docs/pressure.md`). The check is the
+//! bounded directed-cycle search of `persistence.rs` (cycles of at most six vertices), so a
+//! longer loop is not caught live; the final digest runs the full pass. Interrupt size is not
+//! bounded by a token budget: it grows with the loop's vertex list, and with titles unless
+//! `strip_titles` is set.
 
 use crate::digest::digest_trace_json;
 use crate::persistence::{cycle_loop, cycles_through, helix_loop};

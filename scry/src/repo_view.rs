@@ -13,7 +13,9 @@ struct Drag {
     distance: f32,
 }
 
-/// Smooth parabolic POI Focus-Fly transition (van Wijk & Nuij 2003, ~500 ms).
+/// Focus-fly camera transition, 520 ms: smoothstep interpolation of target and distance plus
+/// a fixed parabolic pull-back. Inspired by van Wijk & Nuij (2003) but not their
+/// optimal-path solution, which couples zoom to pan distance.
 struct FocusFly {
     from_target: [f32; 3],
     to_target: [f32; 3],
@@ -251,7 +253,7 @@ impl RepoView {
         self.commit_idx = (self.commit_idx as isize + delta).clamp(0, max_idx) as usize;
     }
 
-    /// van Wijk & Nuij POI Logarithmic Focus-Fly into an orbit anchor around module `id` (LOD 2).
+    /// Start the focus-fly (see [`FocusFly`]) into an orbit around module `id`.
     pub fn focus_fly_to(&mut self, id: usize) {
         let Some(&pos) = self.module_positions.get(&id) else {
             return;
@@ -919,7 +921,7 @@ impl Render for RepoView {
             commit_idx: self.commit_idx,
             focused: self
                 .focused
-                .or_else(|| if self.camera.dist < 1150.0 { self.selected } else { None }),
+                .or(if self.camera.dist < 1150.0 { self.selected } else { None }),
             camera_moving,
             scan: self.scan_progress(),
             blast_source: self.blast_source,

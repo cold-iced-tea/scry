@@ -1,4 +1,9 @@
-//! Headless, payload-free topological digest compiler (`scry digest --json`).
+//! Headless topological digest compiler (`scry digest --json`).
+//!
+//! "Payload-free" below has one meaning: no producer-supplied text (titles, tactics, goal
+//! states, outpost names, state IDs) appears in the output; nodes are referred to by index.
+//! That holds for the compact digest and for anything built with `redacted = true`, and is
+//! tested. The default full digest is *not* payload-free: it carries titles and state IDs.
 //!
 //! Full trace exports preserve every step and diagnosis. The compact trace
 //! digest samples the first bays and interventions for a short overview.
@@ -12,7 +17,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// Compile a compact, payload-free `scry-digest/1` JSON summary of a 4D Git repository.
+/// Compile a `scry-digest/1` JSON summary of a Git repository. It contains module and file
+/// paths, so it is not payload-free.
 pub fn digest_repo_json(atlas: &RepoAtlas) -> Value {
     digest_repo_focused_json(atlas, None)
 }
@@ -472,7 +478,8 @@ pub fn digest_repo_file_pretty(atlas: &RepoAtlas, rel_path: &str) -> Result<Stri
     Ok(serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into()))
 }
 
-/// Compile a compact, payload-free `scry-digest/1` JSON summary of an execution/proof trace,
+/// Compile a `scry-digest/1` JSON summary of an execution/proof trace (titles included unless
+/// redacted),
 /// including Macro Epoch Bays, essential $\beta_1$ cycles, open `Hold` obligations,
 /// automatic Counterfactual SPOF audit across all outposts, and Ashby basin counts.
 pub fn digest_trace_json(proof: &ProofStrand, phase_field: Option<&PhaseField>) -> Value {

@@ -1,10 +1,15 @@
 //! Temporally Stable Boundary Labeling for interactive 3D orbiting
 //! (Bekos et al. 2006/2007; Bobák, Čmolík, & Čadík hysteresis model).
 //!
-//! Guarantees zero leader-line crossings and smooth, non-jittering label rails
-//! via Schmitt-trigger left/right rail partitioning, geometry-aware hysteretic
-//! bubble-sorting, $O(m)$ Pool-Adjacent-Violators (PAVA) isotonic regression,
-//! and a guaranteed-terminating crossing sweep.
+//! Left/right rail assignment with Schmitt-trigger hysteresis, hysteretic ordering, $O(m)$
+//! Pool-Adjacent-Violators (PAVA) isotonic regression for label spacing, and an all-pairs
+//! uncrossing sweep.
+//!
+//! What is and is not guaranteed: the sweep swaps the label slots of any two crossing leaders
+//! on a rail and repeats until no pair crosses or `m² + 1` passes have run. Each swap shortens
+//! total leader length, so it terminates; tests find zero crossings on random and clamped
+//! inputs, but the pass cap is a bound, not a proof of zero crossings for every input.
+//! Hysteresis reduces label jitter between frames; it does not bound it.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailSide {

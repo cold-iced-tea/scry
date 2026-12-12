@@ -233,8 +233,9 @@ fn state_return_edges(tokens: &[HashSet<String>]) -> Vec<(usize, usize, f32)> {
     out
 }
 
-/// Extract the exact homologous vertex ring between `u` and `v` in Kruskal forest `adj`
-/// via shortest tree path (O(loop_len)).
+/// The cycle closed by edge `(u, v)`: the path between them in the Kruskal forest `adj`, found
+/// by BFS (O(component size)). It is one representative of its homology class, not
+/// necessarily the shortest.
 fn extract_tree_cycle(u: usize, v: usize, adj: &[Vec<usize>]) -> Vec<usize> {
     let n = adj.len();
     let mut prev = vec![usize::MAX; n];
@@ -405,7 +406,8 @@ pub fn compute_beta1_persistence(proof: &ProofStrand) -> Vec<PersistenceLoop> {
     }
     tris.sort_by(|a, b| a.weight.total_cmp(&b.weight));
 
-    // 6. Chen–Kerber Twist $\partial_2$ Z2 boundary reduction over co-tree (`is_creator`) basis.
+    // 6. Standard left-to-right Z2 column reduction of ∂₂ restricted to the co-tree
+    //    (`is_creator`) edges. No clearing/twist optimisation is applied.
     let mut cols: Vec<Vec<usize>> = Vec::with_capacity(tris.len());
     let mut pivot_owner: HashMap<usize, usize> = HashMap::new();
     let mut killed: HashMap<usize, f32> = HashMap::new();

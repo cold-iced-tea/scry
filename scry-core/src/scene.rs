@@ -252,7 +252,8 @@ pub struct CounterfactualState {
     pub poisoned_nodes: HashSet<usize>,
 }
 
-/// Result of `<50 µs` Dung grounded-extension + support re-evaluation.
+/// Result of re-solving the grounded labelling and support circuit with some inputs poisoned
+/// (measured 3.6–5.5 µs per query on 203–236 nodes, `docs/pressure.md`).
 #[derive(Debug, Clone, Default)]
 pub struct CounterfactualReport {
     pub node_effects: HashMap<usize, CounterfactualEffect>,
@@ -1608,7 +1609,7 @@ fn layout_shifted(
         });
     }
 
-    // 4. Outposts + Holten Compartment-Bundled Drop-Tethers (β = 0.78) + Δz Halos.
+    // 4. Outposts + bundled drop-tethers (Holten-style straightening, β = 0.78) + Δz halos.
     let mut outpost_pos: HashMap<usize, [f32; 3]> = HashMap::new();
     let mut comp_sums: HashMap<&str, ([f32; 3], usize)> = HashMap::new();
     for (idx, outpost) in proof.outposts.iter().enumerate() {
