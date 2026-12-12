@@ -198,7 +198,63 @@ pub fn counterfactual(p: &ProofStrand, poison: &[&str]) -> Result<Value, String>
 
 pub fn keystones(p: &ProofStrand, target: &str) -> Result<Value, String> {
     let i = node(p, target)?;
-    let d = audit(p, Scope::Cuts(i));
+    keystones_at(p, i, 4)
+}
+pub fn keystones_with(p: &ProofStrand, target: &str, cap: usize) -> Result<Value, String> {
+    keystones_at(p, node(p, target)?, cap)
+}
+fn keystones_at(p: &ProofStrand, i: usize, cap: usize) -> Result<Value, String> {
+    if cap == 0 {
+        return Err("cut size must be positive".into());
+    }
+    let mut d = Diagnostics::default();
+    let c = Circuit::new(p);
+    if cap == 2 {
+        d = audit(p, Scope::Cuts(i));
+    } else if c.solve(&[], &[])[i].yes != 0 {
+        let mut reached = BTreeSet::new();
+        let mut stack = vec![i];
+        while let Some(j) = stack.pop() {
+            if reached.insert(j) {
+                stack.extend(&c.supports[j]);
+                stack.extend(&c.attacks[j]);
+                stack.extend(&c.voters[j]);
+            }
+        }
+        let mut targets: Vec<_> = c
+            .tethers
+            .iter()
+            .enumerate()
+            .filter_map(|(o, ns)| {
+                ns.iter()
+                    .any(|j| reached.contains(j))
+                    .then_some(Target::Outpost(o))
+            })
+            .collect();
+        targets.extend(
+            reached
+                .into_iter()
+                .filter(|&j| j != i && !p.nodes[j].open_hole && !c.absent[j])
+                .map(Target::Node),
+        );
+        if !targets.is_empty() {
+            let sets = crate::gate::interventions(&c, &[], &targets, &[i], cap)?;
+            let mut cuts: Vec<Vec<_>> = sets
+                .into_iter()
+                .map(|set| set.into_iter().map(|k| targets[k / 2]).collect())
+                .collect();
+            cuts.sort_by_key(Vec::len);
+            let mut minimal: Vec<Vec<_>> = vec![];
+            for cut in cuts {
+                if !minimal.iter().any(|s| s.iter().all(|t| cut.contains(t))) {
+                    minimal.push(cut)
+                }
+            }
+            if !minimal.is_empty() {
+                d.keystones.push((i, crate::diagnostics::cuts(minimal)))
+            }
+        }
+    }
     let mut result = digest::encode_diagnostics(p, &d);
     Ok(result["keystones"]
         .as_array_mut()

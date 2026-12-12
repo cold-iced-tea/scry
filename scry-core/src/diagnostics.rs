@@ -44,7 +44,7 @@ impl<T> Product<T> {
 
 // Factor a complete bipartite cut family, e.g. (a OR a') AND (b OR b').
 // Mixed or incomplete families stay one disjunction of exact local sets.
-fn cuts(sets: Vec<Vec<Target>>) -> Product<Target> {
+pub(crate) fn cuts(sets: Vec<Vec<Target>>) -> Product<Target> {
     use std::collections::{BTreeSet, VecDeque};
     if sets.iter().all(|s| s.len() == 2) {
         let mut sides = [BTreeSet::new(), BTreeSet::new()];
@@ -86,8 +86,7 @@ pub struct Diagnostics {
     pub keystones: Vec<(usize, Product<Target>)>,
     pub resurrection_hazards: Vec<(Target, Vec<usize>)>,
     pub hold_tie_breakers: Vec<(usize, Product<Resolution>)>,
-    /// Holds whose coupled dispute exceeded [`TIE_SEARCH_BUDGET`]. Their clause, if any, holds
-    /// one inclusion-minimal repair rather than every minimum-size one.
+    /// Holds exceeding a symbolic arena or output ceiling.
     pub search_truncated: Vec<usize>,
     /// The search for two-element cut sets stopped at [`PAIR_SOLVE_BUDGET`]: every single
     /// cut is listed, but some pairs may be missing.
@@ -95,9 +94,7 @@ pub struct Diagnostics {
 }
 /// Packed solver runs (sixteen pairs each) spent looking for two-element cut sets.
 pub const PAIR_SOLVE_BUDGET: usize = 20_000;
-/// Fixpoint evaluations spent on one coupled dispute before giving up on exhaustive search.
-/// 4096 covers every pair among 90 options and every triple among 30.
-pub const TIE_SEARCH_BUDGET: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Resolution {
     Pin(usize),
@@ -413,49 +410,42 @@ impl Circuit {
                 }
             };
             let mut alternatives = vec![];
-            // Exact smallest-cardinality search, capped. Settling is not monotone in the fix set,
-            // so nothing short of enumeration proves minimum size; past the cap we fall back to
-            // one verified, inclusion-minimal repair and say so in `search_truncated`.
-            let mut trials = 0usize;
-            let mut exhausted = false;
-            'sizes: for k in 1..=local.len() {
-                let mut idx: Vec<_> = (0..k).collect();
-                loop {
-                    trials += 1;
-                    if trials > TIE_SEARCH_BUDGET {
-                        exhausted = true;
-                        alternatives.clear();
-                        break 'sizes;
-                    }
-                    let fixes: Vec<_> = idx.iter().map(|&i| local[i]).collect();
-                    if settles(&fixes) {
-                        alternatives.push(fixes)
-                    }
-                    let Some(j) = (0..k).rev().find(|&j| idx[j] < local.len() - k + j) else {
-                        break;
-                    };
-                    idx[j] += 1;
-                    for l in j + 1..k {
-                        idx[l] = idx[l - 1] + 1
-                    }
-                }
-                if !alternatives.is_empty() {
-                    break;
-                }
-            }
-            if exhausted {
-                truncated = true;
-                if settles(&local) {
-                    let mut keep = local.clone();
-                    let mut i = 0;
-                    while i < keep.len() {
-                        let dropped = keep.remove(i);
-                        if !settles(&keep) {
-                            keep.insert(i, dropped);
-                            i += 1;
+            if local.len() > 10 {
+                let goals = if split {
+                    &required[..]
+                } else {
+                    std::slice::from_ref(&gate)
+                };
+                match crate::gate::interventions(self, &local, &[], goals, usize::MAX) {
+                    Ok(sets) => {
+                        let min = sets.iter().map(Vec::len).min();
+                        for set in sets.into_iter().filter(|s| Some(s.len()) == min) {
+                            let fixes: Vec<_> = set.into_iter().map(|i| local[i]).collect();
+                            debug_assert!(settles(&fixes));
+                            alternatives.push(fixes);
                         }
                     }
-                    alternatives.push(keep);
+                    Err(_) => truncated = true,
+                }
+            } else {
+                // Tiny disputes stay on the original two-rail evaluator.
+                for k in 1..=local.len() {
+                    for mask in 1..1usize << local.len() {
+                        if mask.count_ones() as usize != k {
+                            continue;
+                        }
+                        let fixes: Vec<_> = local
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, &r)| (mask & (1 << i) != 0).then_some(r))
+                            .collect();
+                        if settles(&fixes) {
+                            alternatives.push(fixes)
+                        }
+                    }
+                    if !alternatives.is_empty() {
+                        break;
+                    }
                 }
             }
             if alternatives.is_empty() {
@@ -964,7 +954,8 @@ mod tests {
         let t = std::time::Instant::now();
         let d = audit(&p, Scope::Full);
         assert!(t.elapsed().as_secs() < 5, "search took {:?}", t.elapsed());
-        assert_eq!(d.search_truncated, vec![28]);
+        assert!(d.search_truncated.is_empty());
+        assert_eq!(d.hold_tie_breakers[0].1.clauses[0].alternatives.len(), 2);
         assert_eq!(d.hold_tie_breakers.len(), 1);
         assert_eq!(
             d.hold_tie_breakers[0].1.clauses[0].alternatives[0].len(),
