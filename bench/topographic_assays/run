@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+export CALLER="$PWD"
+cd "$(dirname "$0")"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0
+cargo build --release --locked -p scry-core --example assays
+deps() {
+    uv run --no-project --with tiktoken==0.14.0 --with tree-sitter==0.27.0 --with tree-sitter-rust==0.24.2 python "$@"
+}
+# Prefer cached wheels and never repeat a failed benchmark as a dependency retry.
+if UV_OFFLINE=1 deps -c 'import tree_sitter, tree_sitter_rust, tiktoken' 2>/dev/null; then
+    export UV_OFFLINE=1
+fi
+deps main.py "$@"
