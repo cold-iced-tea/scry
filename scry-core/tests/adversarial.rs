@@ -318,3 +318,143 @@ fn components_agree_with_reachability() {
         }
     }
 }
+
+mod projection {
+    use scry_core::space::{project_polyline_clipped, NEAR_CLIP};
+    use scry_core::{project, project_fly, project_poly_target, project_target, Camera, FlyCamera, OrbitCamera};
+
+    fn rng(seed: &mut u64) -> f32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+    }
+
+    /// Geometry on, through and behind the camera plane must never produce a non-finite or
+    /// runaway screen coordinate: one such vertex paints a ray across the whole window.
+    #[test]
+    fn geometry_through_the_near_plane_stays_finite_and_bounded() {
+        let (w, h) = (1520.0_f32, 984.0_f32);
+        let mut seed = 7u64;
+        for case in 0..400 {
+            let cam = Camera { yaw: rng(&mut seed) * 3.2, pitch: rng(&mut seed) * 1.5, dist: 200.0 + rng(&mut seed).abs() * 4000.0 };
+            let orbit = OrbitCamera { target: [rng(&mut seed) * 900.0, -1200.0, rng(&mut seed) * 900.0], yaw: cam.yaw, pitch: cam.pitch, dist: 5.0 + rng(&mut seed).abs() * 3000.0 };
+            // Points scattered far enough to straddle the camera in every direction.
+            let pts: Vec<[f32; 3]> = (0..3 + case % 6)
+                .map(|_| [rng(&mut seed) * 6000.0, -1250.0 + rng(&mut seed) * 6000.0, rng(&mut seed) * 6000.0])
+                .collect();
+            let (line, depth) = project_polyline_clipped(&cam, &pts, w, h);
+            assert!(depth.is_finite());
+            // Clipping to depth >= NEAR_CLIP bounds the magnification at 1.1 h / NEAR_CLIP.
+            let reach = 1.1 * h / NEAR_CLIP * 6000.0 * 3.0 + w;
+            assert!(line.iter().flatten().all(|v| v.is_finite() && v.abs() <= reach), "case {case}: {line:?}");
+            assert!(line.len() <= pts.len() * 2);
+            let (poly, depth) = project_poly_target(&orbit, &pts, w, h);
+            assert!(depth.is_finite());
+            let lim = (w.max(h) * 4.0).max(4000.0);
+            assert!(poly.iter().all(|p| (-lim..=w + lim).contains(&p[0]) && (-lim..=h + lim).contains(&p[1])), "case {case}");
+            for &p in &pts {
+                let q = project(&cam, p, w, h);
+                assert!(q.x.is_finite() && q.y.is_finite() && q.scale > 0.0 && q.scale <= 1.1 * h / NEAR_CLIP);
+                if let Some(q) = project_target(&orbit, p, w, h) {
+                    assert!(q.x.is_finite() && q.y.is_finite() && q.scale.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fully_hidden_and_degenerate_shapes_project_to_nothing() {
+        let cam = Camera::default();
+        let orbit = OrbitCamera::default();
+        // Straight behind both cameras.
+        let eye = orbit.eye();
+        let back = |k: f32| {
+            let t = orbit.target;
+            [eye[0] + (eye[0] - t[0]) * k, eye[1] + (eye[1] - t[1]) * k, eye[2] + (eye[2] - t[2]) * k]
+        };
+        let behind = [back(1.0), back(2.0), back(3.0)];
+        assert!(project_poly_target(&orbit, &behind, 800.0, 600.0).0.is_empty());
+        assert!(behind.iter().all(|&p| project_target(&orbit, p, 800.0, 600.0).is_none()));
+        assert!(project_polyline_clipped(&cam, &[], 800.0, 600.0).0.is_empty());
+        assert!(project_poly_target(&orbit, &behind[..2], 800.0, 600.0).0.is_empty());
+        // A segment lying exactly in the near plane neither divides by zero nor vanishes oddly.
+        for pts in [vec![[0.0; 3]], vec![[0.0; 3], [0.0; 3]], vec![[1.0, 2.0, 3.0]; 5]] {
+            let (line, d) = project_polyline_clipped(&cam, &pts, 800.0, 600.0);
+            assert!(d.is_finite() && line.iter().flatten().all(|v| v.is_finite()));
+            let (poly, d) = project_poly_target(&orbit, &pts, 800.0, 600.0);
+            assert!(d.is_finite() && poly.iter().flatten().all(|v| v.is_finite()));
+        }
+        // Non-finite input and a zero-size viewport: no panic, and no NaN leaking from finite input.
+        let bad = [[f32::NAN, 0.0, 0.0], [f32::INFINITY, 1.0, -f32::INFINITY], [0.0, 0.0, 0.0]];
+        let _ = project_polyline_clipped(&cam, &bad, 800.0, 600.0);
+        let _ = project_poly_target(&orbit, &bad, 800.0, 600.0);
+        let _ = project_fly(&FlyCamera::default(), bad[0], 0.0, 0.0);
+        let (line, _) = project_polyline_clipped(&cam, &[[0.0, -1250.0, 0.0], [300.0, -1250.0, 300.0]], 0.0, 0.0);
+        assert!(line.iter().flatten().all(|v| v.is_finite()));
+    }
+}
+
+mod solver_limits {
+    use super::*;
+    use scry_core::digest::compact_digest;
+
+    /// `rings` independent three-way disputes, all feeding one open gate.
+    fn disputes(rings: usize, reverse_links: bool) -> ProofStrand {
+        let mut nodes = vec![json!({"id":"root","kind":"Root"})];
+        let mut links = vec![];
+        for i in 0..rings {
+            for j in 0..3 {
+                nodes.push(json!({"id":format!("r{i}-{j}"),"kind":"Subgoal"}));
+                links.push(json!({"from":format!("r{i}-{j}"),"to":format!("r{i}-{}",(j+1)%3),"style":"opposes"}));
+                links.push(json!({"from":format!("r{i}-{j}"),"to":"gate","style":"supports"}));
+            }
+        }
+        nodes.push(json!({"id":"gate","kind":"Hole"}));
+        if reverse_links {
+            links.reverse();
+        }
+        parse_scry_trace_json("t", &trace(json!(nodes), json!(links)).to_string()).unwrap()
+    }
+
+    /// 3^41 repairs does not fit in a u64. The count must say so rather than wrap, and every
+    /// lane count around the 64-bit word boundary must agree on the structure.
+    #[test]
+    fn repair_counts_past_u64_are_reported_as_unknown_not_wrapped() {
+        for rings in [5, 16, 21, 22, 32, 40, 41, 48, 64, 65] {
+            let p = disputes(rings, false);
+            let d = scry_core::diagnose(&p);
+            assert_eq!(d.hold_tie_breakers.len(), 1, "{rings} rings");
+            let (gate, product) = &d.hold_tie_breakers[0];
+            assert_eq!(*gate, p.nodes.len() - 1);
+            assert_eq!(product.clauses.len(), rings);
+            assert!(product.clauses.iter().all(|c| c.alternatives.len() == 3));
+            let exact = 3u64.checked_pow(rings as u32);
+            assert_eq!(product.total_combinations, exact, "{rings} rings");
+            assert_eq!(exact.is_none(), rings >= 41);
+            let full = digest_trace_json(&p, None);
+            let tie = &full["diagnostics"]["hold_tie_breakers"][0];
+            assert_eq!(tie["total_combinations"].as_u64(), exact);
+            let compact = compact_digest(&p, None);
+            let shown = &compact["diagnostics"]["hold_tie_breakers"]["count"];
+            assert_eq!(shown.as_u64(), exact, "compact count for {rings} rings: {shown}");
+        }
+    }
+
+    #[test]
+    fn explanations_do_not_depend_on_call_count_or_link_order() {
+        for rings in [1, 7, 23] {
+            let (a, b) = (disputes(rings, false), disputes(rings, true));
+            for target in ["gate", "r0-0", "r0-2", "root"] {
+                let first = scry_core::query::explain(&a, target).unwrap();
+                for _ in 0..5 {
+                    assert_eq!(scry_core::query::explain(&a, target).unwrap(), first);
+                }
+                assert_eq!(scry_core::query::explain(&b, target).unwrap(), first, "{target}, {rings} rings");
+            }
+            assert_eq!(digest_trace_json(&a, None), digest_trace_json(&a, None));
+            let ties = |p: &ProofStrand| {
+                digest_trace_json(p, None)["diagnostics"]["hold_tie_breakers"].clone()
+            };
+            assert_eq!(ties(&a), ties(&b), "{rings} rings");
+        }
+    }
+}

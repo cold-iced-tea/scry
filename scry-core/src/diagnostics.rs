@@ -14,8 +14,17 @@ pub struct Product<T> {
     /// None signals count overflow. The clauses remain exact.
     pub total_combinations: Option<u64>,
 }
-impl<T> Product<T> {
-    fn new(clauses: Vec<DisputeClause<T>>) -> Self {
+impl<T: Ord> Product<T> {
+    /// Clauses, their alternatives and each alternative's members are sorted, so the same
+    /// trace yields the same product whatever order its links were listed in.
+    fn new(mut clauses: Vec<DisputeClause<T>>) -> Self {
+        for clause in &mut clauses {
+            for set in &mut clause.alternatives {
+                set.sort();
+            }
+            clause.alternatives.sort();
+        }
+        clauses.sort_by(|a, b| a.alternatives.cmp(&b.alternatives));
         let total_combinations = clauses
             .iter()
             .try_fold(1u64, |n, c| n.checked_mul(c.alternatives.len() as u64));
@@ -24,6 +33,8 @@ impl<T> Product<T> {
             total_combinations,
         }
     }
+}
+impl<T> Product<T> {
     pub fn atoms(&self) -> impl Iterator<Item = &T> {
         self.clauses
             .iter()
