@@ -8,7 +8,7 @@ Built from first principles on perceptual science and computational geometry —
 
 ### 1. Vitrification Terrain (`scry repo [PATH]`)
 Interactive 3D/4D codebase terrain built directly from Git history and workspace manifests:
-- **Hilbert-Seeded Power-Diagram Voronoi Floor** (Nocaj & Brandes 2012; Hahn et al. 2014) — solved once from peak size, so cells do not move while scrubbing commits (each cell within about 1–1.5% of its target area, measured in `docs/pressure.md`); deleted crates stay in place as recessed dark fossils.
+- **Hilbert-Seeded Power-Diagram Voronoi Floor** (Nocaj & Brandes 2012; Hahn et al. 2014) — solved once from peak size, so cells do not move while scrubbing commits (each cell within 1% of its target area, measured in `docs/pressure.md`); deleted crates stay in place as recessed dark fossils.
 - **95% Dark Basalt Discipline (OKLCH)** — quiet deterministic code rests in low-chroma obsidian so active churn, hotspots, and focused crates ignite pre-attentively in `<200 ms`.
 - **Elevated 3D Dependency Arches** (Holten-style bundling, drawn as Bézier curves) + **Co-Change Ghost Arches** — highlights pairs of modules that repeatedly co-mutate in Git despite sharing zero static `Cargo.toml` import.
 - **Temporally Stable PAVA Boundary Labeling Rails** — non-overlapping labels and an all-pairs uncrossing sweep for leader lines, with hysteresis to damp jitter while orbiting.
@@ -64,7 +64,7 @@ scry query detect-cycles "$t"
 scry query blast-radius . --file scry-core/src/scene.rs
 ```
 
-`scry digest --compact` (and `scry query digest`) is always payload-free: nodes appear by index and no title, tactic, goal state, outpost name or state ID is emitted. It lists persistence loops with their vertices (`nodes`, or `span` for a run of consecutive steps), open Holds, taint roots (the sources feeding each rejected node) and the factored diagnostics; empty sections are omitted, so an absent key means none. Add `--redacted` to `scry dom`, `scry digest` or `scry watch` to strip producer text from the full output and from `scry-interrupt/1` events as well.
+`scry digest --compact` (and `scry query digest`) is always payload-free: nodes appear by index and no title, tactic, goal state, outpost name or state ID is emitted. It lists persistence loops with their vertices (`nodes`, or `span` for a run of consecutive steps; a loop already spelled out as a Hold's `cycle` clause is not repeated), open Holds, taint roots (the sources feeding each rejected node) and the factored diagnostics; empty sections are omitted, so an absent key means none. Add `--redacted` to `scry dom`, `scry digest` or `scry watch` to strip producer text from the full output and from `scry-interrupt/1` events as well.
 
 Two different things can bring a blocked node back, and they have separate keys. A **reinstatement** is dialectical: defeat this node and the nodes it was blocking are accepted again. An **expiry hazard** is operational: this evidence (for example a lease) can lapse on its own, and when it does the listed `anchors` fall and the `revives` nodes, typically writes, go live.
 

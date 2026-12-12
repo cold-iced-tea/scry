@@ -10,7 +10,7 @@
 //! Already-fired loops and holds are deduplicated, so each distinct anomaly interrupts once.
 //!
 //! Cost: each event does work proportional to the cycles it closes, not to the trace so far
-//! (measured 0.74–0.81 µs per event over 219–318 events, `docs/pressure.md`). The check is the
+//! (measured under 1 µs per event over 219–318 events, `docs/pressure.md`). The check is the
 //! bounded directed-cycle search of `persistence.rs` (cycles of at most six vertices), so a
 //! longer loop is not caught live; the final digest runs the full pass. Interrupt size is not
 //! bounded by a token budget: it grows with the loop's vertex list, and with titles unless

@@ -876,8 +876,22 @@ pub(crate) fn compact_trace(out: &Value) -> Value {
             ("nodes", json!(v))
         }
     };
+    // A loop already spelled out as a `cycle` clause of a Hold is not listed a second time;
+    // it still counts toward `loops_total`.
+    let sorted = |ids: &Value| {
+        let mut v: Vec<u64> = list(ids).iter().filter_map(Value::as_u64).collect();
+        v.sort_unstable();
+        v
+    };
+    let shown_cycles: Vec<Vec<u64>> = examples
+        .iter()
+        .flat_map(|e| list(&e["clauses"]))
+        .filter(|c| c["cycle"].is_array())
+        .map(|c| sorted(&c["cycle"]))
+        .collect();
     let loops: Vec<Value> = list(&out["beta1_loops"])
         .iter()
+        .filter(|l| !shown_cycles.contains(&sorted(&l["vertices"])))
         .take(3)
         .map(|l| {
             let (key, ids) = nodes(&l["vertices"]);

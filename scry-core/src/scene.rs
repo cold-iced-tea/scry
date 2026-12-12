@@ -253,7 +253,7 @@ pub struct CounterfactualState {
 }
 
 /// Result of re-solving the grounded labelling and support circuit with some inputs poisoned
-/// (measured 3.6–5.5 µs per query on 203–236 nodes, `docs/pressure.md`).
+/// (measured 4–6 µs per query on 203–236 nodes, `docs/pressure.md`).
 #[derive(Debug, Clone, Default)]
 pub struct CounterfactualReport {
     pub node_effects: HashMap<usize, CounterfactualEffect>,

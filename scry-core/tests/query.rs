@@ -191,8 +191,30 @@ mod compact_and_redaction {
         let p = parse_scry_trace_json("t", &sentinel_trace().to_string()).unwrap();
         let c = compact_digest(&p, None);
         // The attack ring a -> b -> c -> a, by node index.
-        assert_eq!(c["loops"][0]["nodes"], json!([0, 1, 2]));
-        assert_eq!(c["loops"][0]["essential"], true);
+        // The ring is named exactly once: as the Hold's cycle clause when a Hold waits on it,
+        // otherwise under `loops`.
+        let ring = json!([0, 1, 2]);
+        let as_clause = c["diagnostics"]["hold_tie_breakers"]["examples"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|e| e["clauses"].as_array().cloned().unwrap_or_default())
+            .filter(|cl| cl["cycle"] == ring)
+            .count();
+        let as_loop = c["loops"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["nodes"] == ring && l["essential"] == true)
+            .count();
+        assert_eq!(as_clause + as_loop, 1, "{c}");
+        assert!(c["loops_total"].as_u64().unwrap_or(as_loop as u64) >= 1);
+        // Without a Hold the same ring appears under `loops`.
+        let bare = json!({"format":"scry-trace/1","nodes":[{"id":"a"},{"id":"b"},{"id":"c"}],
+            "links":[{"from":"a","to":"b","style":"opposes"},{"from":"b","to":"c","style":"opposes"},
+                     {"from":"c","to":"a","style":"opposes"}]});
+        let b = compact_digest(&parse_scry_trace_json("b", &bare.to_string()).unwrap(), None);
+        assert_eq!(b["loops"], json!([{"persistence":0.94,"essential":true,"nodes":[0,1,2]}]), "{b}");
         // The abstained guard (node 3) was fed by c, whose support chain starts at c itself.
         assert_eq!(c["taint"], json!([{"rejected":3,"roots":[2]}]));
         assert_eq!(c["open_holds"], json!([5]));

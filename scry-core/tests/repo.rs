@@ -543,7 +543,7 @@ mod treemap {
     #[test]
     fn every_cell_reaches_its_target_area() {
         let rect = [[-1300.0, -900.0], [1300.0, -900.0], [1300.0, 900.0], [-1300.0, 900.0]];
-        for k in [1usize, 2, 3, 12, 60] {
+        for k in [1usize, 2, 3, 12, 60, 240] {
             let names: Vec<String> = (0..k).map(|i| format!("crates/m{i:03}")).collect();
             let weights: Vec<f64> = (0..k).map(|i| 12.0 + ((i * 37) % 101) as f64 * 9.0).collect();
             let mut sites = seed_sites_hilbert(&names, &weights, &rect);

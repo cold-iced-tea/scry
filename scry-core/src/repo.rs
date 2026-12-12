@@ -2112,7 +2112,7 @@ pub fn layout_repo_fly(
 
 /// `scry` v3 **Vitrification Terrain** Layout:
 /// - **2.5D Hilbert-seeded power-diagram Voronoi floor**, solved once from peak LOC, so cells
-///   do not move when scrubbing commits (cells within about 1–1.5% of target area, measured).
+///   do not move when scrubbing commits (cells within 1% of target area, measured).
 /// - **95% Dark Basalt Discipline** (`L ∈ [0.13, 0.26], C ≤ 0.025` for quiet code; active churn &
 ///   focused clusters ignite into high-luminance OKLCH veins).
 /// - **Elevated 3D dependency arches** (Holten-style, Bézier) + **pulsing co-change ghost arches**

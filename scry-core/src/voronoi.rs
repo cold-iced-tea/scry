@@ -5,10 +5,11 @@
 //! early pruning (`d_ij > r_max`), no external dependencies, and deterministic output for a
 //! given input.
 //!
-//! Measured (`docs/pressure.md`): every cell within 1.0–1.5% of its target area for 12–240
-//! sites, in 0.27 ms at 12 sites, 9 ms at 60 and 660 ms at 240. The solve is quadratic per
-//! sweep and is run once per repository, not per frame. It is an iterative heuristic with a
-//! tolerance and an iteration cap, not an exact capacity-constrained solver.
+//! Measured (`docs/pressure.md`): every cell within 0.5% of its target area for 12–240
+//! sites, in 0.18 ms at 12 sites, 5.5 ms at 60 and 108 ms at 240; about 0.75 s at 600 and
+//! 5.7 s at 1,500, still within 1%. Each sweep is quadratic in the site count, and the solve
+//! runs once per repository (and once per focused module or file), not per frame. It is an
+//! iterative method with a tolerance and an iteration bound, not an exact solver.
 
 #[derive(Debug, Clone, Copy)]
 pub struct PowerSite {
@@ -241,18 +242,219 @@ fn max_vertex_dist(poly: &[[f64; 2]], center: [f64; 2]) -> f64 {
     m
 }
 
-/// Weight-refinement sweeps after the Lloyd pass.
-pub const REFINE_ITERS: usize = 400;
+/// Newton iterations of the weight refinement after the Lloyd pass.
+pub const REFINE_ITERS: usize = 40;
+/// Bound on refinement work, in cell-pair clips. An iteration costs about `4 k²`, so the
+/// iteration count is `min(REFINE_ITERS, max(8, REFINE_WORK / (4 k²)))`: diagrams of more than
+/// about a thousand sites get the minimum and may stop short of the tolerance.
+pub const REFINE_WORK: usize = 40_000_000;
 /// Refinement stops once every cell is within this fraction of its target area.
 pub const AREA_TOLERANCE: f64 = 0.01;
+
+/// Clip every cell and return `(Σ|A_i − A_i*|, max_i |A_i − A_i*| / A_i*, min_i A_i / A_i*)`.
+fn measure(
+    parent_poly: &[[f64; 2]],
+    sites: &[PowerSite],
+    cells: &mut [Vec<[f64; 2]>],
+    areas: &mut [f64],
+    scratch: &mut Vec<[f64; 2]>,
+    order_buf: &mut Vec<(f64, usize)>,
+) -> (f64, f64, f64) {
+    let (mut l1, mut worst, mut thinnest) = (0.0_f64, 0.0_f64, f64::INFINITY);
+    for i in 0..sites.len() {
+        clip_power_cell(i, sites, parent_poly, &mut cells[i], scratch, order_buf);
+        areas[i] = polygon_area_centroid(&cells[i]).0;
+        let target = sites[i].target_area.max(f64::MIN_POSITIVE);
+        l1 += (areas[i] - target).abs();
+        worst = worst.max((areas[i] - target).abs() / target);
+        thinnest = thinnest.min(areas[i] / target);
+    }
+    (l1, worst, thinnest)
+}
+
+/// Adjust weights, sites fixed, until every cell has its target area.
+///
+/// The Lloyd pass moves sites and scales positive radii under a cap that stops any site
+/// swallowing a neighbour; the same cap stops small cells shrinking and leaves them several
+/// times too large. Here the sites stay put and the weights are free reals (a power diagram
+/// depends only on weight differences).
+///
+/// Method: damped Newton on the cell areas, as in semi-discrete optimal transport (Kitagawa,
+/// Mérigot & Thibert 2019). With `A(w)` the cell areas, `∂A_i/∂w_j = −|e_ij| / (2 d_ij)` for
+/// cells sharing an edge of length `|e_ij|` whose sites are `d_ij` apart, and the diagonal is
+/// minus the row sum, so the Jacobian is a weighted graph Laplacian of the cell adjacency.
+/// Each iteration solves `L δ = A* − A` by conjugate gradients and takes the largest step
+/// `w + 2^{-m} δ` that leaves no cell below half its previous relative area and reduces the
+/// total area error. Stops at [`AREA_TOLERANCE`], at the iteration bound, or when no step
+/// helps. Convergence is the expected behaviour, not a guarantee of this implementation:
+/// degenerate inputs (coincident sites, a zero-area parent) simply stop early.
+fn refine_weights(
+    parent_poly: &[[f64; 2]],
+    sites: &mut [PowerSite],
+    cells: &mut [Vec<[f64; 2]>],
+    areas: &mut [f64],
+    scratch: &mut Vec<[f64; 2]>,
+    order_buf: &mut Vec<(f64, usize)>,
+) {
+    let k = sites.len();
+    let parent_area = polygon_area_centroid(parent_poly).0;
+    if k < 2 || parent_area.is_nan() || parent_area <= 0.0 || sites.iter().any(|s| !s.target_area.is_finite()) {
+        return;
+    }
+    let dist_sq = |a: &PowerSite, b: &PowerSite| {
+        let (dx, dy) = (a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]);
+        dx * dx + dy * dy
+    };
+    let iterations = REFINE_ITERS.min((REFINE_WORK / (4 * k * k)).max(8));
+    let (mut l1, mut worst, mut thinnest) = measure(parent_poly, sites, cells, areas, scratch, order_buf);
+    for _ in 0..iterations {
+        if worst < AREA_TOLERANCE {
+            break;
+        }
+        // An empty cell has no edges and so no Newton direction. Cell `i` is non-empty exactly
+        // when its own site lies in it: `w_i > w_j − d_ij²` for every other site.
+        if thinnest <= 0.0 {
+            let old: Vec<f64> = sites.iter().map(|s| s.weight).collect();
+            for i in 0..k {
+                if areas[i] > 0.0 {
+                    continue;
+                }
+                let (mut need, mut nearest) = (f64::NEG_INFINITY, f64::INFINITY);
+                for j in (0..k).filter(|&j| j != i) {
+                    let d2 = dist_sq(&sites[i], &sites[j]);
+                    need = need.max(old[j] - d2);
+                    nearest = nearest.min(d2);
+                }
+                if nearest > 0.0 && nearest.is_finite() {
+                    sites[i].weight = old[i].max(need + 0.05 * nearest);
+                }
+            }
+            (l1, worst, thinnest) = measure(parent_poly, sites, cells, areas, scratch, order_buf);
+            if thinnest <= 0.0 {
+                break; // coincident or exterior sites: nothing a weight can separate
+            }
+            continue;
+        }
+        // Cell adjacency. On an edge of cell `i` shared with cell `j` the two power distances
+        // agree; on an edge of the parent polygon every other site is strictly farther.
+        let tol = 1e-9 * parent_area;
+        let mut diag = vec![0.0_f64; k];
+        let mut off: Vec<(usize, usize, f64)> = Vec::new();
+        for i in 0..k {
+            let poly = &cells[i];
+            for a in 0..poly.len() {
+                let b = (a + 1) % poly.len();
+                let len = (poly[a][0] - poly[b][0]).hypot(poly[a][1] - poly[b][1]);
+                if len * len <= tol {
+                    continue;
+                }
+                let mid = [(poly[a][0] + poly[b][0]) * 0.5, (poly[a][1] + poly[b][1]) * 0.5];
+                let power = |s: &PowerSite| {
+                    let (dx, dy) = (mid[0] - s.pos[0], mid[1] - s.pos[1]);
+                    dx * dx + dy * dy - s.weight
+                };
+                let own = power(&sites[i]);
+                let neighbour = (0..k)
+                    .filter(|&j| j != i)
+                    .map(|j| (power(&sites[j]) - own, j))
+                    .min_by(|x, y| x.0.total_cmp(&y.0));
+                if let Some((gap, j)) = neighbour {
+                    let d = dist_sq(&sites[i], &sites[j]).sqrt();
+                    if gap.abs() <= tol.max(1e-7 * len * d) && d > 0.0 {
+                        // Seen from both cells; each side contributes half.
+                        let c = 0.25 * len / d;
+                        diag[i] += c;
+                        diag[j] += c;
+                        off.push((i, j, c));
+                    }
+                }
+            }
+        }
+        let residual: Vec<f64> = (0..k).map(|i| sites[i].target_area - areas[i]).collect();
+        let delta = solve_laplacian(&diag, &off, &residual);
+        // Backtracking line search.
+        let base: Vec<f64> = sites.iter().map(|s| s.weight).collect();
+        let mut step = 1.0_f64;
+        let mut accepted = false;
+        for _ in 0..12 {
+            for i in 0..k {
+                sites[i].weight = base[i] + step * delta[i];
+            }
+            let (l1_new, worst_new, thinnest_new) =
+                measure(parent_poly, sites, cells, areas, scratch, order_buf);
+            if thinnest_new >= 0.5 * thinnest.min(1.0) && l1_new <= (1.0 - 0.25 * step) * l1 {
+                (l1, worst, thinnest) = (l1_new, worst_new, thinnest_new);
+                accepted = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !accepted {
+            for i in 0..k {
+                sites[i].weight = base[i];
+            }
+            measure(parent_poly, sites, cells, areas, scratch, order_buf);
+            break;
+        }
+    }
+}
+
+/// Solve `(L + εI) x = r` by Jacobi-preconditioned conjugate gradients, where `L` has diagonal
+/// `diag` and off-diagonal entries `-c` for each `(i, j, c)`. The small `ε` makes the system
+/// definite (a Laplacian is singular along constants, which do not change a power diagram).
+fn solve_laplacian(diag: &[f64], off: &[(usize, usize, f64)], r: &[f64]) -> Vec<f64> {
+    let n = diag.len();
+    let shift = 1e-9 * diag.iter().sum::<f64>() / n.max(1) as f64 + f64::MIN_POSITIVE;
+    let apply = |x: &[f64], y: &mut [f64]| {
+        for i in 0..n {
+            y[i] = (diag[i] + shift) * x[i];
+        }
+        for &(i, j, c) in off {
+            y[i] -= c * x[j];
+            y[j] -= c * x[i];
+        }
+    };
+    let mean = r.iter().sum::<f64>() / n.max(1) as f64;
+    let mut res: Vec<f64> = r.iter().map(|v| v - mean).collect();
+    let mut x = vec![0.0_f64; n];
+    let precond = |v: &[f64]| -> Vec<f64> { (0..n).map(|i| v[i] / (diag[i] + shift)).collect() };
+    let mut z = precond(&res);
+    let mut p = z.clone();
+    let mut rz: f64 = res.iter().zip(&z).map(|(a, b)| a * b).sum();
+    let stop = 1e-20 * res.iter().map(|v| v * v).sum::<f64>();
+    let mut ap = vec![0.0_f64; n];
+    for _ in 0..(4 * n).clamp(8, 400) {
+        if rz.is_nan() || rz <= 0.0 || res.iter().map(|v| v * v).sum::<f64>() <= stop {
+            break;
+        }
+        apply(&p, &mut ap);
+        let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+        if pap.is_nan() || pap <= 0.0 {
+            break;
+        }
+        let alpha = rz / pap;
+        for i in 0..n {
+            x[i] += alpha * p[i];
+            res[i] -= alpha * ap[i];
+        }
+        z = precond(&res);
+        let rz_new: f64 = res.iter().zip(&z).map(|(a, b)| a * b).sum();
+        let beta = rz_new / rz;
+        rz = rz_new;
+        for i in 0..n {
+            p[i] = z[i] + beta * p[i];
+        }
+    }
+    x
+}
 
 /// Solve one level of a power-diagram Voronoi treemap inside `parent_poly`.
 ///
 /// Two passes: up to 65 Lloyd iterations that move sites to their cell centroids while scaling
-/// radii, then up to [`REFINE_ITERS`] sweeps that adjust weights alone until every cell is
-/// within [`AREA_TOLERANCE`] of its target. Convergence is not guaranteed for every input
-/// (coincident sites, a parent polygon thinner than a cell); callers that need the achieved
-/// error should compare `VoronoiCell::area` with `PowerSite::target_area`.
+/// radii, then a damped Newton refinement of the weights alone (`refine_weights`) until every
+/// cell is within [`AREA_TOLERANCE`] of its target or the iteration bound is reached. Callers
+/// that need the achieved error should compare `VoronoiCell::area` with
+/// `PowerSite::target_area`.
 ///
 /// Weights may be negative on return; only their differences are meaningful. Cost is
 /// $O(k^2)$ per sweep.
@@ -339,54 +541,7 @@ pub fn solve_voronoi_level(parent_poly: &[[f64; 2]], sites: &mut [PowerSite]) ->
         }
     }
 
-    // Refinement with the sites held still. The pass above moves sites and scales positive
-    // radii, capped so no site swallows a neighbour; that cap is also what stops a small cell
-    // from shrinking, and it leaves the smallest cells several times too large. A power
-    // diagram depends only on weight *differences*, so here weights are free reals and each
-    // moves against its own area error: raising `w_i` by `δ` pushes every bisector of cell `i`
-    // outward by `δ / (2 d_ij)`, so its area grows by about `δ · perimeter / (2 d)`. That is a
-    // damped Jacobi step on the convex capacity objective (Aurenhammer, Hoffmann & Aronov
-    // 1998), whose minimum has every cell at exactly its target area.
-    let nearest: Vec<f64> = (0..k)
-        .map(|i| {
-            (0..k)
-                .filter(|&j| j != i)
-                .map(|j| {
-                    (sites[i].pos[0] - sites[j].pos[0]).hypot(sites[i].pos[1] - sites[j].pos[1])
-                })
-                .fold(f64::INFINITY, f64::min)
-        })
-        .collect();
-    for _ in 0..REFINE_ITERS {
-        if k < 2 {
-            break;
-        }
-        let mut max_rel_err = 0.0_f64;
-        for i in 0..k {
-            clip_power_cell(i, sites, parent_poly, &mut cells[i], &mut scratch, &mut order_buf);
-            areas[i] = polygon_area_centroid(&cells[i]).0;
-            max_rel_err = max_rel_err
-                .max((areas[i] - sites[i].target_area).abs() / sites[i].target_area.max(eps));
-        }
-        if max_rel_err < AREA_TOLERANCE {
-            break;
-        }
-        for i in 0..k {
-            let d = nearest[i];
-            if !d.is_finite() || d <= 0.0 {
-                continue; // coincident sites: nothing a weight can separate
-            }
-            let poly = &cells[i];
-            let perimeter: f64 = (0..poly.len())
-                .map(|a| {
-                    let b = (a + 1) % poly.len();
-                    (poly[a][0] - poly[b][0]).hypot(poly[a][1] - poly[b][1])
-                })
-                .sum();
-            let step = 0.6 * (sites[i].target_area - areas[i]) * 2.0 * d / perimeter.max(d);
-            sites[i].weight += step.clamp(-0.5 * d * d, 0.5 * d * d);
-        }
-    }
+    refine_weights(parent_poly, sites, &mut cells, &mut areas, &mut scratch, &mut order_buf);
 
     // Final clip so returned polygons match the final converged weights & centroids exactly.
     (0..k)
