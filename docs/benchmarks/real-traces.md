@@ -65,17 +65,33 @@ Four changes, each with regression tests in `scry-core/tests/loops.rs` (and two 
 | Loops reported | 146 | 0 |
 | Unsuccessful runs with a `failure` section | 0 of 26 | 26 of 26 |
 | ... naming a failed step | 0 | 25 (one run exhausted its budget; no step failed) |
-| Slowest digest | over 4 minutes, stopped | 135 ms |
+| Slowest digest | over 4 minutes, stopped | 135 ms (55 ms after the keystone change below) |
 | Peak memory of the CLI process | over 6.1 GB, stopped | 37 MB |
 | 2,000-step prefix | 37 s, 3.0 GB | 34 ms |
 
-On the largest trace (4,638 steps) the persistence pass takes 1.9 ms, diagnostics 79 ms and the terrain 24 ms. The 37 MB is the whole process, including parsing 1.6 MB of JSON; the persistence pass was not measured separately for memory.
+On the largest trace (4,638 steps) the persistence pass takes 1.9 ms, diagnostics 79 ms (0.5 ms after the keystone change below) and the terrain 24 ms. The 37 MB is the whole process, including parsing 1.6 MB of JSON; the persistence pass was not measured separately for memory.
 
 What this does not show:
 
 - **Recall.** The corpus still has no real retry or deadlock, so zero loops is the right answer everywhere and says nothing about faults being found. Recall rests on the synthetic corpora, which were re-scored and did not move (`heldout-assay-1.md`).
 - **Independence.** The return rules were refined against this corpus until it was quiet: four rounds, each removing a class of false alarm (sibling children after a failed one, duplicate items, nested duplicate items, a returning step whose template varies). A second real corpus would be the fair test.
-- **Keystones** still fire on almost every successful run and still say nothing there.
+- **Keystones on shared outposts.** See below: they still appear on about half the runs.
+
+## Keystones: only non-trivial bottlenecks
+
+In this solver a node holds only if every supporter does, so in a conflict-free pipeline every step is a cut for everything after it. The first survey's keystones, on 307 of 379 runs, included every such step. The digest now lists a node only if it takes part in a dispute, depends on one, or is a premise of an attack, and an outpost only if it feeds two or more nodes or feeds such a node (`nontrivial` in `scry-core/src/diagnostics.rs`). Tests: `keystones::a_conflict_free_pipeline_has_no_keystones_and_spends_no_pair_search`, `a_shared_outpost_is_a_keystone_and_the_steps_between_are_not`, `a_dispute_and_the_premises_of_its_attack_are_keystones`, `asking_about_one_verdict_still_lists_every_cut`.
+
+| | Before | After |
+|---|---:|---:|
+| Runs with keystones | 307 of 379 | 186 of 379 |
+| ... made only of shared outposts | not measured | 186 |
+| `keystone_pairs_truncated` | 0 | 0 |
+| Diagnostics pass, 4,638-step trace | 79 ms | 0.5 ms |
+| Slowest compact digest (CLI, whole process) | 135 ms | 55 ms |
+
+- The 186 remaining are operations used by two or more steps (for example a `data.*` operation in every round of an iteration). Summonr exports each operation as an outpost, so "this run depends on an operation it uses repeatedly" is reported as a shared bottleneck. That follows the rule as specified; whether it is useful for these traces is doubtful.
+- `keystone_pairs_truncated` never fired on this corpus, before or after: the earlier pruning of single cuts had already emptied the pair search on chains. The time went into one solver run per step, which the filter removes.
+- On the largest trace the digest is now 29 ms in-process: terrain 24 ms, persistence 2 ms, diagnostics 0.5 ms.
 
 ## Reproduce
 

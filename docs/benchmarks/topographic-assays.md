@@ -126,7 +126,7 @@ Savings sum the remaining steps and mana after the first alarm, averaged over ev
 
 ## SHA-256 pins
 
-[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `4d291eb2dc6c3346a95700c85f61df4defb3e2f4d7677a44d7feb73480b1827f`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
+[Receipt manifest](../../bench/topographic_assays/receipts/manifest.json) binds source files and observations. Its SHA-256 is `0fbb7a0054535305346c6231a6fa81248e50a0cefd70c49d291b9e933b11fd7d`. JSON files use sorted keys and compact separators. Each trace view has a content hash. Git rows include the parent, target commit, candidate-set hash and predictions. The fit state triples are potential, curl density and entropy in that order. Alarm steps are one-based.
 
 - `history.json`  `4383f3b56f3f6c61d82936528ad1e0dbbc81da14a6a5ffbe7590179257ab2233`
 - `latency.json`  `60b37c809522ed418b49b3c04e3d91ef230e0f8668e52c839d96ec5bb2987ed0`

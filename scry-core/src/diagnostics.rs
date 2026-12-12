@@ -461,6 +461,71 @@ pub fn taint_roots(p: &ProofStrand) -> Vec<(usize, Vec<usize>)> {
     }
     out
 }
+/// Which nodes and outposts are *plain*: their loss can only matter by conjunction, so
+/// listing them as keystones says nothing. `Supports` links are conjunctive in this solver
+/// (a node holds only if every supporter does), so in a conflict-free pipeline every step is
+/// trivially a cut for everything after it.
+///
+/// A node is not plain when it takes part in a dispute (an `Opposes` endpoint, an open Hold,
+/// a gate with voters), depends on such a node through any chain of links, or is a premise
+/// of an attack (something an attacking node depends on). An outpost is not plain when it
+/// feeds two or more nodes or feeds a node that is not plain.
+///
+/// Redundant support paths cannot exist here, because support is conjunctive; the only
+/// disjunctions are among a Hold's voters and among the attackers of an attacker, and both
+/// are covered by "takes part in a dispute".
+/// For each node, the nodes that depend on it.
+fn dependents_of<I: Iterator<Item = usize>>(
+    n: usize,
+    deps: &impl Fn(usize) -> I,
+) -> impl Iterator<Item = (usize, Vec<usize>)> {
+    let mut out = vec![vec![]; n];
+    for i in 0..n {
+        for j in deps(i) {
+            out[j].push(i);
+        }
+    }
+    out.into_iter().enumerate()
+}
+
+fn nontrivial(c: &Circuit, p: &ProofStrand) -> (Vec<bool>, Vec<bool>) {
+    let n = c.pins.len();
+    let deps = |i: usize| c.supports[i].iter().chain(&c.attacks[i]).chain(&c.voters[i]).copied();
+    let mut dependents = vec![vec![]; n];
+    let mut attacker = vec![false; n];
+    for (i, list) in dependents_of(n, &deps) {
+        dependents[i] = list;
+    }
+    for &j in c.attacks.iter().flatten() {
+        attacker[j] = true;
+    }
+    let mut marked = vec![false; n];
+    // Downstream of a dispute.
+    let mut stack: Vec<usize> = (0..n)
+        .filter(|&i| c.participant[i] || !c.voters[i].is_empty() || p.nodes[i].open_hole)
+        .collect();
+    while let Some(i) = stack.pop() {
+        if !std::mem::replace(&mut marked[i], true) {
+            stack.extend(&dependents[i]);
+        }
+    }
+    // Premises of an attack.
+    let mut premise = vec![false; n];
+    let mut stack: Vec<usize> = (0..n).filter(|&i| attacker[i]).collect();
+    while let Some(i) = stack.pop() {
+        if !std::mem::replace(&mut premise[i], true) {
+            stack.extend(deps(i));
+        }
+    }
+    let plain_node: Vec<bool> = (0..n).map(|i| !marked[i] && !premise[i]).collect();
+    let plain_outpost = c
+        .tethers
+        .iter()
+        .map(|nodes| nodes.len() < 2 && nodes.iter().all(|&i| plain_node[i]))
+        .collect();
+    (plain_node, plain_outpost)
+}
+
 pub fn diagnose(p: &ProofStrand) -> Diagnostics {
     audit(p, Scope::Full)
 }
@@ -501,6 +566,14 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
             source[t.node_id] = true
         }
     }
+    // In the full audit a keystone must be a non-trivial bottleneck (`nontrivial`); a query
+    // about one verdict (`Scope::Cuts`) is answered with every cut.
+    let (plain_node, plain_outpost) = nontrivial(&c, p);
+    let listed = |t: Target| match (scope, t) {
+        (Scope::Full, Target::Node(i)) => !plain_node[i],
+        (Scope::Full, Target::Outpost(o)) => !plain_outpost[o],
+        _ => true,
+    };
     let mut targets: Vec<_> = p
         .outposts
         .iter()
@@ -531,6 +604,12 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
             targets.push(Target::Node(i))
         }
     }
+    // A hazard needs a blocked node to revive; with none, only listed targets are worth a
+    // solver run. With some, every target is tried for hazards and only listed ones can be
+    // keystones.
+    if blocked.is_empty() {
+        targets.retain(|&t| listed(t));
+    }
     let mut families = vec![vec![]; base.len()];
     // `single[a][k]`: target `a` alone is a cut for verdict `verdicts[k]`.
     let mut single = vec![vec![false; verdicts.len()]; targets.len()];
@@ -539,7 +618,9 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
         for (k, &i) in verdicts.iter().enumerate() {
             if t != Target::Node(i) && labels[i].yes & 3 != 3 {
                 single[a][k] = true;
-                families[i].push(vec![t])
+                if listed(t) {
+                    families[i].push(vec![t])
+                }
             }
         }
         let live: Vec<_> = blocked
@@ -558,7 +639,7 @@ pub(crate) fn audit(p: &ProofStrand, scope: Scope) -> Diagnostics {
     // neither member cuts alone, so a target that is a single cut for every verdict (each
     // step of a plain support chain, say) takes no part and costs nothing.
     let paired: Vec<usize> = (0..targets.len())
-        .filter(|&a| single[a].iter().any(|&cut| !cut))
+        .filter(|&a| listed(targets[a]) && single[a].iter().any(|&cut| !cut))
         .collect();
     let mut solves = 0;
     'pairs: for (x, &a) in paired.iter().enumerate() {
@@ -701,6 +782,7 @@ mod tests {
     #[test]
     fn packed_pair_cuts_match_one_scenario_per_solve() {
         let mut sizes = std::collections::BTreeSet::new();
+        let mut pairs = 0;
         for seed in 1..=14u64 {
             let n = 20 + seed as usize * 7;
             let p = random_trace(seed, n, (seed as usize) % 5);
@@ -724,6 +806,12 @@ mod tests {
                 }
             }
             sizes.insert(targets.len());
+            // The full audit lists only cuts made of non-trivial bottlenecks.
+            let (plain_node, plain_outpost) = nontrivial(&c, &p);
+            let listed = |t: &Target| match *t {
+                Target::Node(i) => !plain_node[i],
+                Target::Outpost(o) => !plain_outpost[o],
+            };
             let fails = |i: usize, inj: &[(Target, u64, u64)]| c.solve(inj, &[])[i].yes & 1 == 0;
             for (i, product) in &d.keystones {
                 let i = *i;
@@ -752,9 +840,12 @@ mod tests {
                         }
                     }
                 }
+                want.retain(|cut| cut.iter().all(listed));
+                pairs += want.iter().filter(|cut| cut.len() == 2).count();
                 assert_eq!(expand(product), want, "seed {seed} verdict {i}");
             }
         }
+        assert!(pairs > 0, "no two-element cut was checked");
         assert!(sizes.iter().any(|&k| k > 64), "no case exceeded one word: {sizes:?}");
         assert!(sizes.iter().any(|&k| k % 16 == 1 || k % 16 == 0), "{sizes:?}");
     }

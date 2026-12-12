@@ -347,3 +347,95 @@ fn a_repetition_that_lasts_until_a_failed_run_ends_is_always_a_loop() {
     }
     assert!(loops(nodes, vec![]).is_empty());
 }
+
+// ---- Keystones: only non-trivial bottlenecks ---------------------------------------------
+
+mod keystones {
+    use super::*;
+    use scry_core::diagnostics::diagnose;
+    use scry_core::digest::compact_digest;
+
+    fn chain(n: usize) -> (Vec<Value>, Vec<Value>) {
+        let mut nodes = plain(n);
+        nodes[0]["kind"] = json!("Root");
+        nodes[n - 1]["kind"] = json!("Qed");
+        let links = (1..n)
+            .map(|i| json!({"from": (i - 1).to_string(), "to": i.to_string(), "style": "supports"}))
+            .collect();
+        (nodes, links)
+    }
+
+    fn strand(nodes: Vec<Value>, links: Vec<Value>, outposts: Vec<Value>) -> scry_core::ProofStrand {
+        let doc = json!({"format": "scry-trace/1", "nodes": nodes, "links": links, "outposts": outposts});
+        parse_scry_trace_json("test", &doc.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_conflict_free_pipeline_has_no_keystones_and_spends_no_pair_search() {
+        // Serial chain, each step with its own outpost; then the long real-trace shape.
+        let (mut nodes, links) = chain(40);
+        let outposts: Vec<Value> = (0..40).map(|i| json!({"id": format!("tool{i}")})).collect();
+        for (i, node) in nodes.iter_mut().enumerate() {
+            node["tethers"] = json!([format!("tool{i}")]);
+        }
+        let p = strand(nodes, links, outposts);
+        let d = diagnose(&p);
+        assert!(d.keystones.is_empty() && !d.pair_cuts_truncated);
+        assert!(compact_digest(&p, None)["diagnostics"]["keystones"].is_null());
+
+        let (nodes, links) = chain(4_700);
+        let p = strand(nodes, links, vec![]);
+        let start = std::time::Instant::now();
+        let d = diagnose(&p);
+        assert!(d.keystones.is_empty() && !d.pair_cuts_truncated);
+        assert!(start.elapsed().as_millis() < 1_000, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_shared_outpost_is_a_keystone_and_the_steps_between_are_not() {
+        let (mut nodes, links) = chain(12);
+        nodes[3]["tethers"] = json!(["cache"]);
+        nodes[8]["tethers"] = json!(["cache"]);
+        nodes[5]["tethers"] = json!(["own"]);
+        let p = strand(nodes, links, vec![json!({"id": "cache"}), json!({"id": "own"})]);
+        let d = diagnose(&p);
+        let cuts: Vec<String> = d.keystones.iter().map(|(v, product)| format!("{v}: {product:?}")).collect();
+        assert_eq!(d.keystones.len(), 1, "{cuts:?}");
+        assert_eq!(d.keystones[0].0, 11);
+        let text = cuts.join(" ");
+        assert!(text.contains("Outpost(0)") && !text.contains("Outpost(1)") && !text.contains("Node("), "{text}");
+    }
+
+    #[test]
+    fn a_dispute_and_the_premises_of_its_attack_are_keystones() {
+        // 0 -> 1 -> 2 -> ... -> 9 (Qed). Node 12 attacks step 4; node 13, resting on premise
+        // 11, attacks 12 and so defends the chain.
+        let (mut nodes, mut links) = chain(10);
+        for (i, title) in [(10, "spare"), (11, "premise"), (12, "objection"), (13, "rebuttal")] {
+            nodes.push(json!({"id": i.to_string(), "title": title}));
+        }
+        let link = |from: usize, to: usize, style: &str| json!({"from": from.to_string(), "to": to.to_string(), "style": style});
+        links.extend([link(12, 4, "opposes"), link(13, 12, "opposes"), link(11, 13, "supports")]);
+        let p = strand(nodes, links, vec![]);
+        let d = diagnose(&p);
+        let qed = d.keystones.iter().find(|(v, _)| *v == 9).expect("the conclusion has keystones");
+        let text = format!("{:?}", qed.1);
+        // The rebuttal and its premise hold the conclusion up; so do the disputed step and
+        // what follows it. The plain steps before the dispute are not listed.
+        for wanted in ["Node(13)", "Node(11)", "Node(4)", "Node(6)"] {
+            assert!(text.contains(wanted), "{wanted} missing from {text}");
+        }
+        for plain in ["Node(1)", "Node(2)", "Node(3)", "Node(10)"] {
+            assert!(!text.contains(&format!("{plain})")) && !text.contains(&format!("{plain}]")), "{plain} listed in {text}");
+        }
+    }
+
+    #[test]
+    fn asking_about_one_verdict_still_lists_every_cut() {
+        let (nodes, links) = chain(8);
+        let p = strand(nodes, links, vec![]);
+        assert!(diagnose(&p).keystones.is_empty());
+        let answer = scry_core::query::keystones(&p, "7").unwrap();
+        assert_eq!(answer["total_combinations"], 7, "{answer}");
+    }
+}
