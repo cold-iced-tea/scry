@@ -181,10 +181,23 @@ pub struct Link {
     pub style: LinkStyle,
 }
 
+impl TraceIdentity {
+    pub fn latched(&self,t:Target)->bool {
+        self.pin_meta.get(&t).is_some_and(|m|m["non_resurrecting"]==true)
+    }
+    pub(crate) fn read_pin(&mut self,t:Target,v:&serde_json::Value){
+        let mut m=serde_json::Map::new();
+        for k in ["non_resurrecting","epistemic_floor","default_weak","credal_thresholds","opinion","conflict","direction","expired","stale","heartbeat"]{
+            if let Some(x)=v.get(k).or_else(||v["meta"].get(k)){m.insert(k.into(),x.clone());}
+        }
+        if !m.is_empty(){self.pin_meta.insert(t,m.into());}
+    }
+}
 /// Stable producer IDs live alongside the dense indices used by the viewer.
 /// Built-in strands without producer IDs use their step numbers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraceIdentity {
+    pub pin_meta: std::collections::BTreeMap<Target, serde_json::Value>,
     pub nodes: Vec<String>,
     pub states: Vec<String>,
     pub outposts: Vec<String>,

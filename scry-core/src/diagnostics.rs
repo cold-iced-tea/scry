@@ -115,8 +115,10 @@ pub(crate) struct Circuit {
     pub(crate) supports: Vec<Vec<usize>>,
     pub(crate) voters: Vec<Vec<usize>>,
     pub participant: Vec<bool>,
-    pins: Vec<bool>,
-    absent: Vec<bool>,
+    pub(crate) pins: Vec<bool>,
+    pub(crate) latched: std::collections::BTreeSet<Target>,
+    pub(crate) expired: Vec<Target>,
+    pub(crate) absent: Vec<bool>,
     pub(crate) tethers: Vec<Vec<usize>>,
 }
 impl Circuit {
@@ -127,6 +129,8 @@ impl Circuit {
             supports: vec![vec![]; n],
             voters: vec![vec![]; n],
             participant: vec![false; n],
+            latched: p.identity.pin_meta.keys().copied().filter(|&t|p.identity.latched(t)).collect(),
+            expired: p.identity.pin_meta.iter().filter_map(|(&t,m)|(m["expired"]==true||m["stale"]==true||m["heartbeat"]==false).then_some(t)).collect(),
             pins: vec![false; n],
             absent: vec![false; n],
             tethers: vec![vec![]; p.outposts.len()],
@@ -187,7 +191,8 @@ impl Circuit {
     pub fn solve(&self, injections: &[(Target, u64, u64)], fixes: &[Resolution]) -> Vec<Label> {
         let mut state = vec![Label::default(); self.pins.len()];
         let mut stale = vec![0; state.len()];
-        for &(t, f, u) in injections {
+        for (t,f,u) in injections.iter().copied().chain(self.expired.iter().map(|&t|(t,!0,0))) {
+            let (f,u)=if self.latched.contains(&t){(0,u|f)}else{(f,u)};
             let mut mark = |j: usize| {
                 state[j].no |= f;
                 stale[j] |= u;

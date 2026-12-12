@@ -287,6 +287,7 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
                 .unwrap_or(&key)
                 .to_string();
             let library = op["library"].as_str().unwrap_or("outpost").to_string();
+            identity.read_pin(crate::Target::Outpost(oid),op);
             identity.outposts.push(key.clone());
             if outpost_id_map.insert(key, oid).is_some() {
                 return Err("duplicate outpost id".into());
@@ -314,6 +315,7 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
                 .or_else(|| key(&n["meta"]["state_id"]))
                 .unwrap_or_else(|| id.clone()),
         );
+        identity.read_pin(crate::Target::Node(idx),n);
         identity.nodes.push(id);
     }
 

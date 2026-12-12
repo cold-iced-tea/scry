@@ -78,3 +78,5 @@ pub use space::{
 };
 pub use terrain::{FloorMode, Hodge, Terrain};
 pub use watch::{strand_to_ndjson_events, InterruptEvent, LiveWatcher, WatchConfig};
+pub mod rails;
+pub mod polarity;
