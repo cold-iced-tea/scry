@@ -86,7 +86,28 @@ pub fn digest(p: &ProofStrand, field: Option<&PhaseField>) -> Value {
 }
 
 pub fn explain(p: &ProofStrand, target: &str) -> Result<Value, String> {
+    explain_with(p, target, false)
+}
+pub fn explain_with(
+    p: &ProofStrand,
+    target: &str,
+    include_secondary: bool,
+) -> Result<Value, String> {
     let i = node(p, target)?;
+    let game = crate::game_prov::Game::new(p);
+    let mut nodes = BTreeSet::from([i]);
+    let moves: Vec<_> = game
+        .paths(i, include_secondary)
+        .into_iter()
+        .map(|(a, b, k)| {
+            nodes.insert(b);
+            json!({"from":a,"to":b,"kind":k.code(),"stage":game.stage[a],"to_stage":game.stage[b]})
+        })
+        .collect();
+    let stages: Vec<_> = nodes
+        .into_iter()
+        .map(|v| json!({"node":v,"stage":game.stage[v]}))
+        .collect();
     let c = Circuit::new(p);
     let base = c.solve(&[], &[]);
     let mut upstream = BTreeSet::new();
@@ -146,7 +167,7 @@ pub fn explain(p: &ProofStrand, target: &str) -> Result<Value, String> {
         .map(|t| format!("o{}", t.outpost_id))
         .collect();
     Ok(
-        json!({"target":i,"state_id":crate::terrain::state_key(p,i),"label":label(base[i]),"support":upstream,"outposts":anchors,"active_blockers":blockers,"unknown":unresolved}),
+        json!({"primary_moves":moves,"stages":stages,"stage":game.stage[i],"target":i,"state_id":crate::terrain::state_key(p,i),"label":label(base[i]),"support":upstream,"outposts":anchors,"active_blockers":blockers,"unknown":unresolved}),
     )
 }
 
@@ -276,10 +297,11 @@ pub fn blast_radius(atlas: &RepoAtlas, file: &str) -> Result<Value, String> {
             .map(|m| &m.name)
             .collect::<BTreeSet<_>>()
     };
-    let cochange: Vec<_> = crate::repo::rank_co_changes(atlas, &HashSet::from([file.to_string()]), 1)
-        .into_iter()
-        .map(|o| (o.file, o.score))
-        .collect();
+    let cochange: Vec<_> =
+        crate::repo::rank_co_changes(atlas, &HashSet::from([file.to_string()]), 1)
+            .into_iter()
+            .map(|o| (o.file, o.score))
+            .collect();
     Ok(
         json!({"file":file,"module":name,"commits":atlas.frames.len(),"direct_static":names(&r.direct_static),
         "transitive_static":names(&r.transitive_static),"dev_dependents":names(&r.dev_dependents),"cochange_ghosts":names(&r.cochange_ghosts),"file_co_changes":cochange}),

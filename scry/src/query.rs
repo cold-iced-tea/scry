@@ -8,8 +8,17 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     let [op, input, rest @ ..] = args else {
         return Err(USAGE.into());
     };
+    let actual = op == "explain" && rest.iter().any(|s| s == "--actual");
+    let args: Vec<_> = rest
+        .iter()
+        .filter(|s| !actual || *s != "--actual")
+        .cloned()
+        .collect();
+    if rest.len() - args.len() > 1 {
+        return Err(USAGE.into());
+    }
     let mut flags = std::collections::BTreeMap::new();
-    for pair in rest.chunks(2) {
+    for pair in args.chunks(2) {
         let [key, value] = pair else {
             return Err(format!("missing value for {}", pair[0]));
         };
@@ -77,7 +86,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
             }
             Ok(query::digest(&p, Some(&trace_field(&p, runs))))
         }
-        "explain" => query::explain(&p, arg),
+        "explain" => query::explain_with(&p, arg, actual),
         "counterfactual" => query::counterfactual(&p, &arg.split(',').collect::<Vec<_>>()),
         "keystones" => query::keystones(&p, arg),
         "resurrection-hazards" => Ok(query::resurrection_hazards(&p)),

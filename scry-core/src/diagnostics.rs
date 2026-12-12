@@ -129,8 +129,22 @@ impl Circuit {
             supports: vec![vec![]; n],
             voters: vec![vec![]; n],
             participant: vec![false; n],
-            latched: p.identity.pin_meta.keys().copied().filter(|&t|p.identity.latched(t)).collect(),
-            expired: p.identity.pin_meta.iter().filter_map(|(&t,m)|(m["expired"]==true||m["stale"]==true||m["heartbeat"]==false).then_some(t)).collect(),
+            latched: p
+                .identity
+                .pin_meta
+                .keys()
+                .copied()
+                .filter(|&t| p.identity.latched(t))
+                .collect(),
+            expired: p
+                .identity
+                .pin_meta
+                .iter()
+                .filter_map(|(&t, m)| {
+                    (m["expired"] == true || m["stale"] == true || m["heartbeat"] == false)
+                        .then_some(t)
+                })
+                .collect(),
             pins: vec![false; n],
             absent: vec![false; n],
             tethers: vec![vec![]; p.outposts.len()],
@@ -189,10 +203,29 @@ impl Circuit {
 
     // Each injection carries a target, false lanes and unknown lanes.
     pub fn solve(&self, injections: &[(Target, u64, u64)], fixes: &[Resolution]) -> Vec<Label> {
+        self.fixed::<false>(injections, fixes, &mut [])
+    }
+    pub(crate) fn staged(&self, stage: &mut [u32]) -> Vec<Label> {
+        self.fixed::<true>(&[], &[], stage)
+    }
+    fn fixed<const WAVES: bool>(
+        &self,
+        injections: &[(Target, u64, u64)],
+        fixes: &[Resolution],
+        stage: &mut [u32],
+    ) -> Vec<Label> {
         let mut state = vec![Label::default(); self.pins.len()];
         let mut stale = vec![0; state.len()];
-        for (t,f,u) in injections.iter().copied().chain(self.expired.iter().map(|&t|(t,!0,0))) {
-            let (f,u)=if self.latched.contains(&t){(0,u|f)}else{(f,u)};
+        for (t, f, u) in injections
+            .iter()
+            .copied()
+            .chain(self.expired.iter().map(|&t| (t, !0, 0)))
+        {
+            let (f, u) = if self.latched.contains(&t) {
+                (0, u | f)
+            } else {
+                (f, u)
+            };
             let mut mark = |j: usize| {
                 state[j].no |= f;
                 stale[j] |= u;
@@ -202,9 +235,19 @@ impl Circuit {
                 Target::Outpost(i) => self.tethers[i].iter().copied().for_each(mark),
             }
         }
+        let mut wave = 0;
+        if WAVES {
+            for (i, x) in state.iter().enumerate() {
+                if x.no != 0 {
+                    stage[i] = 0;
+                }
+            }
+        }
         loop {
+            let prev = if WAVES { state.clone() } else { Vec::new() };
             let mut changed = false;
             for i in 0..state.len() {
+                let read = if WAVES { &prev } else { &state };
                 let pending = !(state[i].yes | state[i].no);
                 if pending == 0 {
                     continue;
@@ -215,29 +258,33 @@ impl Circuit {
                     yes = 0
                 }
                 for &j in &self.supports[i] {
-                    yes &= state[j].yes;
-                    no |= state[j].no;
+                    yes &= read[j].yes;
+                    no |= read[j].no;
                 }
                 for &j in &self.attacks[i] {
                     if !fixes.contains(&Resolution::Edge(j, i)) {
-                        yes &= state[j].no;
-                        no |= state[j].yes;
+                        yes &= read[j].no;
+                        no |= read[j].yes;
                     }
                 }
                 if !self.voters[i].is_empty() {
                     let mut decided = u64::MAX;
                     let mut winner = 0;
                     for &j in &self.voters[i] {
-                        decided &= state[j].yes | state[j].no;
-                        winner |= state[j].yes;
+                        decided &= read[j].yes | read[j].no;
+                        winner |= read[j].yes;
                     }
                     yes &= decided & winner;
                     no |= decided & !winner;
                 }
                 state[i].yes |= pending & yes & !no;
                 state[i].no |= pending & no;
+                if WAVES && (yes | no) != 0 {
+                    stage[i] = wave;
+                }
                 changed |= pending & (yes | no) != 0;
             }
+            wave += 1;
             if !changed {
                 return state;
             }
@@ -497,7 +544,13 @@ fn dependents_of<I: Iterator<Item = usize>>(
 
 fn nontrivial(c: &Circuit, p: &ProofStrand) -> (Vec<bool>, Vec<bool>) {
     let n = c.pins.len();
-    let deps = |i: usize| c.supports[i].iter().chain(&c.attacks[i]).chain(&c.voters[i]).copied();
+    let deps = |i: usize| {
+        c.supports[i]
+            .iter()
+            .chain(&c.attacks[i])
+            .chain(&c.voters[i])
+            .copied()
+    };
     let mut dependents = vec![vec![]; n];
     let mut attacker = vec![false; n];
     for (i, list) in dependents_of(n, &deps) {
@@ -527,7 +580,9 @@ fn nontrivial(c: &Circuit, p: &ProofStrand) -> (Vec<bool>, Vec<bool>) {
     let plain_node: Vec<bool> = (0..n).map(|i| !marked[i] && !premise[i]).collect();
     // Rounds of one step template (the same title, item after item) are one consumer.
     let distinct_templates = |nodes: &[usize]| {
-        nodes.iter().any(|&i| p.nodes[i].title != p.nodes[nodes[0]].title)
+        nodes
+            .iter()
+            .any(|&i| p.nodes[i].title != p.nodes[nodes[0]].title)
     };
     let plain_outpost = c
         .tethers
@@ -754,10 +809,15 @@ mod tests {
             if i > 0 {
                 for _ in 0..next(3) {
                     let (j, style) = (next(i), if next(3) == 0 { "opposes" } else { "supports" });
-                    links.push(format!(r#"{{"from":"x{j}","to":"x{i}","style":"{style}"}}"#));
+                    links.push(format!(
+                        r#"{{"from":"x{j}","to":"x{i}","style":"{style}"}}"#
+                    ));
                 }
                 if next(6) == 0 {
-                    links.push(format!(r#"{{"from":"x{i}","to":"x{}","style":"opposes"}}"#, next(i)));
+                    links.push(format!(
+                        r#"{{"from":"x{i}","to":"x{}","style":"opposes"}}"#,
+                        next(i)
+                    ));
                 }
             }
         }
@@ -803,7 +863,10 @@ mod tests {
             // Recover the candidate list exactly as `audit` builds it.
             let mut source = vec![false; n];
             p.links.iter().for_each(|l| source[l.from] = true); // parser output is in range
-            p.tethers.iter().filter(|t| !t.dead_end).for_each(|t| source[t.node_id] = true);
+            p.tethers
+                .iter()
+                .filter(|t| !t.dead_end)
+                .for_each(|t| source[t.node_id] = true);
             let mut targets: Vec<_> = (0..p.outposts.len())
                 .filter(|&o| !c.tethers[o].is_empty())
                 .map(Target::Outpost)
@@ -827,7 +890,11 @@ mod tests {
             for (i, product) in &d.keystones {
                 let i = *i;
                 assert!(base[i].yes != 0);
-                let usable: Vec<_> = targets.iter().copied().filter(|&t| t != Target::Node(i)).collect();
+                let usable: Vec<_> = targets
+                    .iter()
+                    .copied()
+                    .filter(|&t| t != Target::Node(i))
+                    .collect();
                 let single: Vec<bool> = usable
                     .iter()
                     .map(|&t| fails(i, &[(t, 1, 0)]) || fails(i, &[(t, 0, 1)]))
@@ -842,7 +909,9 @@ mod tests {
                         let modes = [(1, 0), (0, 1)];
                         if !single[b]
                             && modes.iter().any(|&ma| {
-                                modes.iter().any(|&mb| fails(i, &[(ta, ma.0, ma.1), (tb, mb.0, mb.1)]))
+                                modes
+                                    .iter()
+                                    .any(|&mb| fails(i, &[(ta, ma.0, ma.1), (tb, mb.0, mb.1)]))
                             })
                         {
                             let mut v = vec![ta, tb];
@@ -857,8 +926,14 @@ mod tests {
             }
         }
         assert!(pairs > 0, "no two-element cut was checked");
-        assert!(sizes.iter().any(|&k| k > 64), "no case exceeded one word: {sizes:?}");
-        assert!(sizes.iter().any(|&k| k % 16 == 1 || k % 16 == 0), "{sizes:?}");
+        assert!(
+            sizes.iter().any(|&k| k > 64),
+            "no case exceeded one word: {sizes:?}"
+        );
+        assert!(
+            sizes.iter().any(|&k| k % 16 == 1 || k % 16 == 0),
+            "{sizes:?}"
+        );
     }
 
     /// A coupled dispute that needs many simultaneous fixes must not enumerate 2^N subsets.
@@ -870,7 +945,12 @@ mod tests {
             .map(|i| format!(r#"{{"id":"p{i}","meta":{{"truth":"unknown"}}}}"#))
             .collect();
         let sup: Vec<_> = (0..26)
-            .map(|i| format!(r#"{{"from":"p{i}","to":"{}"}}"#, if i % 2 == 0 { "s" } else { "z" }))
+            .map(|i| {
+                format!(
+                    r#"{{"from":"p{i}","to":"{}"}}"#,
+                    if i % 2 == 0 { "s" } else { "z" }
+                )
+            })
             .collect();
         let raw = format!(
             r#"{{"format":"scry-trace/1","nodes":[{},{{"id":"z"}},{{"id":"s"}},
@@ -886,11 +966,18 @@ mod tests {
         assert!(t.elapsed().as_secs() < 5, "search took {:?}", t.elapsed());
         assert_eq!(d.search_truncated, vec![28]);
         assert_eq!(d.hold_tie_breakers.len(), 1);
-        assert_eq!(d.hold_tie_breakers[0].1.clauses[0].alternatives[0].len(), 14);
+        assert_eq!(
+            d.hold_tie_breakers[0].1.clauses[0].alternatives[0].len(),
+            14
+        );
         // Whatever is reported must really settle the Hold.
         let c = Circuit::new(&p);
         for (gate, product) in &d.hold_tie_breakers {
-            let fixes: Vec<_> = product.clauses.iter().flat_map(|c| c.alternatives[0].clone()).collect();
+            let fixes: Vec<_> = product
+                .clauses
+                .iter()
+                .flat_map(|c| c.alternatives[0].clone())
+                .collect();
             let s = c.solve(&[], &fixes);
             assert!(s[*gate].yes | s[*gate].no != 0);
         }
@@ -899,10 +986,26 @@ mod tests {
     #[test]
     fn out_of_range_links_and_tethers_are_ignored() {
         let mut p = random_trace(3, 12, 2);
-        p.links.push(crate::Link { from: 999, to: 0, style: LinkStyle::Opposes });
-        p.links.push(crate::Link { from: 0, to: 999, style: LinkStyle::Supports });
-        p.tethers.push(crate::Tether { node_id: 999, outpost_id: 0, dead_end: false });
-        p.tethers.push(crate::Tether { node_id: 0, outpost_id: 999, dead_end: false });
+        p.links.push(crate::Link {
+            from: 999,
+            to: 0,
+            style: LinkStyle::Opposes,
+        });
+        p.links.push(crate::Link {
+            from: 0,
+            to: 999,
+            style: LinkStyle::Supports,
+        });
+        p.tethers.push(crate::Tether {
+            node_id: 999,
+            outpost_id: 0,
+            dead_end: false,
+        });
+        p.tethers.push(crate::Tether {
+            node_id: 0,
+            outpost_id: 999,
+            dead_end: false,
+        });
         let _ = audit(&p, Scope::Full);
     }
 }
