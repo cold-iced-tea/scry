@@ -473,7 +473,10 @@ impl SpineClay {
     /// Tug a single node (`grabbed_id`) by `world_delta`, bending neighboring spine
     /// vertebrae and attached side-strands with a Gaussian clay falloff.
     pub fn sculpt_tug(&mut self, proof: &ProofStrand, grabbed_id: usize, world_delta: [f32; 3]) {
-        let Some(grabbed) = proof.nodes.get(grabbed_id) else {
+        if !world_delta[0].is_finite() || !world_delta[1].is_finite() || !world_delta[2].is_finite() {
+            return;
+        }
+        let Some(grabbed) = proof.nodes.iter().find(|n| n.id == grabbed_id) else {
             return;
         };
         let main_ids: Vec<usize> = proof
@@ -483,11 +486,22 @@ impl SpineClay {
             .map(|n| n.id)
             .collect();
 
+        const MAX_CLAY_OFFSET: f32 = 4_000.0;
         let add_delta = |map: &mut HashMap<usize, [f32; 3]>, id: usize, w: f32| {
             let e = map.entry(id).or_insert([0.0, 0.0, 0.0]);
-            e[0] += world_delta[0] * w;
-            e[1] += world_delta[1] * w;
-            e[2] += world_delta[2] * w;
+            for axis in 0..3 {
+                let step = world_delta[axis] * w;
+                if !step.is_finite() {
+                    e[axis] = world_delta[axis].signum() * MAX_CLAY_OFFSET;
+                } else {
+                    let next = e[axis] + step;
+                    e[axis] = if next.is_finite() {
+                        next.clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET)
+                    } else {
+                        next.signum() * MAX_CLAY_OFFSET
+                    };
+                }
+            }
         };
 
         if let Some(parent_id) = grabbed.side_of {
@@ -528,7 +542,11 @@ impl SpineClay {
     /// Advance underdamped elastic jelly springs (`dt` in seconds).
     /// Returns `true` while any node is still wobbling/settling.
     pub fn step_jelly(&mut self, dt: f32) -> bool {
-        let dt = dt.clamp(0.001, 0.04);
+        let dt = if dt.is_finite() {
+            dt.clamp(0.001, 0.04)
+        } else {
+            0.016
+        };
         let stiffness = 145.0_f32;
         let damping = 14.2_f32; // ζ ≈ 0.59: soft tactile jelly bounce!
 
@@ -538,21 +556,45 @@ impl SpineClay {
                 all_ids.push(id);
             }
         }
+        const MAX_CLAY_OFFSET: f32 = 4_000.0;
         let mut active = false;
         let mut to_prune = Vec::new();
         for id in all_ids {
-            let tgt = self.target_offsets.get(&id).copied().unwrap_or([0.0; 3]);
+            let raw_tgt = self.target_offsets.get(&id).copied().unwrap_or([0.0; 3]);
+            let tgt = [
+                if raw_tgt[0].is_finite() { raw_tgt[0].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
+                if raw_tgt[1].is_finite() { raw_tgt[1].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
+                if raw_tgt[2].is_finite() { raw_tgt[2].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
+            ];
+            if let Some(entry) = self.target_offsets.get_mut(&id) {
+                *entry = tgt;
+            }
             let cur = self.current_offsets.entry(id).or_insert([0.0; 3]);
             let vel = self.velocities.entry(id).or_insert([0.0; 3]);
             let mut energy = 0.0_f32;
+            let mut finite = true;
             for axis in 0..3 {
+                if !cur[axis].is_finite() {
+                    cur[axis] = tgt[axis];
+                }
+                if !vel[axis].is_finite() {
+                    vel[axis] = 0.0;
+                }
                 let disp = tgt[axis] - cur[axis];
                 let acc = disp * stiffness - vel[axis] * damping;
-                vel[axis] += acc * dt;
-                cur[axis] += vel[axis] * dt;
-                energy += disp.abs() + vel[axis].abs();
+                let next_vel = vel[axis] + acc * dt;
+                let next_cur = cur[axis] + next_vel * dt;
+                if !disp.is_finite() || !acc.is_finite() || !next_vel.is_finite() || !next_cur.is_finite() {
+                    cur[axis] = tgt[axis];
+                    vel[axis] = 0.0;
+                    finite = false;
+                } else {
+                    vel[axis] = next_vel;
+                    cur[axis] = next_cur.clamp(-MAX_CLAY_OFFSET * 2.0, MAX_CLAY_OFFSET * 2.0);
+                    energy += disp.abs() + vel[axis].abs();
+                }
             }
-            if energy > 0.25 {
+            if finite && energy.is_finite() && energy > 0.25 {
                 active = true;
             } else {
                 *cur = tgt;
@@ -597,7 +639,9 @@ impl ProofStrand {
     }
 
     pub fn next_dead_end_or_tip(&self, from: Option<usize>) -> Option<usize> {
-        let start = from.map(|i| i + 1).unwrap_or(0);
+        let start = from
+            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
+            .unwrap_or(0);
         self.nodes
             .iter()
             .skip(start)
@@ -608,7 +652,9 @@ impl ProofStrand {
     }
 
     pub fn next_hole(&self, from: Option<usize>) -> Option<usize> {
-        let start = from.map(|i| i + 1).unwrap_or(0);
+        let start = from
+            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
+            .unwrap_or(0);
         self.nodes
             .iter()
             .skip(start)
@@ -622,7 +668,9 @@ impl ProofStrand {
     }
 
     pub fn next_leap(&self, from: Option<usize>) -> Option<usize> {
-        let start = from.map(|i| i + 1).unwrap_or(0);
+        let start = from
+            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
+            .unwrap_or(0);
         self.nodes
             .iter()
             .skip(start)
@@ -640,15 +688,34 @@ pub fn diff_proofs(primary: &ProofStrand, baseline: &ProofStrand) -> ProofDiff {
     for i in 0..n {
         let a = &primary.nodes[i];
         let b = &baseline.nodes[i];
-        if a.tactic != b.tactic || a.dead_end != b.dead_end || a.kind != b.kind {
-            first_divergence = Some((i, i, format!("`{}` vs `{}`", a.title, b.title)));
+        if a.tactic != b.tactic
+            || a.dead_end != b.dead_end
+            || a.open_hole != b.open_hole
+            || a.kind != b.kind
+            || a.title != b.title
+            || a.detail != b.detail
+            || a.goal_state != b.goal_state
+        {
+            first_divergence = Some((a.id, b.id, format!("`{}` vs `{}`", a.title, b.title)));
             break;
         }
     }
     if first_divergence.is_none() && primary.nodes.len() != baseline.nodes.len() {
+        let p_id = primary
+            .nodes
+            .get(n)
+            .or_else(|| primary.nodes.last())
+            .map(|nd| nd.id)
+            .unwrap_or(0);
+        let b_id = baseline
+            .nodes
+            .get(n)
+            .or_else(|| baseline.nodes.last())
+            .map(|nd| nd.id)
+            .unwrap_or(0);
         first_divergence = Some((
-            n.min(primary.nodes.len().saturating_sub(1)),
-            n.min(baseline.nodes.len().saturating_sub(1)),
+            p_id,
+            b_id,
             format!("{} steps vs {}", primary.nodes.len(), baseline.nodes.len()),
         ));
     }
@@ -854,25 +921,56 @@ fn layout_shifted(
     phase_field: Option<&PhaseField>,
     focused_loop: Option<&[usize]>,
 ) -> Scene {
+    let safe_w = if frame.w.is_finite() && frame.w > 0.0 {
+        frame.w.min(16_384.0)
+    } else {
+        0.0
+    };
+    let safe_h = if frame.h.is_finite() && frame.h > 0.0 {
+        frame.h.min(16_384.0)
+    } else {
+        0.0
+    };
+    let safe_t = if frame.t.is_finite() { frame.t } else { 0.0 };
+    let alpha_scale = if alpha_scale.is_finite() {
+        alpha_scale.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let safe_frame = Frame {
+        w: safe_w,
+        h: safe_h,
+        t: safe_t,
+        scan: frame.scan.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0)),
+        ..*frame
+    };
+    let frame = &safe_frame;
+
     let cf_report = counterfactual
         .filter(|c| c.is_active())
         .map(|c| c.evaluate(proof))
         .unwrap_or_default();
     let cf_active = counterfactual.is_some_and(CounterfactualState::is_active);
     let mut items = Vec::new();
+    let node_by_id: HashMap<usize, &Node> = proof.nodes.iter().map(|n| (n.id, n)).collect();
+    let outpost_by_id: HashMap<usize, &Outpost> = proof.outposts.iter().map(|o| (o.id, o)).collect();
     let cutoff = frame
         .time_cursor
-        .unwrap_or_else(|| proof.nodes.len().saturating_sub(1));
+        .unwrap_or_else(|| proof.nodes.iter().map(|n| n.id).max().unwrap_or(0));
 
-    let visible_nodes: Vec<&Node> = proof
-        .nodes
-        .iter()
-        .filter(|n| n.id <= cutoff)
-        .collect();
+    let visible_nodes: Vec<&Node> = match frame.time_cursor {
+        Some(c) => proof.nodes.iter().filter(|n| n.id <= c).collect(),
+        None => proof.nodes.iter().collect(),
+    };
     let main_ids: Vec<usize> = visible_nodes
         .iter()
         .filter(|n| n.side_of.is_none())
         .map(|n| n.id)
+        .collect();
+    let main_pos: HashMap<usize, usize> = main_ids
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
         .collect();
     let n_main = main_ids.len().max(1);
     let total_main = proof
@@ -1055,8 +1153,8 @@ fn layout_shifted(
                     .iter()
                     .map(|b| [b.center_x - b.normal[0] * 190.0, sy, b.center_z - b.normal[1] * 190.0])
                     .collect();
-                let (pts, _) = project_polyline_clipped(camera, &arc3d, frame.w, frame.h);
-                if pts.len() >= 2 {
+                let (strips, _) = project_polyline_clipped(camera, &arc3d, frame.w, frame.h);
+                for pts in &strips {
                     chassis_guides.push(Drawing::HexPath {
                         points: pts.clone(),
                         hex: 0x333b2a,
@@ -1064,8 +1162,10 @@ fn layout_shifted(
                         width: 0.85,
                         dash: Some([4.0, 6.0]),
                     });
+                }
+                if let Some(first) = strips.first() {
                     chassis_guides.push(Drawing::Text {
-                        at: [pts[0][0] + 44.0, pts[0][1] - 5.0],
+                        at: [first[0][0] + 44.0, first[0][1] - 5.0],
                         text: tag.into(),
                         ink: Ink::Faint,
                         font: Font::Mono,
@@ -1128,7 +1228,9 @@ fn layout_shifted(
             } else {
                 idx as f32 / (total_main - 1) as f32
             };
-            let node = &proof.nodes[node_id];
+            let Some(&node) = node_by_id.get(&node_id) else {
+                continue;
+            };
             let sway = if frame.reduced_motion {
                 0.0
             } else {
@@ -1202,25 +1304,43 @@ fn layout_shifted(
     }
     let mut cycle_rings: Vec<Vec<usize>> = Vec::new();
     let mut placed_cycle_nodes: HashSet<usize> = HashSet::new();
+    const MAX_CYCLE_RINGS: usize = 32;
     for start in opp_starts {
-        if placed_cycle_nodes.contains(&start) {
+        if placed_cycle_nodes.contains(&start) || cycle_rings.len() >= MAX_CYCLE_RINGS {
             continue;
         }
-        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, vec![start])];
+        // Strictly O(V + E) BFS shortest simple cycle search (length 2..=6) from `start`
+        // so dense acyclic Opposes DAGs never trigger exponential DFS blowup.
+        let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        let mut depth: HashMap<usize, usize> = HashMap::new();
+        let mut parent: HashMap<usize, usize> = HashMap::new();
+        queue.push_back(start);
+        depth.insert(start, 0);
         let mut found: Option<Vec<usize>> = None;
-        while let Some((cur, path)) = stack.pop() {
-            if path.len() > 6 {
+        while let Some(cur) = queue.pop_front() {
+            let d = depth[&cur];
+            if d >= 6 {
                 continue;
             }
             if let Some(nexts) = opp_adj.get(&cur) {
                 for &nxt in nexts {
-                    if nxt == start && path.len() >= 2 {
-                        found = Some(path.clone());
+                    if nxt == start && d >= 1 {
+                        let mut cyc = vec![cur];
+                        let mut p = cur;
+                        while let Some(&prev) = parent.get(&p) {
+                            cyc.push(prev);
+                            if prev == start {
+                                break;
+                            }
+                            p = prev;
+                        }
+                        cyc.reverse();
+                        found = Some(cyc);
                         break;
-                    } else if !path.contains(&nxt) && !placed_cycle_nodes.contains(&nxt) {
-                        let mut p2 = path.clone();
-                        p2.push(nxt);
-                        stack.push((nxt, p2));
+                    } else if !placed_cycle_nodes.contains(&nxt) && !depth.contains_key(&nxt) {
+                        depth.insert(nxt, d + 1);
+                        parent.insert(nxt, cur);
+                        queue.push_back(nxt);
                     }
                 }
             }
@@ -1286,9 +1406,9 @@ fn layout_shifted(
         let Some((fs, fe)) = focus_range else {
             return true;
         };
-        main_ids
-            .iter()
-            .position(|&id| id == node_id)
+        main_pos
+            .get(&node_id)
+            .copied()
             .is_some_and(|idx| idx >= fs && idx <= fe)
     };
 
@@ -1339,10 +1459,12 @@ fn layout_shifted(
 
     // 2. Main cord segments.
     for pair in main_ids.windows(2) {
-        let a = &proof.nodes[pair[0]];
-        let b = &proof.nodes[pair[1]];
-        let pa = positions[&a.id];
-        let pb = positions[&b.id];
+        let (Some(&a), Some(&b)) = (node_by_id.get(&pair[0]), node_by_id.get(&pair[1])) else {
+            continue;
+        };
+        let (Some(&pa), Some(&pb)) = (positions.get(&a.id), positions.get(&b.id)) else {
+            continue;
+        };
         let seg_focus = if in_focus(a.id) && in_focus(b.id) { 1.0 } else { 0.18 };
         let seg_alpha = (if frame.scan.is_some() {
             if ProofStrand::is_flagged(a) || ProofStrand::is_flagged(b) {
@@ -1376,7 +1498,7 @@ fn layout_shifted(
         let seg_hex = edge_hex(seg_hue);
         let width = (1.4 + (b.weight as f32 / 10.0).min(3.0)).clamp(1.4, 4.4);
 
-        let sample = |oy: f32, oz: f32| -> (Vec<[f32; 2]>, f32) {
+        let sample = |oy: f32, oz: f32| -> (Vec<Vec<[f32; 2]>>, f32) {
             let steps = 10;
             let mut pts3 = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
@@ -1392,42 +1514,46 @@ fn layout_shifted(
         };
 
         let mut drawings = Vec::new();
-        let (pts, depth) = sample(0.0, 0.0);
-        if pts.len() < 2 {
+        let (strips, depth) = sample(0.0, 0.0);
+        if strips.is_empty() {
             continue;
         }
-        let centre = pts[pts.len() / 2];
+        let primary = &strips[0];
+        let centre = primary[primary.len() / 2];
 
         if b.dead_end {
             for &(oy, oz) in &[(70.0, 42.0), (0.0, 0.0), (-70.0, -42.0)] {
-                let (fpts, _) = sample(oy, oz);
+                let (fstrips, _) = sample(oy, oz);
+                for fpts in fstrips {
+                    drawings.push(Drawing::HexPath {
+                        points: fpts,
+                        hex: edge_hex(PaletteHue::Core),
+                        alpha: 0.92,
+                        width: 1.6,
+                        dash: None,
+                    });
+                }
+            }
+        } else {
+            for pts in &strips {
                 drawings.push(Drawing::HexPath {
-                    points: fpts,
-                    hex: edge_hex(PaletteHue::Core),
+                    points: pts.clone(),
+                    hex: seg_hex,
+                    alpha: 0.16,
+                    width: width + 6.0,
+                    dash: None,
+                });
+                drawings.push(Drawing::HexPath {
+                    points: pts.clone(),
+                    hex: seg_hex,
                     alpha: 0.92,
-                    width: 1.6,
+                    width,
                     dash: None,
                 });
             }
-        } else {
-            let (gpts, _) = sample(0.0, 0.0);
-            drawings.push(Drawing::HexPath {
-                points: gpts,
-                hex: seg_hex,
-                alpha: 0.16,
-                width: width + 6.0,
-                dash: None,
-            });
-            drawings.push(Drawing::HexPath {
-                points: pts.clone(),
-                hex: seg_hex,
-                alpha: 0.92,
-                width,
-                dash: None,
-            });
             if !frame.reduced_motion && frame.scan.is_none() {
                 let phase = (frame.t * 0.42 + (a.id as f32) * 0.19).rem_euclid(1.0);
-                if let Some([p0, p1]) = fixed_length_particle(&pts, phase, 14.0) {
+                if let Some([p0, p1]) = fixed_length_particle(primary, phase, 14.0) {
                     drawings.push(Drawing::HexPath {
                         points: vec![p0, p1],
                         hex: 0xf4f7ec,
@@ -1496,14 +1622,12 @@ fn layout_shifted(
     }
 
     // 3b. Cross-strand generic links (`supports` / `opposes` — e.g. Dung mutual-attack cycles).
+    let link_pairs: HashSet<(usize, usize)> = proof.links.iter().map(|l| (l.from, l.to)).collect();
     for link in &proof.links {
         let (Some(&pa), Some(&pb)) = (positions.get(&link.from), positions.get(&link.to)) else {
             continue;
         };
-        let is_mutual = proof
-            .links
-            .iter()
-            .any(|other| other.from == link.to && other.to == link.from);
+        let is_mutual = link_pairs.contains(&(link.to, link.from));
         let bow_sign = if is_mutual && link.from > link.to {
             -1.0_f32
         } else {
@@ -1703,7 +1827,9 @@ fn layout_shifted(
         let (Some(&pa), Some(&pb)) = (positions.get(&tether.node_id), outpost_pos.get(&tether.outpost_id)) else {
             continue;
         };
-        let outpost = &proof.outposts[tether.outpost_id];
+        let Some(&outpost) = outpost_by_id.get(&tether.outpost_id) else {
+            continue;
+        };
         let is_poisoned_outpost = counterfactual
             .is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
         let in_loop = focused_loop.is_some_and(|lp| lp.contains(&tether.node_id));
@@ -1725,8 +1851,8 @@ fn layout_shifted(
         let drop_pt = [pa[0], y_bus, pa[2]];
         let bus_hub = [hub[0], y_bus, hub[2]];
         let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.88, 10);
-        let (pts2d, avg_depth) = project_polyline_clipped(camera, &curve3d, frame.w, frame.h);
-        if pts2d.len() < 2 {
+        let (strips, avg_depth) = project_polyline_clipped(camera, &curve3d, frame.w, frame.h);
+        if strips.is_empty() {
             continue;
         }
         let alpha = if is_poisoned_outpost || in_loop || tether.dead_end {
@@ -1737,32 +1863,35 @@ fn layout_shifted(
             0.12 * alpha_scale
         };
         let mut drawings = Vec::new();
-        // 2px `#090b09` depth-jump halo behind active drop-cords so crossings stay crisp!
-        if is_active_tether {
-            drawings.push(Drawing::HexPath {
+        for pts2d in &strips {
+            // 2px `#090b09` depth-jump halo behind active drop-cords so crossings stay crisp!
+            if is_active_tether {
+                drawings.push(Drawing::HexPath {
+                    points: pts2d.clone(),
+                    hex: Ink::Paper.hex(),
+                    alpha: 0.90,
+                    width: 4.4,
+                    dash: None,
+                });
+            }
+            drawings.push(Drawing::Path {
                 points: pts2d.clone(),
-                hex: Ink::Paper.hex(),
-                alpha: 0.90,
-                width: 4.4,
-                dash: None,
+                ink: if tether.dead_end || is_poisoned_outpost {
+                    Ink::Rubric
+                } else {
+                    Ink::Apricot
+                },
+                alpha: 0.85,
+                width: if is_active_tether { 1.35 } else { 0.95 },
+                dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
             });
         }
-        drawings.push(Drawing::Path {
-            points: pts2d.clone(),
-            ink: if tether.dead_end || is_poisoned_outpost {
-                Ink::Rubric
-            } else {
-                Ink::Apricot
-            },
-            alpha: 0.85,
-            width: if is_active_tether { 1.35 } else { 0.95 },
-            dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
-        });
+        let primary = &strips[0];
         items.push(SceneItem {
             target: None,
             depth: avg_depth,
             alpha,
-            centre: pts2d[pts2d.len() / 2],
+            centre: primary[primary.len() / 2],
             hit_radius: 0.0,
             drawings,
         });

@@ -134,6 +134,10 @@ impl Builder {
 
 /// Generate the 6-Act, ~140-step active **Siege of Hall** incident trace.
 pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
+    generate_siege_inner(cfg, 2)
+}
+
+fn generate_siege_inner(cfg: &SiegeConfig, min_turns: usize) -> ProofStrand {
     let outposts = build_siege_outposts();
     let mut b = Builder::new();
 
@@ -154,7 +158,8 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
         None,
         &[],
     );
-    let batch = cfg.intake_batch.max(6);
+    const MAX_INTAKE_BATCH: usize = 256;
+    let batch = cfg.intake_batch.clamp(6, MAX_INTAKE_BATCH);
     for i in 0..batch {
         if i < 3 {
             b.push(
@@ -240,7 +245,8 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
     );
     let mut turn_starts = Vec::new();
     let mut turn_ends = Vec::new();
-    for turn in 0..cfg.mender_helix_turns.max(2) {
+    let turns = cfg.mender_helix_turns.max(min_turns).min(64);
+    for turn in 0..turns {
         let t_start = b.push(
             NodeKind::Leap,
             format!("mender T{} · propose O_NOFOLLOW patch", turn + 1),
@@ -274,7 +280,7 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
             None,
             &[4],
         );
-        let is_last = turn + 1 == cfg.mender_helix_turns.max(2);
+        let is_last = turn + 1 == turns;
         if !is_last {
             let fail = b.push(
                 NodeKind::Auto,
@@ -285,7 +291,7 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
                 &[6, 10],
             );
             turn_ends.push(fail);
-            if turn + 2 == cfg.mender_helix_turns.max(2) {
+            if turn + 2 == turns {
                 // Mana exhaustion -> Mammon reserve draw Hold!
                 b.push(
                     NodeKind::Hole,
@@ -299,7 +305,7 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
         } else {
             let pass = b.push(
                 NodeKind::Auto,
-                "mender T4 · prover_ok = true",
+                format!("mender T{} · prover_ok = true", turn + 1),
                 "Both symlink escape and relative-path suite pass cleanly.",
                 false,
                 None,
@@ -308,9 +314,11 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
             turn_ends.push(pass);
         }
     }
-    // Directed retry return link closing the 4-turn helix into a true β₁ retry loop!
-    if let (Some(&first_t), Some(&prev_end)) = (turn_starts.first(), turn_ends.get(turn_ends.len().saturating_sub(2))) {
-        b.link(prev_end, first_t, LinkStyle::Supports);
+    // Directed retry return link closing multi-turn helices into a true β₁ retry loop!
+    if turns >= 2 {
+        if let (Some(&first_t), Some(&prev_end)) = (turn_starts.first(), turn_ends.get(turn_ends.len().saturating_sub(2))) {
+            b.link(prev_end, first_t, LinkStyle::Supports);
+        }
     }
     let _ = mender_entry;
 
@@ -471,10 +479,13 @@ pub fn generate_siege_active(cfg: &SiegeConfig) -> ProofStrand {
 /// Generate the passing Ghost Baseline (~shorter run where mender succeeded on turn 1
 /// and Magus resolved the tribunal cleanly to `Qed` at `git/refs/heads/master`).
 pub fn generate_siege_baseline(cfg: &SiegeConfig) -> ProofStrand {
-    let mut base = generate_siege_active(&SiegeConfig {
-        mender_helix_turns: 1,
-        ..*cfg
-    });
+    let mut base = generate_siege_inner(
+        &SiegeConfig {
+            mender_helix_turns: 1,
+            ..*cfg
+        },
+        1,
+    );
     base.source_label = "siege-of-hall (passing baseline)".into();
     base.status = "proved".into();
     // Replace final Hold/bounce with clean Qed landing on master.
@@ -506,10 +517,11 @@ pub fn generate_siege_baseline(cfg: &SiegeConfig) -> ProofStrand {
 /// Generate the 80-run Ashby Phase-Space Ensemble across 4 dynamical regimes:
 /// 34 Laminar Qed, 19 Mender Retry Thrash, 15 Tribunal Paradox, 12 Quarantine/PEP Shears.
 pub fn generate_siege_ensemble(cfg: &SiegeConfig) -> Vec<ProofStrand> {
-    let total = cfg.ensemble_runs.max(8);
-    let n_qed = (total * 34) / 80;
-    let n_helix = (total * 19) / 80;
-    let n_paradox = (total * 15) / 80;
+    const MAX_ENSEMBLE_RUNS: usize = 10_000;
+    let total = cfg.ensemble_runs.clamp(8, MAX_ENSEMBLE_RUNS);
+    let n_qed = ((total as u128 * 34) / 80) as usize;
+    let n_helix = ((total as u128 * 19) / 80) as usize;
+    let n_paradox = ((total as u128 * 15) / 80) as usize;
     let n_quar = total.saturating_sub(n_qed + n_helix + n_paradox);
 
     let mut runs = Vec::with_capacity(total);

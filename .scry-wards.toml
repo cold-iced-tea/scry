@@ -1,0 +1,28 @@
+# Scry Architectural Wards & Concent Isolation Policy
+#
+# Verified headlessly (DISPLAY / WAYLAND_DISPLAY unset) by:
+#   scry-cli dom check-diff . --base HEAD~1 --wards .scry-wards.toml
+#   scry-cli pierce . --vows .scry-wards.toml
+
+[[cloister]]
+name = "scry-core-verifier"
+tier = "centenarian"
+paths = [
+    "scry-core/src/cloister.rs",
+    "scry-core/src/divination.rs",
+    "scry-core/src/digest.rs",
+    "scry-core/src/taint.rs",
+]
+vows = ["core-zero-gpui-boundary"]
+
+[[cloister]]
+name = "scry-gui-outer"
+tier = "outer"
+paths = ["scry/src/**"]
+
+[[vow]]
+id = "core-zero-gpui-boundary"
+source = "scry-core"
+target = "scry"
+kind = "crate"
+reason = "scry-core must remain strictly headless with zero dependency on the GPUI scry crate"

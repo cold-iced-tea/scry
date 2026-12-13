@@ -65,3 +65,38 @@ fn scry_cli_invalid_flag_exits_two() {
         "expected usage message on stderr for invalid flag"
     );
 }
+
+#[test]
+fn diogenes_0024_scry_cli_handles_broken_pipe_cleanly() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    for args in [&["--help"][..], &["dom", "raft"][..], &["dom", "siege"][..]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scry-cli"))
+            .args(args)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn scry-cli");
+
+        // Close the read end of stdout immediately so scry-cli hits EPIPE / BrokenPipe.
+        drop(child.stdout.take());
+
+        let mut stderr_buf = String::new();
+        if let Some(mut err) = child.stderr.take() {
+            let _ = err.read_to_string(&mut stderr_buf);
+        }
+        let status = child.wait().expect("wait for scry-cli");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "scry-cli {args:?} must exit 0 on broken stdout pipe (not 101 panic); stderr={stderr_buf:?}"
+        );
+        assert!(
+            stderr_buf.is_empty(),
+            "scry-cli {args:?} must not panic or write to stderr on broken stdout pipe: {stderr_buf:?}"
+        );
+    }
+}

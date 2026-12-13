@@ -247,7 +247,10 @@ pub fn generate_raft_livelock() -> ProofStrand {
         None,
         &[1, 2, 3],
     );
-    b.link(jitter_win, hold, LinkStyle::Supports);
+    // Anchor the 3-node split-vote cycle directly into the Hold airlock (never the resolved jitter_win).
+    b.link(c_n2, hold, LinkStyle::Supports);
+    b.link(c_n3, hold, LinkStyle::Supports);
+    b.link(c_n4, hold, LinkStyle::Supports);
 
     ProofStrand {
         theorem: "raft · Split-Vote Election Livelock (5-Node Cluster)".into(),
@@ -288,87 +291,339 @@ pub fn generate_raft_jitter_baseline() -> ProofStrand {
 }
 
 /// 80-run Raft Ashby Phase-Space Ensemble:
-/// - **48 Randomized-Jitter `Qed` runs** (spiral out of vortex into Leader-Elected gravity well),
-/// - **22 Synchronized-Timeout Split-Vote runs** (carve rotational curl vortex beneath `◇ Hold`),
-/// - **10 Minority-Partition Quarantine flares**.
+/// - **48 Randomized-Jitter `Qed` runs** (varied jitter latencies, convergence terms, leaders, and tethers),
+/// - **22 Synchronized-Timeout Split-Vote runs** (varied retry depths, timeout windows, cycle rotations, and Hold anchors),
+/// - **10 Minority-Partition Quarantine flares** (varied partition terms, isolated nodes, and dead-end retries).
 pub fn generate_raft_ensemble() -> Vec<ProofStrand> {
     let mut runs = Vec::with_capacity(80);
-    let mk = |id: usize, kind: NodeKind, title: &str, dead_end: bool, side_of: Option<usize>| Node {
-        id,
-        step_num: id as u64 + 1,
-        kind,
-        title: title.into(),
-        tactic: format!("{kind:?}"),
-        goal_state: String::new(),
-        detail: String::new(),
-        weight: 2,
-        dead_end,
-        open_hole: kind == NodeKind::Hole,
-        bundle_count: None,
-        side_of,
-    };
+    let quorum_candidates = [1usize, 2, 3];
 
-    for i in 0..48 {
+    // 48 Randomized-Jitter `Qed` runs with varied convergence terms, jitter delays, leaders, and tethers.
+    for i in 0..48usize {
+        let outposts = raft_outposts();
+        let mut b = RaftBuilder::new();
+        let winner_op = quorum_candidates[i % quorum_candidates.len()];
+        let winner_name = format!("node-{}", winner_op + 1);
+        let jitter_ms = 152 + ((i * 19) % 135);
+        let retry_rounds = i % 3; // 0, 1, or 2 split rounds before symmetry break
+        let quorum_votes = 3 + (i % 3); // 3/5, 4/5, or 5/5
+
+        b.push(
+            NodeKind::Root,
+            format!("Term 3 · leader-1 heartbeat (run #{i})"),
+            "Steady Term 3 replication prior to election timeout.",
+            false,
+            None,
+            &[0],
+        );
+
+        let mut last_split: Option<usize> = None;
+        for r in 0..retry_rounds {
+            let term = 4 + r;
+            let sp = b.push(
+                NodeKind::Split,
+                format!("Term {term} · transient split ({}ms)", 275 + ((i + r * 13) % 35)),
+                "Near-simultaneous election timers delay quorum by one term.",
+                false,
+                None,
+                &[1, 2, 3],
+            );
+            last_split = Some(sp);
+            let stalled_op = quorum_candidates[(i + r + 1) % quorum_candidates.len()];
+            b.push(
+                NodeKind::Subgoal,
+                format!("node-{} · ballot stalled (T{term})", stalled_op + 1),
+                "Candidate fell short of majority and stepped back.",
+                true,
+                Some(sp),
+                &[stalled_op],
+            );
+        }
+
+        let win_term = 4 + retry_rounds;
+        let win_step = b.push(
+            NodeKind::Auto,
+            format!("jitter-{jitter_ms}ms · {winner_name} requests T{win_term}"),
+            "Randomized election timer fires ahead of peers.",
+            false,
+            None,
+            &[winner_op],
+        );
+        if let Some(sp) = last_split {
+            b.link(sp, win_step, LinkStyle::Supports);
+        }
+        let quorum_step = b.push(
+            NodeKind::Auto,
+            format!("quorum {quorum_votes}/5 · {winner_name} elected (T{win_term})"),
+            "Majority RequestVote responses received.",
+            false,
+            None,
+            &[winner_op, quorum_candidates[(i + 1) % 3]],
+        );
+        b.link(win_step, quorum_step, LinkStyle::Supports);
+        let qed = b.push(
+            NodeKind::Qed,
+            format!("Qed · {winner_name} replicating T{win_term}"),
+            "Leader reinstated and committed log advances.",
+            false,
+            None,
+            &[winner_op],
+        );
+        b.link(quorum_step, qed, LinkStyle::Supports);
+
         runs.push(ProofStrand {
             theorem: format!("raft · jitter Qed #{i}"),
-            statement: String::new(),
+            statement: format!("Randomized jitter {jitter_ms}ms elects {winner_name} in Term {win_term}"),
             source_label: "raft-ensemble".into(),
             status: "proved".into(),
-            nodes: vec![
-                mk(0, NodeKind::Root, "Term 3", false, None),
-                mk(1, NodeKind::Auto, "jitter 165ms", false, None),
-                mk(2, NodeKind::Auto, "quorum 4/5", false, None),
-                mk(3, NodeKind::Qed, "Leader Elected", false, None),
-            ],
-            outposts: Vec::new(),
-            tethers: Vec::new(),
-            links: Vec::new(),
+            nodes: b.nodes,
+            outposts,
+            tethers: b.tethers,
+            links: b.links,
             notice: None,
             demo: true,
         });
     }
-    for i in 0..22 {
+
+    // 22 Synchronized-Timeout Split-Vote `Hold` runs with varied retry depth, cycle rotation, and Hold anchors.
+    for i in 0..22usize {
+        let outposts = raft_outposts();
+        let mut b = RaftBuilder::new();
+        let sync_ms = 285 + ((i * 7) % 30);
+        let helix_turns = 1 + (i % 3); // 1, 2, or 3 synchronized timeout turns
+        let rot = i % 3;
+        let c0_op = quorum_candidates[rot];
+        let c1_op = quorum_candidates[(rot + 1) % 3];
+        let c2_op = quorum_candidates[(rot + 2) % 3];
+
+        b.push(
+            NodeKind::Root,
+            format!("Term 3 · leader-1 timeout (vortex #{i})"),
+            "Leader steps down; synchronized timers engage.",
+            false,
+            None,
+            &[0],
+        );
+        let mut first_turn: Option<usize> = None;
+        let mut last_turn: Option<usize> = None;
+        for turn in 0..helix_turns {
+            let term = 4 + turn;
+            let op = quorum_candidates[(rot + turn) % 3];
+            let step = b.push(
+                NodeKind::Leap,
+                format!("Term {term} · sync RequestVote ({sync_ms}ms)"),
+                "Candidates broadcast RequestVote in lockstep.",
+                false,
+                None,
+                &[op],
+            );
+            if first_turn.is_none() {
+                first_turn = Some(step);
+            }
+            last_turn = Some(step);
+        }
+        if let (Some(first), Some(last)) = (first_turn, last_turn) {
+            if first != last {
+                b.link(last, first, LinkStyle::Supports);
+            }
+        }
+
+        let sp = b.push(
+            NodeKind::Split,
+            format!("sync timeout · Term {} symmetry ({sync_ms}ms)", 4 + helix_turns),
+            "Three equal-log candidates deadlock in a 3-way split vote.",
+            false,
+            None,
+            &[c0_op, c1_op, c2_op],
+        );
+        let n_a = b.push(
+            NodeKind::Subgoal,
+            format!("node-{} · blocks node-{}", c0_op + 1, c1_op + 1),
+            "Voted for self; rejects peer RequestVote.",
+            false,
+            Some(sp),
+            &[c0_op],
+        );
+        let n_b = b.push(
+            NodeKind::Subgoal,
+            format!("node-{} · blocks node-{}", c1_op + 1, c2_op + 1),
+            "Voted for self; rejects peer RequestVote.",
+            false,
+            Some(sp),
+            &[c1_op],
+        );
+        let n_c = b.push(
+            NodeKind::Subgoal,
+            format!("node-{} · blocks node-{}", c2_op + 1, c0_op + 1),
+            "Voted for self; rejects peer RequestVote.",
+            false,
+            Some(sp),
+            &[c2_op],
+        );
+        b.link(n_a, n_b, LinkStyle::Opposes);
+        b.link(n_b, n_c, LinkStyle::Opposes);
+        b.link(n_c, n_a, LinkStyle::Opposes);
+
+        let hold = b.push(
+            NodeKind::Hole,
+            format!("Split-Vote Hold ({sync_ms}ms, {helix_turns} turns)"),
+            "Symmetric 3-candidate blocking holds election in livelock.",
+            false,
+            None,
+            &[c0_op, c1_op, c2_op],
+        );
+        b.link(n_a, hold, LinkStyle::Supports);
+        b.link(n_b, hold, LinkStyle::Supports);
+        b.link(n_c, hold, LinkStyle::Supports);
+
         runs.push(ProofStrand {
             theorem: format!("raft · split-vote vortex #{i}"),
-            statement: String::new(),
+            statement: format!("Synchronized {sync_ms}ms timeout livelock after {helix_turns} turns"),
             source_label: "raft-ensemble".into(),
             status: "held".into(),
-            nodes: vec![
-                mk(0, NodeKind::Root, "Term 3", false, None),
-                mk(1, NodeKind::Split, "sync timeout", false, None),
-                mk(2, NodeKind::Subgoal, "node-2", false, Some(1)),
-                mk(3, NodeKind::Subgoal, "node-3", false, Some(1)),
-                mk(4, NodeKind::Subgoal, "node-4", false, Some(1)),
-                mk(5, NodeKind::Hole, "Split-Vote Hold", false, None),
-            ],
-            outposts: Vec::new(),
-            tethers: Vec::new(),
-            links: vec![
-                Link { from: 2, to: 3, style: LinkStyle::Opposes },
-                Link { from: 3, to: 4, style: LinkStyle::Opposes },
-                Link { from: 4, to: 2, style: LinkStyle::Opposes },
-            ],
+            nodes: b.nodes,
+            outposts,
+            tethers: b.tethers,
+            links: b.links,
             notice: None,
             demo: true,
         });
     }
-    for i in 0..10 {
+
+    // 10 Minority-Partition `Quarantine` flares with varied partition depth and isolated nodes.
+    for i in 0..10usize {
+        let outposts = raft_outposts();
+        let mut b = RaftBuilder::new();
+        let start_term = 3 + (i % 4);
+        let probes = 1 + (i % 3); // 1, 2, or 3 dead-end minority probes
+        let isolated_op = if i % 2 == 0 { 4 } else { 3 };
+
+        b.push(
+            NodeKind::Root,
+            format!("Term {start_term} · cluster split (quarantine #{i})"),
+            "Network partition severs minority servers from quorum.",
+            false,
+            None,
+            &[0],
+        );
+        let sp = b.push(
+            NodeKind::Split,
+            format!("partition · node-{} severed (T{start_term})", isolated_op + 1),
+            "Minority partition cannot reach 3/5 quorum.",
+            false,
+            None,
+            &[isolated_op],
+        );
+        for p in 0..probes {
+            let probe_term = start_term + p + 1;
+            b.push(
+                NodeKind::Leap,
+                format!("node-{} isolated · T{probe_term} RequestVote dropped", isolated_op + 1),
+                "Unreachable quorum rejects minority election attempt.",
+                true,
+                Some(sp),
+                &[isolated_op],
+            );
+        }
+
         runs.push(ProofStrand {
             theorem: format!("raft · minority partition #{i}"),
-            statement: String::new(),
+            statement: format!("Minority partition isolates node-{} across {probes} terms", isolated_op + 1),
             source_label: "raft-ensemble".into(),
             status: "quarantined".into(),
-            nodes: vec![
-                mk(0, NodeKind::Root, "Term 3", false, None),
-                mk(1, NodeKind::Split, "partition", false, None),
-                mk(2, NodeKind::Leap, "node-5 isolated", true, Some(1)),
-            ],
-            outposts: Vec::new(),
-            tethers: Vec::new(),
-            links: Vec::new(),
+            nodes: b.nodes,
+            outposts,
+            tethers: b.tethers,
+            links: b.links,
             notice: None,
             demo: true,
         });
     }
+
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phase::compute_phase_field;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn bb_r23_0012_livelock_anchors_split_vote_cycle_into_hold_not_jitter_win() {
+        let proof = generate_raft_livelock();
+        let hold = proof
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Hole)
+            .expect("Hold node must exist");
+        let jitter = proof
+            .nodes
+            .iter()
+            .find(|n| n.title.contains("jitter-165ms"))
+            .expect("jitter_win node must exist");
+        let cycle_ids: BTreeSet<usize> = proof
+            .nodes
+            .iter()
+            .filter(|n| n.title.contains("blocks node-"))
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(cycle_ids.len(), 3, "expected 3 split-vote cycle nodes");
+
+        assert!(
+            !proof
+                .links
+                .iter()
+                .any(|l| l.from == jitter.id && l.to == hold.id),
+            "resolved jitter_win must NOT wire into Hold"
+        );
+        for cid in &cycle_ids {
+            assert!(
+                proof
+                    .links
+                    .iter()
+                    .any(|l| l.from == *cid && l.to == hold.id && l.style == LinkStyle::Supports),
+                "split-vote cycle node {cid} must anchor into Hold via Supports"
+            );
+        }
+    }
+
+    #[test]
+    fn bb_r23_0012_ensemble_has_varied_trajectories_and_populated_outposts_tethers() {
+        let ens = generate_raft_ensemble();
+        assert_eq!(ens.len(), 80);
+
+        let mut signatures: BTreeSet<Vec<(usize, String, Option<usize>)>> = BTreeSet::new();
+        for run in &ens {
+            assert!(
+                !run.outposts.is_empty(),
+                "ensemble run `{}` must populate outposts",
+                run.theorem
+            );
+            assert!(
+                !run.tethers.is_empty(),
+                "ensemble run `{}` must populate tethers",
+                run.theorem
+            );
+            let sig: Vec<(usize, String, Option<usize>)> = run
+                .nodes
+                .iter()
+                .map(|n| (n.id, n.title.clone(), n.side_of))
+                .collect();
+            signatures.insert(sig);
+        }
+        assert!(
+            signatures.len() >= 40,
+            "80-run ensemble must not collapse onto 3 identical signatures; got {} unique",
+            signatures.len()
+        );
+
+        let pf = compute_phase_field(&ens);
+        assert_eq!(pf.runs_count, 80);
+        assert_eq!(pf.qed_runs, 48);
+        assert_eq!(pf.hold_runs, 22);
+        assert_eq!(pf.quarantine_runs, 10);
+        assert!(!pf.vortices.is_empty());
+        assert!(!pf.wells.is_empty());
+    }
 }
