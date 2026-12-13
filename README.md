@@ -1,56 +1,84 @@
 # scry
 
-A native Rust + GPUI **3D/4D visualization engine** for large codebases, Lean 4 proofs, and structured execution traces (`scry-trace/1`).
+A deterministic, headless **architectural gate verifier, counterfactual blast-radius simulator, and petition governance cockpit** for codebases and execution traces (`scry-trace/1`, `petition-brief/1`).
 
-Built from first principles on perceptual science and computational geometry — zero webviews, zero Electron, zero heavy C bindings.
+Built in pure Rust (`scry-core`) with **zero GPU or windowing dependencies** in its headless CLI target (`scry-cli`), plus an optional native GPUI 3D/4D visual workbench (`scry`).
 
-## Modes
+---
 
-### 1. Vitrification Terrain (`scry repo [PATH]`)
-Interactive 3D/4D codebase terrain built directly from Git history and workspace manifests:
-- **Hilbert-Seeded Power-Diagram Voronoi Floor** (Nocaj & Brandes 2012; Hahn et al. 2014) — `<1%` area error and **0% layout reflow** across 100+ commits; deleted crates stay in place as recessed dark fossils.
-- **95% Dark Basalt Discipline (OKLCH)** — quiet deterministic code rests in low-chroma obsidian so active churn, hotspots, and focused crates ignite pre-attentively in `<200 ms`.
-- **Elevated 3D Holten B-Spline Dependency Arches** + **Co-Change Ghost Arches** — highlights pairs of modules that repeatedly co-mutate in Git despite sharing zero static `Cargo.toml` import.
-- **Temporally Stable PAVA Boundary Labeling Rails** — zero overlapping text and zero leader-line crossings while orbiting.
-- **8 px 2-Band Mirrored Horizon Rail** (Heer, Kong, & Agrawala 2009) — scan the entire 4D commit history of your most active modules in one glance.
-- Press `M` to toggle between **Vitrification Terrain** and **Mapper Cloud** (`X` = Normalized Laplacian Fiedler vector, `Y` = Tarjan SCC Condensation DAG depth).
+## Headless Verifier & CLI (`scry-cli`)
 
-### 2. 3D/4D Proof & Argumentation Strands (`scry lean [--demo | FILE]`)
-Visualizes Lean 4 `.lean` proofs, AI proof-search traces, and generic `scry-trace/1` JSON (Strong Kleene $K_3$ `unknown` branches, taint quarantines, and Dung abstract argumentation tribunals):
-- **Spore-Style Soft-Jelly Spine Sculpting** — grab and drag any 3D vertebra to bend the spine like warm clay (Gaussian falloff + 60 FPS underdamped spring physics; `R` springs back to rest).
-- **Live Counterfactual "Poison-Pill" Shockwaves** — `Alt-Click` or press `x` on any ground-plane outpost or node to poison it and re-solve the Dung grounded extension + support circuit in `<10 µs` (zero LLM calls). Flipped claims fracture into hollow ghost wireframes, defeated objections resurrect in bright amber, and load-bearing bridge edges light up.
-- **Directed Attack-Cycle Orbital Rings** — odd/even `opposes` cycles (such as Condorcet 3-cycles) open into an equilateral orbital ring with directional chevron arrowheads around the open `Hole`.
-- **14 px 4D Event-Tick Strip** — shows every split, leap, dead end, and open `Hole` across the full timeline.
-
-## Quickstart
+`scry-cli` compiles from `scry-core` alone (`serde_json` only — zero `gpui`, zero Wayland/X11, zero GPU libraries) so it runs identically on headless Linux CI, agent daemons, and local workstations with `DISPLAY` and `WAYLAND_DISPLAY` unset.
 
 ```bash
-# Visualize any local Git repository as a 4D Vitrification Terrain
-cargo run --release -- repo /path/to/your/repo
+# Build only the zero-GPUI headless CLI
+cargo build --offline -p scry-core --bin scry-cli
 
-# Run the built-in 4D Lean 4 Euclid proof-search demo
-cargo run --release -- lean --demo
+# Print version (works with DISPLAY/WAYLAND_DISPLAY unset)
+scry-cli --version
 
-# Run the K3 + Dung Reinstatement + Condorcet 3-Cycle Paradox demo
-cargo run --release -- lean examples/constellation-paradox.scry-trace.json
+# Architectural diff gate: crate cycles, non-dev test-support leaks, co-change omens
+scry-cli dom check-diff . --base origin/main
+
+# Sub-10 us counterfactual blast-radius poison pill (interface vs body_only early cutoff)
+scry-cli query blast-radius . --source scry-core --kind interface
+scry-cli query blast-radius . --source scry-core --kind body_only
+
+# Compact payload-free repository or file Floorplan DOM digest
+scry-cli dom repo . --focus scry-core
+scry-cli dom repo . --focus-file scry-core/src/repo.rs
+
+# Render and validate a canonical `petition-brief/1` advisory card (fail-open on unavailable)
+scry-cli dom petition path/to/petition-brief.json
+
+# Headless live β1 cycle / Hold circuit breaker over NDJSON stdin or Unix socket
+scry-cli watch --threshold 0.75
 ```
 
-## Controls
+### Core Capabilities in `scry-core`
+
+- **Architectural Diff Gates (`dom check-diff`):** Detects crate dependency cycles, non-dev `test-support` leaks, and ranked historical co-change omens missing from the current diff.
+- **Counterfactual Blast-Radius Poison Pills (`query blast-radius` / `dom poison-pill`):** Pre-indexed `<10 µs` simulation distinguishing `interface` mutations (visited-set bounded static propagation, deterministic on cyclic graphs) from `body_only` mutations (early cutoff at module boundary).
+- **Petition Governance Cockpit (`dom petition`, `petition-brief/1`):** Strict parser rejecting `advisory_only != true` or `scrubbed != true`, unconditional `ADVISORY ONLY` badge, distinct `[unverified]` badges on ungrounded Advocate/Skeptic bullets, graceful fail-open degradation when `advisory_status == "unavailable"` and `layer1 == null`, and isolated Permit/Deny authority hooks.
+- **Voronoi-to-Leyline Logarithmic Zoom:** Ingests `leyline` claim statuses (`TRUE`, `FALSE`, `UNKNOWN` / `Glamour`, `DIRTY_SUSPENDED`) onto Voronoi lots/rooms with logarithmic LOD.
+- **Bounded CPG Taint Ribbons & Flight Recorder:** Projects `Source -> Transform -> Guard -> Sink` taint paths (surfacing unguarded paths like `PII_TO_PLAINTEXT_LOG`) and `query_frontier` revisit orbital rings + `R_core` baseline trace comparisons with hard caps (`MAX_TAINT_RIBBONS`, `MAX_ORBITAL_RINGS`).
+- **8 px Horizon Rail Telemetry & SBFL:** Ochiai and Tarantula spectrum-based fault localization mapped onto repo/trace nodes.
+- **Federated Multi-Repo Atlases & `nyx-agent-lock` Collisions:** Canonical/lexical path normalization preventing `..` or unnormalized slash evasion across cross-agent territory and blast-radius overlaps.
+
+> **Roadmap Gate-Verifier Verbs:** Additional exhaustive decision-gate CLI verbs (`crystallize`, `verify --exhaustive`, `diff`) are tracked on the gate-verifier roadmap alongside the currently wired `dom check-diff`, `query blast-radius`, `dom poison-pill`, `dom petition`, and `watch` commands above.
+
+---
+
+## Optional Visual Instrument: GPUI 3D/4D Workbench (`scry`)
+
+When a graphical display is available, the optional `scry` binary layers a native GPUI 3D/4D instrument on top of `scry-core`:
+
+- **Vitrification Terrain (`scry repo [PATH]`):** Hilbert-seeded Power-Diagram Voronoi floor (`0%` layout reflow across commits), 95% dark basalt OKLCH discipline, 3D Holten B-spline dependency and co-change ghost arches, PAVA boundary labeling rails, 8 px 2-band mirrored horizon rail + SBFL telemetry strip, and interactive Petition Governance Cockpit card.
+- **3D/4D Proof & Argumentation Strands (`scry lean [--demo | --erdos | FILE]`):** Visualizes Lean 4 proofs and `scry-trace/1` JSON with Spore soft-jelly spine sculpting, live `<10 µs` counterfactual poison pills, directed attack-cycle orbital rings, and side-by-side Human vs AI compare.
+
+```bash
+# Optional GUI workbench (requires WAYLAND_DISPLAY or DISPLAY)
+cargo run --release -- repo /path/to/repo
+cargo run --release -- lean --demo
+```
 
 | Input | Action |
 | --- | --- |
 | **Drag empty space** | Orbit 3D camera |
 | **Drag a 3D node** (`lean`) | Spore soft-jelly clay sculpt |
 | **Scroll wheel** | Logarithmic POI zoom |
-| **`Alt-Click` or `x`** (`lean`) | Toggle live Counterfactual Poison Pill |
+| **`Alt-Click` or `x`** | Toggle live Counterfactual Poison Pill |
+| **`k`** (`repo`) | Toggle `interface` vs `body_only` mutation kind |
 | **`Space`** | Fire Scan pulse |
 | **`p`** / **`[` `]`** | Play / scrub 4D timeline |
 | **`M`** (`repo`) | Toggle Vitrification Terrain / Mapper Cloud |
 | **`C`** (`lean`) | Side-by-side Human vs AI Compare |
 | **`R`** | Reset camera, clay sculpt, and poison pills |
 
-## Architecture
+---
 
-- `scry-core`: Pure-Rust layout, math, and protocol crate (`voronoi`, `boundary`, `graph_math`, `color`, `repo`, `lean`, `scene`).
-- `scry`: Native GPUI desktop application (`main`, `paint`, `repo_view`).
-- `docs/`: Perceptual science and architectural research notes (`research-dimensions.md`, `research-architecture.md`, `research-frontiers.md`).
+## Workspace Architecture
+
+- `scry-core`: Pure-Rust verification, layout, math, and protocol crate + zero-GPUI `scry-cli` binary (`repo`, `digest`, `poison_pill`, `petition`, `leyline_claims`, `taint`, `flight_recorder`, `telemetry`, `federated`, `voronoi`, `boundary`, `graph_math`, `color`, `lean`, `scene`, `watch`).
+- `scry`: Optional native GPUI desktop workbench (`main`, `paint`, `repo_view`).
+- `docs/`: Perceptual science and architectural research notes.

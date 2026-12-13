@@ -2,17 +2,24 @@ pub mod boundary;
 pub mod chassis;
 pub mod color;
 pub mod digest;
+pub mod federated;
+pub mod flight_recorder;
 pub mod graph_math;
 pub mod house;
 pub mod lean;
 pub mod lean_search;
+pub mod leyline_claims;
 pub mod persistence;
+pub mod petition;
 pub mod phase;
+pub mod poison_pill;
 pub mod raft;
 pub mod repo;
 pub mod scene;
 pub mod siege;
 pub mod space;
+pub mod taint;
+pub mod telemetry;
 pub mod voronoi;
 pub mod watch;
 
@@ -20,9 +27,40 @@ pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundarySt
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
 pub use digest::{
-    digest_check_diff_json, digest_check_diff_pretty, digest_repo_file_json,
-    digest_repo_file_pretty, digest_repo_focused_json, digest_repo_json, digest_repo_pretty,
-    digest_trace_json, digest_trace_pretty, digest_trace_with_baseline_json,
+    digest_check_diff_json, digest_check_diff_pretty, digest_petition_brief_json,
+    digest_petition_brief_pretty, digest_repo_file_json, digest_repo_file_pretty,
+    digest_repo_focused_json, digest_repo_json, digest_repo_pretty, digest_trace_json,
+    digest_trace_pretty, digest_trace_with_baseline_json,
+};
+pub use federated::{
+    normalize_canonical_path, normalize_repo_key, FederatedAtlas, NyxAgentLock, TerritoryCollision,
+};
+pub use flight_recorder::{
+    compare_rcore_traces, compute_revisit_orbital_rings, FlightRecorderReport, QueryFrontierEvent,
+    RCoreComparison, RevisitOrbitalRing, MAX_ORBITAL_RINGS,
+};
+pub use leyline_claims::{
+    ingest_leyline_claims_json, log_zoom_lod, project_claims_onto_voronoi, LeylineClaim,
+    LeylineClaimStatus, VoronoiClaimOverlay, VoronoiClaimProjection,
+};
+pub use petition::{
+    parse_petition_brief_json, render_petition_card_dom, render_petition_card_text, AdvisoryBullet,
+    AdvisoryStatus, AuthorityDecision, PetitionBlastRadius, PetitionBrief, PetitionClaimRef,
+    PetitionCockpitState, PetitionLayer0, PetitionLayer1, PetitionParseError, ADVISORY_ONLY_BADGE,
+    MAX_PLAIN_PRIMER_CHARS, PETITION_BRIEF_SCHEMA_VERSION, UNVERIFIED_BADGE,
+};
+pub use poison_pill::{
+    simulate_repo_poison_pill, stress_test_trace_claims, IndexedDependencyGraph, MutationKind,
+    PoisonPillReport, TraceSporeReport,
+};
+pub use taint::{
+    append_taint_ribbons_to_scene, project_taint_ribbons, TaintHop, TaintOverlay, TaintPath,
+    TaintRibbon, TaintStageKind, MAX_TAINT_RIBBONS,
+};
+pub use telemetry::{
+    build_horizon_telemetry_strip, compute_sbfl_scores, ochiai_score, tarantula_score,
+    HorizonRailCell, HorizonTelemetryStrip, NodeSpectrum, SbflMetric, SbflScore,
+    HORIZON_RAIL_HEIGHT_PX,
 };
 pub use house::{
     parse_rust_house, seed_house_sites, Hallway, HallwayKind, HouseBlueprint, HouseRoom, RoomKind,

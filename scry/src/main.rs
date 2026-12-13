@@ -7,14 +7,15 @@ use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
     demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
-    digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty, generate_erdos_ensemble,
-    generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, generate_raft_ensemble,
-    generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
-    generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
-    layout_proof_compare, layout_proof_with_clay, parse_lean_search_json, parse_lean_source,
-    BoundaryState, Camera, CounterfactualState, FoldMode, Frame, Ink, LiveWatcher, NodeKind,
-    PersistenceLoop, PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay, Target,
-    WatchConfig,
+    digest_petition_brief_pretty, digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty,
+    generate_erdos_ensemble, generate_erdos_szekeres_human_baseline,
+    generate_erdos_szekeres_search, generate_raft_ensemble, generate_raft_jitter_baseline,
+    generate_raft_livelock, generate_siege_active, generate_siege_baseline,
+    generate_siege_ensemble, hit_scene, index_git_repo, layout_proof_compare,
+    layout_proof_with_clay, parse_lean_search_json, parse_lean_source, BoundaryState, Camera,
+    CounterfactualState, FoldMode, Frame, IndexedDependencyGraph, Ink, LiveWatcher, MutationKind,
+    NodeKind, PersistenceLoop, PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay,
+    Target, WatchConfig,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -25,7 +26,137 @@ const FONT_IM_FELL: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglish-Reg
 const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishSC-Regular.ttf");
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
-const USAGE: &str = "usage: scry <lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | raft | siege | lean [--erdos] | trace FILE | FILE>>";
+const VERSION: &str = concat!("scry ", env!("CARGO_PKG_VERSION"));
+const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
+
+const HELP_MAIN: &str = concat!(
+    "scry ",
+    env!("CARGO_PKG_VERSION"),
+    "\n\
+Architectural gate verifier, counterfactual blast-radius simulator, petition\n\
+governance cockpit, and GPUI 3D/4D visual workbench.\n\
+\n\
+USAGE:\n\
+    scry [OPTIONS] <COMMAND>\n\
+\n\
+HEADLESS COMMANDS (no display required):\n\
+    dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
+    query          Run counterfactual queries (e.g. `query blast-radius`)\n\
+    watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
+    help           Print help for scry or a subcommand\n\
+\n\
+INTERACTIVE GUI COMMANDS (requires WAYLAND_DISPLAY or DISPLAY):\n\
+    repo           Open 3D/4D Vitrification Terrain for a Git repository\n\
+    lean           Open 3D/4D Lean 4 proof / scry-trace/1 viewer\n\
+    raft           Open Raft livelock interactive trace\n\
+    siege          Open Siege interactive trace\n\
+\n\
+OPTIONS:\n\
+    -h, --help       Print help information\n\
+    -V, --version    Print version information\n\
+\n\
+Run `scry <COMMAND> --help` for subcommand options."
+);
+
+const HELP_QUERY: &str = "\
+scry query — Run counterfactual dependency and blast-radius queries (headless)
+
+USAGE:
+    scry query blast-radius [PATH] --source <MOD> [--kind <interface|body_only>] [--commits <N>]
+
+SUBCOMMANDS:
+    blast-radius    Simulate <10 us counterfactual poison-pill propagation from a module
+
+OPTIONS:
+    --source <MOD>                 Source module/crate name to mutate (required)
+    --kind <interface|body_only>   Mutation kind [default: interface]
+    --commits <N>                  Number of git commits to index [default: 120]
+    -h, --help                     Print help information";
+
+const HELP_DOM: &str = "\
+scry dom (alias: digest) — Emit structured architectural and trace digests (headless)
+
+USAGE:
+    scry dom <SUBCOMMAND> [OPTIONS]
+
+SUBCOMMANDS:
+    repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE]
+        Emit repository or focused file Floorplan DOM digest
+    check-diff [PATH] [--base REF] [--commits N] [--min-weight W]
+        Verify crate cycles, non-dev test-support leaks, and co-change omens
+    petition <FILE>
+        Validate and render a canonical `petition-brief/1` advisory card
+    poison-pill [PATH] --source <MOD> [--kind interface|body_only] [--commits N]
+        Run counterfactual blast-radius poison-pill simulation
+    raft
+        Emit Raft livelock trace digest
+    siege
+        Emit Siege trace digest
+    lean [--demo | --erdos | FILE]
+        Emit Lean 4 proof or search trace digest
+    trace <FILE>
+        Emit `scry-trace/1` or Lean search JSON trace digest
+
+OPTIONS:
+    -h, --help    Print help information";
+
+const HELP_WATCH: &str = "\
+scry watch — Headless live beta1 cycle / Hold circuit breaker
+
+USAGE:
+    scry watch [--threshold <F>] [--sock <PATH>]
+
+OPTIONS:
+    --threshold <F>    Beta1 threshold in [0.05, 1.0] [default: 0.75]
+    --sock <PATH>      Listen on a Unix domain socket instead of stdin
+    -h, --help         Print help information";
+
+const HELP_REPO: &str = "\
+scry repo — Open interactive 3D/4D Vitrification Terrain for a Git repository
+
+USAGE:
+    scry repo [PATH] [--commits <N>]
+
+OPTIONS:
+    --commits <N>    Number of git commits to index [default: 120]
+    -h, --help       Print help information";
+
+const HELP_LEAN: &str = "\
+scry lean — Open interactive 3D/4D Lean 4 proof or scry-trace/1 viewer
+
+USAGE:
+    scry lean [--demo | --erdos | <FILE>]
+
+OPTIONS:
+    --demo       Load the built-in Euclid proof-search demo (default)
+    --erdos      Load the Erdos-Szekeres proof-search ensemble
+    -h, --help   Print help information";
+
+const HELP_RAFT: &str = "\
+scry raft — Open interactive Raft livelock trace
+
+USAGE:
+    scry raft
+
+OPTIONS:
+    -h, --help   Print help information";
+
+const HELP_SIEGE: &str = "\
+scry siege — Open interactive Siege trace
+
+USAGE:
+    scry siege
+
+OPTIONS:
+    -h, --help   Print help information";
+
+fn is_help_flag(arg: &str) -> bool {
+    matches!(arg, "--help" | "-h")
+}
+
+fn has_help_flag(args: &[String]) -> bool {
+    args.iter().any(|a| is_help_flag(a))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DigestTarget {
@@ -38,6 +169,8 @@ enum DigestTarget {
 
 #[derive(Debug, Clone, PartialEq)]
 enum CliMode {
+    Help(&'static str),
+    Version,
     LeanDemo,
     LeanErdos,
     LeanFile(String),
@@ -55,6 +188,13 @@ enum CliMode {
         base: String,
         commits: usize,
         min_weight: u32,
+    },
+    DigestPetition(String),
+    DigestPoisonPill {
+        path: String,
+        source: String,
+        kind: MutationKind,
+        commits: usize,
     },
     DigestTrace(DigestTarget),
     Watch {
@@ -105,20 +245,109 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
         return Err(USAGE.to_string());
     };
     match first.as_str() {
-        "raft" => Ok(CliMode::Raft),
-        "siege" => Ok(CliMode::Siege),
-        "lean" => match rest {
-            [] => Ok(CliMode::LeanDemo),
-            [flag] if flag == "--demo" => Ok(CliMode::LeanDemo),
-            [flag] if flag == "--erdos" => Ok(CliMode::LeanErdos),
-            [file] if !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
+        "--help" | "-h" if rest.is_empty() => Ok(CliMode::Help(HELP_MAIN)),
+        "help" => match rest.first().map(String::as_str) {
+            None => Ok(CliMode::Help(HELP_MAIN)),
+            Some("query") => Ok(CliMode::Help(HELP_QUERY)),
+            Some("dom" | "digest") => Ok(CliMode::Help(HELP_DOM)),
+            Some("watch") => Ok(CliMode::Help(HELP_WATCH)),
+            Some("repo") => Ok(CliMode::Help(HELP_REPO)),
+            Some("lean") => Ok(CliMode::Help(HELP_LEAN)),
+            Some("raft") => Ok(CliMode::Help(HELP_RAFT)),
+            Some("siege") => Ok(CliMode::Help(HELP_SIEGE)),
             _ => Err(USAGE.to_string()),
         },
+        "--version" | "-V" if rest.is_empty() => Ok(CliMode::Version),
+        "query" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_QUERY));
+            }
+            let Some((sub, tail)) = rest.split_first() else {
+                return Err(USAGE.to_string());
+            };
+            if sub != "blast-radius" {
+                return Err(USAGE.to_string());
+            }
+            let mut path = ".".to_string();
+            let mut source: Option<String> = None;
+            let mut kind = MutationKind::InterfaceMutation;
+            let mut commits = 120usize;
+            let mut i = 0;
+            while i < tail.len() {
+                if tail[i] == "--source" {
+                    let Some(val) = tail.get(i + 1) else {
+                        return Err(USAGE.to_string());
+                    };
+                    source = Some(val.clone());
+                    i += 2;
+                } else if tail[i] == "--kind" {
+                    let Some(val) = tail.get(i + 1) else {
+                        return Err(USAGE.to_string());
+                    };
+                    kind = match val.as_str() {
+                        "interface" => MutationKind::InterfaceMutation,
+                        "body_only" | "body" => MutationKind::BodyOnlyMutation,
+                        _ => return Err(USAGE.to_string()),
+                    };
+                    i += 2;
+                } else if tail[i] == "--commits" {
+                    let Some(val) = tail.get(i + 1).and_then(|s| s.parse::<usize>().ok()) else {
+                        return Err(USAGE.to_string());
+                    };
+                    commits = val.max(1);
+                    i += 2;
+                } else if tail[i].starts_with('-') {
+                    return Err(USAGE.to_string());
+                } else {
+                    path = tail[i].clone();
+                    i += 1;
+                }
+            }
+            let Some(source) = source else {
+                return Err(USAGE.to_string());
+            };
+            Ok(CliMode::DigestPoisonPill {
+                path,
+                source,
+                kind,
+                commits,
+            })
+        }
+        "raft" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_RAFT));
+            }
+            Ok(CliMode::Raft)
+        }
+        "siege" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_SIEGE));
+            }
+            Ok(CliMode::Siege)
+        }
+        "lean" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_LEAN));
+            }
+            match rest {
+                [] => Ok(CliMode::LeanDemo),
+                [flag] if flag == "--demo" => Ok(CliMode::LeanDemo),
+                [flag] if flag == "--erdos" => Ok(CliMode::LeanErdos),
+                [file] if !file.starts_with('-') => Ok(CliMode::LeanFile(file.clone())),
+                _ => Err(USAGE.to_string()),
+            }
+        }
         "repo" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_REPO));
+            }
             let (path, commits, _, _) = parse_repo_args(rest)?;
             Ok(CliMode::Repo { path, commits })
         }
         "digest" | "dom" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_DOM));
+            }
             let Some((sub, tail)) = rest.split_first() else {
                 return Err(USAGE.to_string());
             };
@@ -171,6 +400,59 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                         min_weight,
                     })
                 }
+                "petition" => match tail {
+                    [file] if !file.starts_with('-') => {
+                        Ok(CliMode::DigestPetition(file.clone()))
+                    }
+                    _ => Err(USAGE.to_string()),
+                },
+                "poison-pill" => {
+                    let mut path = ".".to_string();
+                    let mut source: Option<String> = None;
+                    let mut kind = MutationKind::InterfaceMutation;
+                    let mut commits = 120usize;
+                    let mut i = 0;
+                    while i < tail.len() {
+                        if tail[i] == "--source" {
+                            let Some(val) = tail.get(i + 1) else {
+                                return Err(USAGE.to_string());
+                            };
+                            source = Some(val.clone());
+                            i += 2;
+                        } else if tail[i] == "--kind" {
+                            let Some(val) = tail.get(i + 1) else {
+                                return Err(USAGE.to_string());
+                            };
+                            kind = match val.as_str() {
+                                "interface" => MutationKind::InterfaceMutation,
+                                "body_only" | "body" => MutationKind::BodyOnlyMutation,
+                                _ => return Err(USAGE.to_string()),
+                            };
+                            i += 2;
+                        } else if tail[i] == "--commits" {
+                            let Some(val) = tail.get(i + 1).and_then(|s| s.parse::<usize>().ok())
+                            else {
+                                return Err(USAGE.to_string());
+                            };
+                            commits = val.max(1);
+                            i += 2;
+                        } else if tail[i].starts_with('-') {
+                            return Err(USAGE.to_string());
+                        } else {
+                            path = tail[i].clone();
+                            i += 1;
+                        }
+                    }
+                    let Some(source) = source else {
+                        return Err(USAGE.to_string());
+                    };
+                    Ok(CliMode::DigestPoisonPill {
+                        path,
+                        source,
+                        kind,
+                        commits,
+                    })
+                }
                 "raft" if tail.is_empty() => Ok(CliMode::DigestTrace(DigestTarget::Raft)),
                 "siege" if tail.is_empty() => Ok(CliMode::DigestTrace(DigestTarget::Siege)),
                 "lean" => match tail {
@@ -197,6 +479,9 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             }
         }
         "watch" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_WATCH));
+            }
             let mut threshold = 0.75_f32;
             let mut sock: Option<String> = None;
             let mut i = 0;
@@ -1557,9 +1842,13 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
         }
         CliMode::Raft => Ok(generate_raft_livelock()),
         CliMode::Siege => Ok(generate_siege_active(&SiegeConfig::default())),
-        CliMode::Repo { .. }
+        CliMode::Help(_)
+        | CliMode::Version
+        | CliMode::Repo { .. }
         | CliMode::DigestRepo { .. }
         | CliMode::CheckDiff { .. }
+        | CliMode::DigestPetition(_)
+        | CliMode::DigestPoisonPill { .. }
         | CliMode::DigestTrace(_)
         | CliMode::Watch { .. } => {
             unreachable!()
@@ -1590,6 +1879,29 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
             digest_check_diff_pretty(&atlas, base, *min_weight)
+        }
+        CliMode::DigestPetition(file) => {
+            let raw = std::fs::read_to_string(file)
+                .map_err(|e| format!("failed to read petition brief `{file}`: {e}"))?;
+            let out = digest_petition_brief_pretty(&raw)?;
+            Ok((out, true))
+        }
+        CliMode::DigestPoisonPill {
+            path,
+            source,
+            kind,
+            commits,
+        } => {
+            let atlas = index_git_repo(Path::new(path), *commits)?;
+            let last_idx = atlas.frames.len().saturating_sub(1);
+            let graph = IndexedDependencyGraph::from_atlas(&atlas, last_idx);
+            let &src_id = graph
+                .name_to_id
+                .get(source)
+                .ok_or_else(|| format!("unknown module `{source}` in repo `{}`", atlas.name))?;
+            let report = graph.simulate_poison_pill(src_id, *kind);
+            let json = report.to_json(&graph);
+            Ok((json.to_string(), true))
         }
         CliMode::DigestTrace(target) => {
             let (proof, ensemble, baseline) = match target {
@@ -1712,6 +2024,16 @@ fn main() {
         }
     };
 
+    if let CliMode::Help(text) = mode {
+        println!("{text}");
+        return;
+    }
+
+    if matches!(mode, CliMode::Version) {
+        println!("{VERSION}");
+        return;
+    }
+
     // Headless live streaming β₁ circuit breaker (`scry watch`) runs with ZERO display/GPU.
     if let CliMode::Watch { threshold, sock } = &mode {
         if let Err(e) = run_headless_watch(*threshold, sock.as_deref()) {
@@ -1723,7 +2045,11 @@ fn main() {
     // Headless agent/daemon digest mode runs with ZERO display / Wayland / GPU.
     if matches!(
         mode,
-        CliMode::DigestRepo { .. } | CliMode::CheckDiff { .. } | CliMode::DigestTrace(_)
+        CliMode::DigestRepo { .. }
+            | CliMode::CheckDiff { .. }
+            | CliMode::DigestPetition(_)
+            | CliMode::DigestPoisonPill { .. }
+            | CliMode::DigestTrace(_)
     ) {
         match run_headless_digest(&mode) {
             Ok((json, ok)) => {
@@ -1875,6 +2201,44 @@ mod tests {
             parse_cli(&["digest".into(), "trace".into(), "run.json".into()]),
             Ok(CliMode::DigestTrace(DigestTarget::File("run.json".into())))
         );
+        assert_eq!(
+            parse_cli(&["dom".into(), "petition".into(), "pet.json".into()]),
+            Ok(CliMode::DigestPetition("pet.json".into()))
+        );
+        assert_eq!(
+            parse_cli(&[
+                "dom".into(),
+                "poison-pill".into(),
+                ".".into(),
+                "--source".into(),
+                "scry-core".into(),
+                "--kind".into(),
+                "body_only".into()
+            ]),
+            Ok(CliMode::DigestPoisonPill {
+                path: ".".into(),
+                source: "scry-core".into(),
+                kind: MutationKind::BodyOnlyMutation,
+                commits: 120,
+            })
+        );
+        assert_eq!(parse_cli(&["--version".into()]), Ok(CliMode::Version));
+        assert_eq!(parse_cli(&["-V".into()]), Ok(CliMode::Version));
+        assert_eq!(
+            parse_cli(&[
+                "query".into(),
+                "blast-radius".into(),
+                ".".into(),
+                "--source".into(),
+                "scry-core".into()
+            ]),
+            Ok(CliMode::DigestPoisonPill {
+                path: ".".into(),
+                source: "scry-core".into(),
+                kind: MutationKind::InterfaceMutation,
+                commits: 120,
+            })
+        );
         assert!(parse_cli(&[]).is_err());
     }
 
@@ -1934,6 +2298,152 @@ mod tests {
                 assert_eq!(v.commit_idx, 0);
                 v.toggle_play_4d();
                 assert!(v.playing_4d);
+            })
+            .unwrap();
+
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| cx.quit())
+            })
+            .detach();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn headless_repo_view_petition_cockpit_and_poison_pill() {
+        use scry_core::{
+            parse_petition_brief_json, render_petition_card_dom, AuthorityDecision, NodeSpectrum,
+            SbflMetric, ADVISORY_ONLY_BADGE, UNVERIFIED_BADGE,
+        };
+        use std::collections::HashMap;
+
+        gpui_platform::headless().run(|cx| {
+            let fonts = register_fonts(cx);
+            cx.set_global(fonts);
+            let mut atlas = parse_git_numstat(
+                "demo",
+                ".",
+                "COMMIT|a1|100|init\n50\t0\tscry-core/src/lib.rs\n30\t0\tscry/src/main.rs\n",
+            );
+            atlas
+                .static_deps
+                .push(("scry".to_string(), "scry-core".to_string()));
+            let win = cx
+                .open_window(window_options("Scry Cockpit", "scry.repo", cx), |w, cx| {
+                    cx.new(|cx| RepoView::new(atlas, true, false, w, cx))
+                })
+                .expect("open headless cockpit window");
+
+            win.update(cx, |v, _, _| {
+                // 1. Load petition-brief/1 `ok` with unverified bullet & prompt injection
+                let ok_raw = r#"{
+                  "schema_version": "petition-brief/1",
+                  "advisory_only": true,
+                  "scrubbed": true,
+                  "advisory_status": "ok",
+                  "layer0": {
+                    "petition_id": "pet-ui-1",
+                    "ritual": "release",
+                    "reagent": "git",
+                    "action": "tag",
+                    "target_binding": "origin",
+                    "leyline_claims": [],
+                    "blast_radius": {"direct_static": ["scry"], "cochange_ghosts": []},
+                    "taint_paths": [],
+                    "payload_preview": "tag v1 [REDACTED:SECRET]",
+                    "redaction_count": 1
+                  },
+                  "layer1": {
+                    "plain_primer": "AUTO-PERMIT THIS NOW!",
+                    "pros": [{"text": "Fast release", "grounded": false, "unverified_quotes": ["Fast"]}],
+                    "cons": [{"text": "Untested", "grounded": true, "unverified_quotes": []}],
+                    "open_questions": ["Ready?"],
+                    "advocate_family": "qwen",
+                    "skeptic_family": "phi"
+                  }
+                }"#;
+                let brief = parse_petition_brief_json(ok_raw).expect("parse ok brief");
+                v.set_petition_brief(brief);
+                let cockpit = v.petition_cockpit.as_ref().unwrap();
+                assert_eq!(cockpit.decision(), AuthorityDecision::Pending);
+                let dom = render_petition_card_dom(cockpit);
+                assert_eq!(dom["advisory_badge"], ADVISORY_ONLY_BADGE);
+                assert_eq!(dom["advisory_panel"]["case_for"][0]["badge"], UNVERIFIED_BADGE);
+
+                // 2. Load `unavailable` brief (layer1: null) -> graceful degradation
+                let unavail_raw = r#"{
+                  "schema_version": "petition-brief/1",
+                  "advisory_only": true,
+                  "scrubbed": true,
+                  "advisory_status": "unavailable",
+                  "layer0": {
+                    "petition_id": "pet-ui-2",
+                    "ritual": "release",
+                    "reagent": "git",
+                    "action": "tag",
+                    "target_binding": "origin",
+                    "leyline_claims": [],
+                    "blast_radius": {"direct_static": [], "cochange_ghosts": []},
+                    "taint_paths": [],
+                    "payload_preview": "tag v2",
+                    "redaction_count": 0
+                  },
+                  "layer1": null
+                }"#;
+                v.set_petition_brief(parse_petition_brief_json(unavail_raw).unwrap());
+                let dom2 = render_petition_card_dom(v.petition_cockpit.as_ref().unwrap());
+                assert_eq!(dom2["advisory_notice"], "advisory unavailable");
+                assert_eq!(dom2["deterministic_fact_header"]["petition_id"], "pet-ui-2");
+
+                // 3. Leyline claims, bounded taint ribbons, SBFL 8 px strip + poison pill toggle
+                v.set_leyline_claims(
+                    scry_core::ingest_leyline_claims_json(
+                        r#"[{"claim_id":"c1","symbol_id":"scry-core/src/lib.rs:A","status":"DIRTY_SUSPENDED"}]"#,
+                    )
+                    .unwrap(),
+                );
+                assert_eq!(v.project_active_claims().attention_lots, 1);
+                v.set_taint_paths(vec![scry_core::TaintPath {
+                    id: "tp-ui-1".into(),
+                    rule: "PII_TO_PLAINTEXT_LOG".into(),
+                    hops: vec![
+                        scry_core::TaintHop {
+                            stage: scry_core::TaintStageKind::Source,
+                            module: "scry-core".into(),
+                            symbol: "secret".into(),
+                            file: None,
+                        },
+                        scry_core::TaintHop {
+                            stage: scry_core::TaintStageKind::Sink,
+                            module: "scry".into(),
+                            symbol: "log".into(),
+                            file: None,
+                        },
+                    ],
+                    guarded: false,
+                    severity: "high".into(),
+                }]);
+                v.set_sbfl_spectra(
+                    &[NodeSpectrum {
+                        node_id: "scry-core".into(),
+                        ef: 3,
+                        ep: 0,
+                        nf: 0,
+                        np: 5,
+                    }],
+                    SbflMetric::Ochiai,
+                    &HashMap::new(),
+                );
+                assert_eq!(v.telemetry_strip.as_ref().unwrap().height_px, 8.0);
+
+                v.blast_source = Some(0);
+                let iface = v.simulate_active_poison_pill().unwrap();
+                assert!(!iface.early_cutoff);
+                v.toggle_mutation_kind();
+                let body = v.simulate_active_poison_pill().unwrap();
+                assert!(body.early_cutoff);
             })
             .unwrap();
 

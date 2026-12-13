@@ -2224,12 +2224,14 @@ pub fn layout_repo_vitrification(
                 .collect();
             let files: Vec<(String, i64)> = m.top_files.iter().take(24).cloned().collect();
             let fcells = {
-                static FILE_CELLS: std::sync::OnceLock<
-                    std::sync::Mutex<HashMap<(String, usize, usize), std::sync::Arc<Vec<VoronoiCell>>>>,
-                > = std::sync::OnceLock::new();
+                type FileCellsCache =
+                    HashMap<(String, usize, usize), std::sync::Arc<Vec<VoronoiCell>>>;
+                static FILE_CELLS: std::sync::OnceLock<std::sync::Mutex<FileCellsCache>> =
+                    std::sync::OnceLock::new();
                 let key = (atlas.path.clone(), frame.commit_idx, m.id);
                 let map = FILE_CELLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-                if let Some(hit) = map.lock().ok().and_then(|g| g.get(&key).cloned()) {
+                let cached = map.lock().ok().and_then(|g| g.get(&key).cloned());
+                if let Some(hit) = cached {
                     hit
                 } else {
                     let fnames: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
