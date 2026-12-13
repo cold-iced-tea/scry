@@ -274,14 +274,14 @@ fn threat5_federated_atlas_and_nyx_lock_canonical_normalization() {
             agent_id: "agent-alpha".into(),
             repo_key: "org/scry/".into(),
             scope_paths: vec!["./scry-core//src/../src/lib.rs".into()],
-            expires_at: Some(9999),
+            expires_at: Some(u64::MAX),
         },
         NyxAgentLock {
             lock_id: "lk-2".into(),
             agent_id: "agent-beta".into(),
             repo_key: "./org/scry".into(),
             scope_paths: vec!["scry-core/src".into()],
-            expires_at: Some(9999),
+            expires_at: Some(u64::MAX),
         },
     ];
     let collisions = fed.detect_lock_collisions(&locks).unwrap();
@@ -405,7 +405,7 @@ fn deliverable1_voronoi_leyline_logarithmic_zoom_highlights_stale_claims() {
         {"claim_id": "c4", "symbol_id": "crates/util/src/lib.rs:D", "status": "FALSE"}
     ]}"#;
     let claims = ingest_leyline_claims_json(claims_json).expect("valid claims");
-    assert_eq!(claims[2].status, LeylineClaimStatus::Unknown);
+    assert_eq!(claims[2].status, LeylineClaimStatus::False);
 
     // Macro distance -> LOD 0 (room_claims empty)
     let macro_proj = project_claims_onto_voronoi(&atlas, &claims, 2400.0);

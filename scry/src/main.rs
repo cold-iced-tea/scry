@@ -6,19 +6,26 @@ use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
-    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs,
-    digest_check_diff_with_options_pretty,
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_actuarial_pretty,
+    digest_check_diff_with_options_pretty, digest_fault_lines_pretty, digest_lapses_pretty,
     digest_petition_brief_pretty, digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty,
-    generate_erdos_ensemble, generate_erdos_szekeres_human_baseline,
-    generate_erdos_szekeres_search, generate_raft_ensemble, generate_raft_jitter_baseline,
-    generate_raft_livelock, generate_siege_active, generate_siege_baseline,
-    generate_siege_ensemble, hit_scene, index_git_repo, layout_proof_compare,
-    layout_proof_with_clay, parse_lean_search_json, parse_lean_source, BoundaryState, Camera,
-    CheckDiffOptions, CounterfactualState, FoldMode, Frame, IndexedDependencyGraph, Ink, LiveWatcher, MutationKind,
-    NodeKind, PersistenceLoop, PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay,
-    Target, WatchConfig,
+    evaluate_vows_on_atlas, fathom_repo_atlas, generate_erdos_ensemble,
+    generate_erdos_szekeres_human_baseline, generate_erdos_szekeres_search, generate_raft_ensemble,
+    generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
+    generate_siege_baseline, generate_siege_ensemble, hit_scene, index_git_repo,
+    layout_proof_compare, layout_proof_with_clay, load_wards_file, parse_lean_search_json,
+    parse_lean_source, pierce_repo_atlas, pierce_traces,
+    pierce_ward_with_wards, read_bounded_reader, read_bounded_regular_file, validate_git_base_ref,
+    BoundaryState, Camera, CheckDiffOptions, CounterfactualState, FathomConfig, FathomDirection, FoldMode, Frame,
+    IndexedDependencyGraph, Ink, LiveWatcher, MutationKind, Node, NodeKind, Outpost,
+    PersistenceLoop, PhaseField, PierceConfig, ProofDiff, ProofStrand, Scene, SiegeConfig,
+    SpineClay, Target, Threshold, ThresholdKind, WatchConfig, DEFAULT_FATHOM_MAX_DEPTH,
+    DEFAULT_FATHOM_MAX_NODES, DEFAULT_PIERCE_MAX_DEPTH, DEFAULT_PIERCE_MAX_NODES,
+    DEFAULT_WARDS_FILENAME, MAX_ALLOWED_DEPTH, MAX_ALLOWED_NODES, MAX_INPUT_BYTES,
+    MAX_WATCH_LINE_BYTES,
 };
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,19 +35,21 @@ const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishS
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 const VERSION: &str = concat!("scry ", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
+const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
 
 const HELP_MAIN: &str = concat!(
     "scry ",
     env!("CARGO_PKG_VERSION"),
     "\n\
-Architectural gate verifier, counterfactual blast-radius simulator, petition\n\
-governance cockpit, and GPUI 3D/4D visual workbench.\n\
+Architectural gate verifier, boundary divination engine, counterfactual blast-radius\n\
+simulator, petition governance cockpit, and GPUI 3D/4D visual workbench.\n\
 \n\
 USAGE:\n\
     scry [OPTIONS] <COMMAND>\n\
 \n\
 HEADLESS COMMANDS (no display required):\n\
+    pierce         Decision-gate probe: verify boundary crossings / cut-sets (clear=0 | glamour=1 | unfathomed=3)\n\
+    fathom         Depth & blast-radius traversal with K3 unfathomed frontier\n\
     dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
     query          Run counterfactual queries (e.g. `query blast-radius`)\n\
     watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
@@ -58,6 +67,20 @@ OPTIONS:\n\
 \n\
 Run `scry <COMMAND> --help` for subcommand options."
 );
+
+const HELP_PIERCE: &str = "\
+scry pierce (decision-gate probe) — Equivalence & concealed cut-set verification across a threshold (boundary crossing) (clear=0 | glamour=1 | unfathomed=3)
+
+USAGE:
+    scry pierce [PATH] --source <MOD> --target <MOD> [--kind ward|crate|trust_domain|repo] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--format json]
+    scry pierce [PATH] --vows <WARDS_FILE> [--vow <ID>] [--commits N] [--format json]
+    scry pierce --before <TRACE_A> --after <TRACE_B> [--max-nodes N] [--format json]";
+
+const HELP_FATHOM: &str = "\
+scry fathom (depth & blast-radius traversal) — Bounded dependency traversal with K3 unfathomed frontier
+
+USAGE:
+    scry fathom [PATH] --source <MOD> [--direction reverse|forward|both] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--format json]";
 
 const HELP_QUERY: &str = "\
 scry query — Run counterfactual dependency and blast-radius queries (headless)
@@ -84,9 +107,25 @@ SUBCOMMANDS:
     repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE]
         Emit repository or focused file Floorplan DOM digest
     check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE]
-        Verify crate cycles, non-dev test-support leaks, and co-change omens
+        Verify crate cycles, non-dev test-support leaks, Ward DAG purity (`[[ward]]` /
+        `[[forbidden_pattern]]`), `cloister` crossings, `vow` invariants, policy-file edits,
+        and co-change omens (`--working-tree` also gates staged, unstaged, and untracked files)
+        (cloister = stability-tier code boundary in .scry-wards.toml;
+         vow = cross-cycle structural/behavioral invariant verified clear by scry pierce)
     petition <FILE>
         Validate and render a canonical `petition-brief/1` advisory card
+    fault-lines <FILE>
+        Render rising-strain amber `fault`-lines (`leyline-strain/1`, cap=64)
+        (fault = rising-strain precursor fault-line; strain = rolling precursor stress score;
+         tremor = near-miss precursor tag on a passing run)
+    lapses <FILE>
+        Render `lapse` guard blind-spot dead-zone pockets (`summonr-lapse/1`, cap=64, #6366f1)
+        (lapse = guard blind-spot dead-zone pocket where existing guards failed to catch a synthetic foil mutant)
+    actuarial <FILE>
+        Render Governance Cockpit reliability curve & `repute`/`stipend` headroom (`summonr-actuarial/1`, max 20 bins)
+        (wager = optional calibrated confidence stake in [0.0, 1.0]; repute = deterministic actuarial
+         calibration score; stipend = earned mana pool headroom <= owner_hard_ceiling;
+         forfeit = immediate asymmetric penalty slashing stipend and snapping ward back to always)
     poison-pill [PATH] --source <MOD> [--kind interface|body_only] [--commits N]
         Run counterfactual blast-radius poison-pill simulation
     raft
@@ -193,11 +232,39 @@ enum CliMode {
         wards: Option<String>,
     },
     DigestPetition(String),
+    DigestFaultLines(String),
+    DigestLapses(String),
+    DigestActuarial(String),
     DigestPoisonPill {
         path: String,
         source: String,
         kind: MutationKind,
         commits: usize,
+    },
+    Pierce {
+        path: String,
+        source: Option<String>,
+        target: Option<String>,
+        kind: ThresholdKind,
+        max_depth: usize,
+        max_nodes: usize,
+        commits: usize,
+        opaque: Vec<String>,
+        require_static_edges: bool,
+        before: Option<String>,
+        after: Option<String>,
+        vows: Option<String>,
+        vow_ids: Vec<String>,
+    },
+    Fathom {
+        path: String,
+        source: String,
+        direction: FathomDirection,
+        max_depth: usize,
+        max_nodes: usize,
+        commits: usize,
+        opaque: Vec<String>,
+        require_static_edges: bool,
     },
     DigestTrace(DigestTarget),
     Watch {
@@ -206,10 +273,20 @@ enum CliMode {
     },
 }
 
+fn require_non_empty_arg<'a>(args: &'a [String], idx: usize, flag: &str) -> Result<&'a str, String> {
+    let Some(val) = args.get(idx) else {
+        return Err(USAGE.to_string());
+    };
+    if val.is_empty() {
+        return Err(format!("{flag} requires a non-empty value"));
+    }
+    Ok(val.as_str())
+}
+
 fn parse_repo_args(
     rest: &[String],
 ) -> Result<(String, usize, Option<String>, Option<String>), String> {
-    let mut path = ".".to_string();
+    let mut path: Option<String> = None;
     let mut commits = 120usize;
     let mut focus: Option<String> = None;
     let mut focus_file: Option<String> = None;
@@ -222,25 +299,25 @@ fn parse_repo_args(
             commits = val.max(1);
             i += 2;
         } else if rest[i] == "--focus" {
-            let Some(val) = rest.get(i + 1) else {
-                return Err(USAGE.to_string());
-            };
-            focus = Some(val.clone());
+            focus = Some(require_non_empty_arg(rest, i + 1, "--focus")?.to_string());
             i += 2;
         } else if rest[i] == "--focus-file" {
-            let Some(val) = rest.get(i + 1) else {
-                return Err(USAGE.to_string());
-            };
-            focus_file = Some(val.clone());
+            focus_file = Some(require_non_empty_arg(rest, i + 1, "--focus-file")?.to_string());
             i += 2;
         } else if rest[i].starts_with('-') {
             return Err(USAGE.to_string());
         } else {
-            path = rest[i].clone();
+            if path.is_some() {
+                return Err(USAGE.to_string());
+            }
+            path = Some(rest[i].clone());
             i += 1;
         }
     }
-    Ok((path, commits, focus, focus_file))
+    if focus.is_some() && focus_file.is_some() {
+        return Err("--focus and --focus-file cannot be combined".to_string());
+    }
+    Ok((path.unwrap_or_else(|| ".".to_string()), commits, focus, focus_file))
 }
 
 fn parse_cli(args: &[String]) -> Result<CliMode, String> {
@@ -249,18 +326,286 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
     };
     match first.as_str() {
         "--help" | "-h" if rest.is_empty() => Ok(CliMode::Help(HELP_MAIN)),
-        "help" => match rest.first().map(String::as_str) {
-            None => Ok(CliMode::Help(HELP_MAIN)),
-            Some("query") => Ok(CliMode::Help(HELP_QUERY)),
-            Some("dom" | "digest") => Ok(CliMode::Help(HELP_DOM)),
-            Some("watch") => Ok(CliMode::Help(HELP_WATCH)),
-            Some("repo") => Ok(CliMode::Help(HELP_REPO)),
-            Some("lean") => Ok(CliMode::Help(HELP_LEAN)),
-            Some("raft") => Ok(CliMode::Help(HELP_RAFT)),
-            Some("siege") => Ok(CliMode::Help(HELP_SIEGE)),
+        "help" => match rest {
+            [] => Ok(CliMode::Help(HELP_MAIN)),
+            [cmd] => match cmd.as_str() {
+                "pierce" => Ok(CliMode::Help(HELP_PIERCE)),
+                "fathom" => Ok(CliMode::Help(HELP_FATHOM)),
+                "query" => Ok(CliMode::Help(HELP_QUERY)),
+                "dom" | "digest" => Ok(CliMode::Help(HELP_DOM)),
+                "watch" => Ok(CliMode::Help(HELP_WATCH)),
+                "repo" => Ok(CliMode::Help(HELP_REPO)),
+                "lean" => Ok(CliMode::Help(HELP_LEAN)),
+                "raft" => Ok(CliMode::Help(HELP_RAFT)),
+                "siege" => Ok(CliMode::Help(HELP_SIEGE)),
+                _ => Err(USAGE.to_string()),
+            },
             _ => Err(USAGE.to_string()),
         },
         "--version" | "-V" if rest.is_empty() => Ok(CliMode::Version),
+        "pierce" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_PIERCE));
+            }
+            let mut path: Option<String> = None;
+            let mut source: Option<String> = None;
+            let mut target: Option<String> = None;
+            let mut kind = ThresholdKind::Crate;
+            let mut kind_set = false;
+            let mut max_depth = DEFAULT_PIERCE_MAX_DEPTH;
+            let mut max_depth_set = false;
+            let mut max_nodes = DEFAULT_PIERCE_MAX_NODES;
+            let mut max_nodes_set = false;
+            let mut commits = 120usize;
+            let mut opaque = Vec::new();
+            let mut require_static_edges = true;
+            let mut static_edges_flag_set = false;
+            let mut before: Option<String> = None;
+            let mut after: Option<String> = None;
+            let mut vows: Option<String> = None;
+            let mut vow_ids: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--source" => {
+                        source = Some(require_non_empty_arg(rest, i + 1, "--source")?.to_string());
+                        i += 2;
+                    }
+                    "--target" => {
+                        target = Some(require_non_empty_arg(rest, i + 1, "--target")?.to_string());
+                        i += 2;
+                    }
+                    "--kind" => {
+                        let raw = rest.get(i + 1).ok_or_else(|| USAGE.to_string())?;
+                        kind = ThresholdKind::parse(raw)?;
+                        kind_set = true;
+                        i += 2;
+                    }
+                    "--max-depth" => {
+                        max_depth = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?;
+                        if max_depth > MAX_ALLOWED_DEPTH {
+                            return Err(format!(
+                                "--max-depth {max_depth} exceeds hard ceiling {MAX_ALLOWED_DEPTH}"
+                            ));
+                        }
+                        max_depth_set = true;
+                        i += 2;
+                    }
+                    "--max-nodes" => {
+                        max_nodes = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?;
+                        if max_nodes > MAX_ALLOWED_NODES {
+                            return Err(format!(
+                                "--max-nodes {max_nodes} exceeds hard ceiling {MAX_ALLOWED_NODES}"
+                            ));
+                        }
+                        max_nodes_set = true;
+                        i += 2;
+                    }
+                    "--commits" => {
+                        commits = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?
+                            .max(1);
+                        i += 2;
+                    }
+                    "--opaque" => {
+                        opaque.push(require_non_empty_arg(rest, i + 1, "--opaque")?.to_string());
+                        i += 2;
+                    }
+                    "--require-static-edges" => {
+                        require_static_edges = true;
+                        static_edges_flag_set = true;
+                        i += 1;
+                    }
+                    "--allow-empty-static-edges" => {
+                        require_static_edges = false;
+                        static_edges_flag_set = true;
+                        i += 1;
+                    }
+                    "--before" => {
+                        before = Some(require_non_empty_arg(rest, i + 1, "--before")?.to_string());
+                        i += 2;
+                    }
+                    "--after" => {
+                        after = Some(require_non_empty_arg(rest, i + 1, "--after")?.to_string());
+                        i += 2;
+                    }
+                    "--vows" => {
+                        vows = Some(require_non_empty_arg(rest, i + 1, "--vows")?.to_string());
+                        i += 2;
+                    }
+                    "--vow" => {
+                        vow_ids.push(require_non_empty_arg(rest, i + 1, "--vow")?.to_string());
+                        i += 2;
+                    }
+                    "--format" => {
+                        let fmt = rest.get(i + 1).ok_or_else(|| USAGE.to_string())?;
+                        if fmt != "json" {
+                            return Err(format!("unsupported --format `{fmt}` (expected json)"));
+                        }
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => return Err(USAGE.to_string()),
+                    pos => {
+                        if path.is_some() {
+                            return Err(USAGE.to_string());
+                        }
+                        path = Some(pos.to_string());
+                        i += 1;
+                    }
+                }
+            }
+            if before.is_some() != after.is_some() {
+                return Err("both --before and --after must be specified together".to_string());
+            }
+            if before.is_some() && path.is_some() {
+                return Err("positional PATH cannot be combined with --before/--after".to_string());
+            }
+            if !vow_ids.is_empty() && vows.is_none() {
+                return Err("--vow requires --vows <WARDS_FILE>".to_string());
+            }
+            if vows.is_some() && before.is_some() {
+                return Err("--vows cannot be combined with --before/--after".to_string());
+            }
+            if vows.is_some() && (source.is_some() || target.is_some()) {
+                return Err("--vows cannot be combined with --source or --target".to_string());
+            }
+            if vows.is_some()
+                && (kind_set || max_depth_set || max_nodes_set || !opaque.is_empty() || static_edges_flag_set)
+            {
+                return Err(
+                    "--vows cannot be combined with --kind, --max-depth, --max-nodes, --opaque, --require-static-edges, or --allow-empty-static-edges"
+                        .to_string(),
+                );
+            }
+            if before.is_some() && (source.is_some() || target.is_some()) {
+                return Err("--before/--after cannot be combined with --source or --target".to_string());
+            }
+            if before.is_none() && vows.is_none() && (source.is_none() || target.is_none()) {
+                return Err(USAGE.to_string());
+            }
+            Ok(CliMode::Pierce {
+                path: path.unwrap_or_else(|| ".".to_string()),
+                source,
+                target,
+                kind,
+                max_depth,
+                max_nodes,
+                commits,
+                opaque,
+                require_static_edges,
+                before,
+                after,
+                vows,
+                vow_ids,
+            })
+        }
+        "fathom" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(HELP_FATHOM));
+            }
+            let mut path: Option<String> = None;
+            let mut source: Option<String> = None;
+            let mut direction = FathomDirection::Reverse;
+            let mut max_depth = DEFAULT_FATHOM_MAX_DEPTH;
+            let mut max_nodes = DEFAULT_FATHOM_MAX_NODES;
+            let mut commits = 120usize;
+            let mut opaque = Vec::new();
+            let mut require_static_edges = true;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--source" => {
+                        source = Some(require_non_empty_arg(rest, i + 1, "--source")?.to_string());
+                        i += 2;
+                    }
+                    "--direction" => {
+                        let raw = rest.get(i + 1).ok_or_else(|| USAGE.to_string())?;
+                        direction = FathomDirection::parse(raw)?;
+                        i += 2;
+                    }
+                    "--max-depth" => {
+                        max_depth = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?;
+                        if max_depth > MAX_ALLOWED_DEPTH {
+                            return Err(format!(
+                                "--max-depth {max_depth} exceeds hard ceiling {MAX_ALLOWED_DEPTH}"
+                            ));
+                        }
+                        i += 2;
+                    }
+                    "--max-nodes" => {
+                        max_nodes = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?;
+                        if max_nodes > MAX_ALLOWED_NODES {
+                            return Err(format!(
+                                "--max-nodes {max_nodes} exceeds hard ceiling {MAX_ALLOWED_NODES}"
+                            ));
+                        }
+                        i += 2;
+                    }
+                    "--commits" => {
+                        commits = rest
+                            .get(i + 1)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .ok_or_else(|| USAGE.to_string())?
+                            .max(1);
+                        i += 2;
+                    }
+                    "--opaque" => {
+                        opaque.push(require_non_empty_arg(rest, i + 1, "--opaque")?.to_string());
+                        i += 2;
+                    }
+                    "--require-static-edges" => {
+                        require_static_edges = true;
+                        i += 1;
+                    }
+                    "--allow-empty-static-edges" => {
+                        require_static_edges = false;
+                        i += 1;
+                    }
+                    "--format" => {
+                        let fmt = rest.get(i + 1).ok_or_else(|| USAGE.to_string())?;
+                        if fmt != "json" {
+                            return Err(format!("unsupported --format `{fmt}` (expected json)"));
+                        }
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => return Err(USAGE.to_string()),
+                    pos => {
+                        if path.is_some() {
+                            return Err(USAGE.to_string());
+                        }
+                        path = Some(pos.to_string());
+                        i += 1;
+                    }
+                }
+            }
+            let Some(source) = source else {
+                return Err(USAGE.to_string());
+            };
+            Ok(CliMode::Fathom {
+                path: path.unwrap_or_else(|| ".".to_string()),
+                source,
+                direction,
+                max_depth,
+                max_nodes,
+                commits,
+                opaque,
+                require_static_edges,
+            })
+        }
         "query" => {
             if has_help_flag(rest) {
                 return Ok(CliMode::Help(HELP_QUERY));
@@ -271,17 +616,14 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             if sub != "blast-radius" {
                 return Err(USAGE.to_string());
             }
-            let mut path = ".".to_string();
+            let mut path: Option<String> = None;
             let mut source: Option<String> = None;
             let mut kind = MutationKind::InterfaceMutation;
             let mut commits = 120usize;
             let mut i = 0;
             while i < tail.len() {
                 if tail[i] == "--source" {
-                    let Some(val) = tail.get(i + 1) else {
-                        return Err(USAGE.to_string());
-                    };
-                    source = Some(val.clone());
+                    source = Some(require_non_empty_arg(tail, i + 1, "--source")?.to_string());
                     i += 2;
                 } else if tail[i] == "--kind" {
                     let Some(val) = tail.get(i + 1) else {
@@ -302,7 +644,10 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 } else if tail[i].starts_with('-') {
                     return Err(USAGE.to_string());
                 } else {
-                    path = tail[i].clone();
+                    if path.is_some() {
+                        return Err(USAGE.to_string());
+                    }
+                    path = Some(tail[i].clone());
                     i += 1;
                 }
             }
@@ -310,7 +655,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 return Err(USAGE.to_string());
             };
             Ok(CliMode::DigestPoisonPill {
-                path,
+                path: path.unwrap_or_else(|| ".".to_string()),
                 source,
                 kind,
                 commits,
@@ -320,11 +665,17 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             if has_help_flag(rest) {
                 return Ok(CliMode::Help(HELP_RAFT));
             }
+            if !rest.is_empty() {
+                return Err(USAGE.to_string());
+            }
             Ok(CliMode::Raft)
         }
         "siege" => {
             if has_help_flag(rest) {
                 return Ok(CliMode::Help(HELP_SIEGE));
+            }
+            if !rest.is_empty() {
+                return Err(USAGE.to_string());
             }
             Ok(CliMode::Siege)
         }
@@ -365,7 +716,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                     })
                 }
                 "check-diff" => {
-                    let mut path = ".".to_string();
+                    let mut path: Option<String> = None;
                     let mut base = "origin/master".to_string();
                     let mut commits = 300usize;
                     let mut min_weight = 8u32;
@@ -377,6 +728,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                             let Some(val) = tail.get(i + 1) else {
                                 return Err(USAGE.to_string());
                             };
+                            validate_git_base_ref(val)?;
                             base = val.clone();
                             i += 2;
                         } else if tail[i] == "--commits" {
@@ -395,20 +747,20 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                             working_tree = true;
                             i += 1;
                         } else if tail[i] == "--wards" {
-                            let Some(val) = tail.get(i + 1) else {
-                                return Err(USAGE.to_string());
-                            };
-                            wards = Some(val.clone());
+                            wards = Some(require_non_empty_arg(tail, i + 1, "--wards")?.to_string());
                             i += 2;
                         } else if tail[i].starts_with('-') {
                             return Err(USAGE.to_string());
                         } else {
-                            path = tail[i].clone();
+                            if path.is_some() {
+                                return Err(USAGE.to_string());
+                            }
+                            path = Some(tail[i].clone());
                             i += 1;
                         }
                     }
                     Ok(CliMode::CheckDiff {
-                        path,
+                        path: path.unwrap_or_else(|| ".".to_string()),
                         base,
                         commits,
                         min_weight,
@@ -417,23 +769,39 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                     })
                 }
                 "petition" => match tail {
-                    [file] if !file.starts_with('-') => {
+                    [file] if file == "-" || !file.starts_with('-') => {
                         Ok(CliMode::DigestPetition(file.clone()))
                     }
                     _ => Err(USAGE.to_string()),
                 },
+                "fault-lines" => match tail {
+                    [file] if file == "-" || !file.starts_with('-') => {
+                        Ok(CliMode::DigestFaultLines(file.clone()))
+                    }
+                    _ => Err(USAGE.to_string()),
+                },
+                "lapses" => match tail {
+                    [file] if file == "-" || !file.starts_with('-') => {
+                        Ok(CliMode::DigestLapses(file.clone()))
+                    }
+                    _ => Err(USAGE.to_string()),
+                },
+                "actuarial" => match tail {
+                    [file] if file == "-" || !file.starts_with('-') => {
+                        Ok(CliMode::DigestActuarial(file.clone()))
+                    }
+                    _ => Err(USAGE.to_string()),
+                },
                 "poison-pill" => {
-                    let mut path = ".".to_string();
+                    let mut path: Option<String> = None;
                     let mut source: Option<String> = None;
                     let mut kind = MutationKind::InterfaceMutation;
                     let mut commits = 120usize;
                     let mut i = 0;
                     while i < tail.len() {
                         if tail[i] == "--source" {
-                            let Some(val) = tail.get(i + 1) else {
-                                return Err(USAGE.to_string());
-                            };
-                            source = Some(val.clone());
+                            source =
+                                Some(require_non_empty_arg(tail, i + 1, "--source")?.to_string());
                             i += 2;
                         } else if tail[i] == "--kind" {
                             let Some(val) = tail.get(i + 1) else {
@@ -455,7 +823,10 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                         } else if tail[i].starts_with('-') {
                             return Err(USAGE.to_string());
                         } else {
-                            path = tail[i].clone();
+                            if path.is_some() {
+                                return Err(USAGE.to_string());
+                            }
+                            path = Some(tail[i].clone());
                             i += 1;
                         }
                     }
@@ -463,7 +834,7 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                         return Err(USAGE.to_string());
                     };
                     Ok(CliMode::DigestPoisonPill {
-                        path,
+                        path: path.unwrap_or_else(|| ".".to_string()),
                         source,
                         kind,
                         commits,
@@ -503,16 +874,23 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             let mut i = 0;
             while i < rest.len() {
                 if rest[i] == "--threshold" {
-                    let Some(val) = rest.get(i + 1).and_then(|s| s.parse::<f32>().ok()) else {
+                    let Some(raw_val) = rest.get(i + 1) else {
                         return Err(USAGE.to_string());
                     };
-                    threshold = val.clamp(0.05, 1.0);
+                    let parsed = raw_val.parse::<f32>().map_err(|_| {
+                        format!(
+                            "invalid --threshold `{raw_val}`: expected finite number in [0.0, 1.0]"
+                        )
+                    })?;
+                    if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                        return Err(format!(
+                            "invalid --threshold `{raw_val}`: must be finite and within [0.0, 1.0]"
+                        ));
+                    }
+                    threshold = parsed.clamp(0.05, 1.0);
                     i += 2;
                 } else if rest[i] == "--sock" {
-                    let Some(val) = rest.get(i + 1) else {
-                        return Err(USAGE.to_string());
-                    };
-                    sock = Some(val.clone());
+                    sock = Some(require_non_empty_arg(rest, i + 1, "--sock")?.to_string());
                     i += 2;
                 } else {
                     return Err(USAGE.to_string());
@@ -577,6 +955,174 @@ fn ink_rgba(ink: Ink, alpha: f32) -> Rgba {
         a: alpha,
         ..rgb(ink.hex())
     }
+}
+
+/// Clamp viewport dimension to a finite, bounded canvas size.
+fn sanitize_viewport_dim(raw: f32, chrome: f32, min_dim: f32) -> f32 {
+    if !raw.is_finite() {
+        return min_dim;
+    }
+    (raw - chrome).clamp(min_dim, 16_384.0)
+}
+
+/// Reject non-finite or undersized canvas bounds (guards against NaN/Inf bypassing `<=`).
+fn valid_canvas_bounds(w: f32, h: f32, min_w: f32, min_h: f32) -> bool {
+    w.is_finite() && h.is_finite() && w > min_w && h > min_h
+}
+
+/// Validate a pointer drag origin so non-finite (`NaN`/`Inf`) coordinates never wedge drag state.
+fn finite_drag_origin(pos: Point<Pixels>) -> Option<Point<Pixels>> {
+    let x: f32 = pos.x.into();
+    let y: f32 = pos.y.into();
+    if x.is_finite() && y.is_finite() {
+        Some(pos)
+    } else {
+        None
+    }
+}
+
+/// Validate a pointer drag delta `(dx, dy)` and return `(dx, dy, hypot)` only when strictly finite.
+fn finite_drag_delta(dx: f32, dy: f32) -> Option<(f32, f32, f32)> {
+    if !dx.is_finite() || !dy.is_finite() {
+        return None;
+    }
+    let dist = dx.hypot(dy);
+    if dist.is_finite() {
+        Some((dx, dy, dist))
+    } else {
+        None
+    }
+}
+
+/// Look up a `Node` strictly by stable `n.id` rather than Vec index.
+fn find_node_by_id(nodes: &[Node], id: usize) -> Option<&Node> {
+    nodes.iter().find(|n| n.id == id)
+}
+
+/// Look up an `Outpost` strictly by stable `o.id` rather than Vec index.
+fn find_outpost_by_id(outposts: &[Outpost], id: usize) -> Option<&Outpost> {
+    outposts.iter().find(|o| o.id == id)
+}
+
+/// Saturating node-selection step; returns `None` when `node_count == 0`.
+fn step_node_index(current: Option<usize>, delta: isize, max_idx: usize, node_count: usize) -> Option<usize> {
+    if node_count == 0 {
+        return None;
+    }
+    let clamped_max = max_idx.min(node_count - 1);
+    let cur = isize::try_from(current.unwrap_or(0).min(clamped_max)).unwrap_or(isize::MAX);
+    let max_i = isize::try_from(clamped_max).unwrap_or(isize::MAX);
+    Some(cur.saturating_add(delta).clamp(0, max_i) as usize)
+}
+
+/// Saturating 4D scrub cursor; returns `(None, None)` when `node_count == 0`.
+fn scrub_4d_cursor(current: Option<usize>, delta: isize, node_count: usize) -> (Option<usize>, Option<usize>) {
+    if node_count == 0 {
+        return (None, None);
+    }
+    let max_idx = node_count - 1;
+    let cur = isize::try_from(current.unwrap_or(max_idx).min(max_idx)).unwrap_or(isize::MAX);
+    let max_i = isize::try_from(max_idx).unwrap_or(isize::MAX);
+    let next = cur.saturating_add(delta).clamp(0, max_i) as usize;
+    let cursor = if next == max_idx { None } else { Some(next) };
+    (cursor, Some(next))
+}
+
+/// Ordered distinct `Node.id`s for ID-safe 4D playback, scrubbing, and selection stepping.
+fn ordered_node_ids(nodes: &[Node]) -> Vec<usize> {
+    let mut ids: Vec<usize> = nodes.iter().map(|n| n.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// ID-aware selection step across visible nodes (`n.id <= cursor` when `time_cursor` is active).
+fn step_node_id(
+    nodes: &[Node],
+    current_id: Option<usize>,
+    time_cursor: Option<usize>,
+    delta: isize,
+) -> Option<usize> {
+    let visible: Vec<usize> = ordered_node_ids(nodes)
+        .into_iter()
+        .filter(|&id| time_cursor.is_none_or(|c| id <= c))
+        .collect();
+    if visible.is_empty() {
+        return None;
+    }
+    let cur_pos = current_id.and_then(|cid| visible.iter().position(|&id| id == cid));
+    let next_pos = step_node_index(cur_pos, delta, visible.len() - 1, visible.len())?;
+    visible.get(next_pos).copied()
+}
+
+/// ID-aware 4D scrub cursor mapping positions to real `Node.id` values.
+fn scrub_4d_node_cursor(
+    nodes: &[Node],
+    current_cursor: Option<usize>,
+    delta: isize,
+) -> (Option<usize>, Option<usize>) {
+    let ids = ordered_node_ids(nodes);
+    if ids.is_empty() {
+        return (None, None);
+    }
+    let cur_pos = current_cursor.map(|c| {
+        ids.iter()
+            .rposition(|&id| id <= c)
+            .unwrap_or(0)
+    });
+    let (next_pos_opt, sel_pos_opt) = scrub_4d_cursor(cur_pos, delta, ids.len());
+    let next_cursor = next_pos_opt.and_then(|p| ids.get(p).copied());
+    let next_sel = sel_pos_opt.and_then(|p| ids.get(p).copied());
+    (next_cursor, next_sel)
+}
+
+/// Advance 4D playback by one real `Node.id` step; returns `(next_cursor, next_selected, still_playing)`.
+fn advance_4d_playback(
+    nodes: &[Node],
+    current_cursor: Option<usize>,
+) -> (Option<usize>, Option<usize>, bool) {
+    let ids = ordered_node_ids(nodes);
+    if ids.is_empty() {
+        return (None, None, false);
+    }
+    let cur_pos = current_cursor
+        .and_then(|c| ids.iter().rposition(|&id| id <= c))
+        .unwrap_or(0);
+    if cur_pos + 1 >= ids.len() {
+        (None, ids.last().copied(), false)
+    } else {
+        let next_id = ids[cur_pos + 1];
+        (Some(next_id), Some(next_id), true)
+    }
+}
+
+/// Compute overflow-safe `(visible_count, total_count, progress_frac)` for the 4D timebar.
+fn timebar_progress(nodes: &[Node], time_cursor: Option<usize>) -> (usize, usize, f32) {
+    let total = nodes.len().max(1);
+    let cur = match time_cursor {
+        Some(c) => nodes.iter().filter(|n| n.id <= c).count().min(total),
+        None => total,
+    };
+    let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
+    (cur, total, frac)
+}
+
+/// Decode OS CLI arguments strictly into UTF-8 strings without panicking on invalid UTF-8.
+fn decode_cli_args_os<I: IntoIterator<Item = std::ffi::OsString>>(
+    iter: I,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for (idx, arg) in iter.into_iter().enumerate() {
+        match arg.into_string() {
+            Ok(s) => out.push(s),
+            Err(_) => {
+                return Err(format!(
+                    "scry: CLI argument #{idx} contains invalid UTF-8"
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 struct Drag {
@@ -679,16 +1225,13 @@ impl ScryView {
                 }
                 if v.playing_4d && v.last_step_at.elapsed() >= Duration::from_millis(650) {
                     v.last_step_at = Instant::now();
-                    let max_idx = v.proof.nodes.len().saturating_sub(1);
-                    let cur = v.time_cursor.unwrap_or(0);
-                    if cur >= max_idx {
-                        v.playing_4d = false;
-                        v.time_cursor = None;
-                    } else {
-                        let next = cur + 1;
-                        v.time_cursor = Some(next);
-                        v.selected = Some(Target::Node(next));
+                    let (next_cursor, next_sel, still_playing) =
+                        advance_4d_playback(&v.proof.nodes, v.time_cursor);
+                    v.time_cursor = next_cursor;
+                    if let Some(id) = next_sel {
+                        v.selected = Some(Target::Node(id));
                     }
+                    v.playing_4d = still_playing;
                     changed = true;
                 }
                 if changed || !v.reduced_motion {
@@ -719,23 +1262,29 @@ impl ScryView {
         if self.playing_4d {
             self.playing_4d = false;
         } else {
-            let max_idx = self.proof.nodes.len().saturating_sub(1);
-            if self.time_cursor.is_none() || self.time_cursor == Some(max_idx) {
-                self.time_cursor = Some(0);
-                self.selected = Some(Target::Node(0));
+            let ids = ordered_node_ids(&self.proof.nodes);
+            if ids.is_empty() {
+                self.playing_4d = false;
+                self.time_cursor = None;
+                self.selected = None;
+            } else {
+                let first_id = ids[0];
+                let last_id = *ids.last().unwrap();
+                if self.time_cursor.is_none() || self.time_cursor.is_some_and(|c| c >= last_id) {
+                    self.time_cursor = Some(first_id);
+                    self.selected = Some(Target::Node(first_id));
+                }
+                self.playing_4d = true;
+                self.last_step_at = Instant::now();
             }
-            self.playing_4d = true;
-            self.last_step_at = Instant::now();
         }
     }
 
     fn scrub_4d(&mut self, delta: isize) {
         self.playing_4d = false;
-        let max_idx = self.proof.nodes.len().saturating_sub(1);
-        let cur = self.time_cursor.unwrap_or(max_idx) as isize;
-        let next = (cur + delta).clamp(0, max_idx as isize) as usize;
-        self.time_cursor = if next == max_idx { None } else { Some(next) };
-        self.selected = Some(Target::Node(next));
+        let (cursor, sel) = scrub_4d_node_cursor(&self.proof.nodes, self.time_cursor, delta);
+        self.time_cursor = cursor;
+        self.selected = sel.map(Target::Node);
     }
 
     fn toggle_compare(&mut self) {
@@ -782,20 +1331,20 @@ impl ScryView {
     }
 
     fn step_selection(&mut self, delta: isize) {
-        let max_idx = self
-            .time_cursor
-            .unwrap_or_else(|| self.proof.nodes.len().saturating_sub(1));
         let cur = match self.selected {
-            Some(Target::Node(id)) => id as isize,
-            _ => 0,
+            Some(Target::Node(id)) => Some(id),
+            _ => None,
         };
-        let next = (cur + delta).clamp(0, max_idx as isize) as usize;
-        self.selected = Some(Target::Node(next));
+        self.selected = step_node_id(&self.proof.nodes, cur, self.time_cursor, delta).map(Target::Node);
     }
 
     fn begin_drag(&mut self, pos: Point<Pixels>) {
-        let x: f32 = pos.x.into();
-        let y: f32 = pos.y.into();
+        let Some(valid_pos) = finite_drag_origin(pos) else {
+            self.drag = None;
+            return;
+        };
+        let x: f32 = valid_pos.x.into();
+        let y: f32 = valid_pos.y.into();
         // Only start Spore clay sculpting when grabbing a 3D vertex directly (not the margin rail).
         let sculpt_node = if self.compare.is_none() {
             match hit_scene(&self.scene, x, y - 52.0) {
@@ -814,7 +1363,7 @@ impl ScryView {
             None
         };
         self.drag = Some(Drag {
-            last: pos,
+            last: valid_pos,
             distance: 0.0,
             sculpt_node,
         });
@@ -824,10 +1373,13 @@ impl ScryView {
         let Some(ref mut drag) = self.drag else {
             return;
         };
-        let dx: f32 = (ev.position.x - drag.last.x).into();
-        let dy: f32 = (ev.position.y - drag.last.y).into();
+        let raw_dx: f32 = (ev.position.x - drag.last.x).into();
+        let raw_dy: f32 = (ev.position.y - drag.last.y).into();
+        let Some((dx, dy, step_dist)) = finite_drag_delta(raw_dx, raw_dy) else {
+            return;
+        };
         drag.last = ev.position;
-        drag.distance += dx.hypot(dy);
+        drag.distance += step_dist;
         if let Some(node_id) = drag.sculpt_node {
             // Convert screen drag `(dx, dy)` into exact camera-aligned 3D world delta!
             let cy = self.camera.yaw.cos();
@@ -937,12 +1489,7 @@ impl ScryView {
     }
 
     fn render_timebar(&self, fonts: &Fonts, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.proof.nodes.len().max(1);
-        let cur = self
-            .time_cursor
-            .map(|c| c + 1)
-            .unwrap_or(total);
-        let frac = cur as f32 / total as f32;
+        let (cur, total, frac) = timebar_progress(&self.proof.nodes, self.time_cursor);
         let play_label = if self.playing_4d { "Pause (p)" } else { "Play 4D (p)" };
 
         div()
@@ -1017,7 +1564,7 @@ impl ScryView {
                             window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
                             let w = f32::from(bounds.size.width);
                             let h = f32::from(bounds.size.height);
-                            if w <= 4.0 || h <= 2.0 {
+                            if !valid_canvas_bounds(w, h, 4.0, 2.0) {
                                 return;
                             }
                             // Subtle progress backdrop up to current 4D cursor.
@@ -1197,7 +1744,7 @@ impl ScryView {
 
         match self.selected {
             Some(Target::Node(id)) => {
-                if let Some(n) = self.proof.nodes.get(id) {
+                if let Some(n) = find_node_by_id(&self.proof.nodes, id) {
                     sel = sel
                         .child(
                             div()
@@ -1238,7 +1785,7 @@ impl ScryView {
                 }
             }
             Some(Target::Outpost(id)) => {
-                if let Some(o) = self.proof.outposts.get(id) {
+                if let Some(o) = find_outpost_by_id(&self.proof.outposts, id) {
                     sel = sel
                         .child(
                             div()
@@ -1371,7 +1918,7 @@ impl ScryView {
                                 window.paint_quad(fill(bounds, rgb(Ink::Paper.hex())));
                                 let w = f32::from(bounds.size.width);
                                 let h = f32::from(bounds.size.height);
-                                if w <= 16.0 || h <= 16.0 {
+                                if !valid_canvas_bounds(w, h, 16.0, 16.0) {
                                     return;
                                 }
                                 let pad = 14.0_f32;
@@ -1629,8 +2176,8 @@ impl Render for ScryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fonts = cx.global::<Fonts>().clone();
         let vp = window.viewport_size();
-        let canvas_w = (f32::from(vp.width) - 400.0).max(320.0);
-        let canvas_h = (f32::from(vp.height) - 96.0).max(240.0);
+        let canvas_w = sanitize_viewport_dim(f32::from(vp.width), 400.0, 320.0);
+        let canvas_h = sanitize_viewport_dim(f32::from(vp.height), 96.0, 240.0);
 
         let frame = Frame {
             w: canvas_w,
@@ -1826,8 +2373,10 @@ impl Render for ScryView {
                                             ScrollDelta::Lines(p) => p.y * 120.0,
                                             ScrollDelta::Pixels(p) => f32::from(p.y) * 2.0,
                                         };
-                                        this.camera.zoom(-dy);
-                                        cx.notify();
+                                        if dy.is_finite() && dy != 0.0 {
+                                            this.camera.zoom(-dy);
+                                            cx.notify();
+                                        }
                                     }))
                                     .child(render_scene(scene, selected, fonts.clone())),
                             )
@@ -1839,18 +2388,36 @@ impl Render for ScryView {
     }
 }
 
+fn read_dom_input(file: &str, kind: &str) -> Result<String, String> {
+    if file == "-" {
+        let stdin = std::io::stdin();
+        read_bounded_reader(stdin.lock(), "stdin", MAX_INPUT_BYTES)
+            .map_err(|e| format!("failed to read {kind} from stdin: {e}"))
+    } else {
+        read_bounded_regular_file(Path::new(file), MAX_INPUT_BYTES)
+            .map_err(|e| format!("failed to read {kind} `{file}`: {e}"))
+    }
+}
+
 fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
     match mode {
         CliMode::LeanDemo => Ok(demo_euclid_ai_search()),
         CliMode::LeanErdos => Ok(generate_erdos_szekeres_search()),
         CliMode::LeanFile(path) => {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+            let text = read_bounded_regular_file(Path::new(path), MAX_INPUT_BYTES)
+                .map_err(|e| format!("cannot read {path}: {e}"))?;
             let label = Path::new(path)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(path);
-            if path.ends_with(".json") {
+            let trimmed = text.trim_start();
+            let is_json = Path::new(path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                || trimmed.starts_with('{')
+                || trimmed.starts_with('[');
+            if is_json {
                 parse_lean_search_json(label, &text)
             } else {
                 Ok(parse_lean_source(label, &text))
@@ -1864,7 +2431,12 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
         | CliMode::DigestRepo { .. }
         | CliMode::CheckDiff { .. }
         | CliMode::DigestPetition(_)
+        | CliMode::DigestFaultLines(_)
+        | CliMode::DigestLapses(_)
+        | CliMode::DigestActuarial(_)
         | CliMode::DigestPoisonPill { .. }
+        | CliMode::Pierce { .. }
+        | CliMode::Fathom { .. }
         | CliMode::DigestTrace(_)
         | CliMode::Watch { .. } => {
             unreachable!()
@@ -1872,7 +2444,7 @@ fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
     }
 }
 
-fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
+fn run_headless_digest(mode: &CliMode) -> Result<(String, i32), String> {
     match mode {
         CliMode::DigestRepo {
             path,
@@ -1882,9 +2454,9 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
             if let Some(rel) = focus_file.as_deref() {
-                Ok((digest_repo_file_pretty(&atlas, rel)?, true))
+                Ok((digest_repo_file_pretty(&atlas, rel)?, 0))
             } else {
-                Ok((digest_repo_pretty(&atlas, focus.as_deref()), true))
+                Ok((digest_repo_pretty(&atlas, focus.as_deref()), 0))
             }
         }
         CliMode::CheckDiff {
@@ -1900,13 +2472,29 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
                 working_tree: *working_tree,
                 wards_path: wards.as_deref().map(Path::new),
             };
-            digest_check_diff_with_options_pretty(&atlas, base, *min_weight, &opts)
+            let (out, ok) =
+                digest_check_diff_with_options_pretty(&atlas, base, *min_weight, &opts)?;
+            Ok((out, if ok { 0 } else { 1 }))
         }
         CliMode::DigestPetition(file) => {
-            let raw = std::fs::read_to_string(file)
-                .map_err(|e| format!("failed to read petition brief `{file}`: {e}"))?;
+            let raw = read_dom_input(file, "petition brief")?;
             let out = digest_petition_brief_pretty(&raw)?;
-            Ok((out, true))
+            Ok((out, 0))
+        }
+        CliMode::DigestFaultLines(file) => {
+            let raw = read_dom_input(file, "strain file")?;
+            let out = digest_fault_lines_pretty(&raw)?;
+            Ok((out, 0))
+        }
+        CliMode::DigestLapses(file) => {
+            let raw = read_dom_input(file, "lapse file")?;
+            let out = digest_lapses_pretty(&raw)?;
+            Ok((out, 0))
+        }
+        CliMode::DigestActuarial(file) => {
+            let raw = read_dom_input(file, "actuarial file")?;
+            let out = digest_actuarial_pretty(&raw)?;
+            Ok((out, 0))
         }
         CliMode::DigestPoisonPill {
             path,
@@ -1917,13 +2505,104 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
             let atlas = index_git_repo(Path::new(path), *commits)?;
             let last_idx = atlas.frames.len().saturating_sub(1);
             let graph = IndexedDependencyGraph::from_atlas(&atlas, last_idx);
-            let &src_id = graph
-                .name_to_id
-                .get(source)
-                .ok_or_else(|| format!("unknown module `{source}` in repo `{}`", atlas.name))?;
+            let src_id = graph
+                .resolve_node_id(source)
+                .map_err(|e| format!("{e} in repo `{}`", atlas.name))?;
             let report = graph.simulate_poison_pill(src_id, *kind);
             let json = report.to_json(&graph);
-            Ok((json.to_string(), true))
+            Ok((json.to_string(), 0))
+        }
+        CliMode::Pierce {
+            path,
+            source,
+            target,
+            kind,
+            max_depth,
+            max_nodes,
+            commits,
+            opaque,
+            require_static_edges,
+            before,
+            after,
+            vows,
+            vow_ids,
+        } => {
+            if let Some(vf) = vows.as_deref() {
+                let repo_root = Path::new(path);
+                let (wards, _resolved) = load_wards_file(repo_root, Path::new(vf))?;
+                let atlas = index_git_repo(repo_root, *commits)?;
+                let filter_set: BTreeSet<String> = vow_ids.iter().cloned().collect();
+                let filter = if filter_set.is_empty() {
+                    None
+                } else {
+                    Some(&filter_set)
+                };
+                let vows_report = evaluate_vows_on_atlas(&atlas, &wards, filter);
+                let exit = vows_report.verdict.exit_code();
+                return Ok((vows_report.to_json_pretty(), exit));
+            }
+            let cfg = PierceConfig {
+                max_depth: *max_depth,
+                max_nodes: *max_nodes,
+                max_pins: *max_nodes,
+                opaque_modules: opaque.iter().cloned().collect::<BTreeSet<_>>(),
+                unresolved_dynamic_nodes: BTreeSet::new(),
+                require_static_edges: *require_static_edges,
+            };
+            let report = if let (Some(bf), Some(af)) = (before.as_deref(), after.as_deref()) {
+                let b_proof = load_proof(&CliMode::LeanFile(bf.to_string()))?;
+                let a_proof = load_proof(&CliMode::LeanFile(af.to_string()))?;
+                let threshold = Threshold::new(bf, af, *kind);
+                pierce_traces(&b_proof, &a_proof, &threshold, &cfg)
+            } else {
+                let repo_root = Path::new(path);
+                let threshold = Threshold::new(
+                    source.as_deref().unwrap_or(""),
+                    target.as_deref().unwrap_or(""),
+                    *kind,
+                );
+                let wards_for_ward = if *kind == ThresholdKind::Ward {
+                    let default_wards = repo_root.join(DEFAULT_WARDS_FILENAME);
+                    if std::fs::symlink_metadata(&default_wards).is_ok() {
+                        Some(load_wards_file(repo_root, Path::new(DEFAULT_WARDS_FILENAME))?.0)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let atlas = index_git_repo(repo_root, *commits)?;
+                if let Some(wards) = wards_for_ward {
+                    pierce_ward_with_wards(&atlas, &threshold, &cfg, &wards)
+                } else {
+                    pierce_repo_atlas(&atlas, &threshold, &cfg)
+                }
+            };
+            let exit = report.verdict.exit_code();
+            Ok((report.to_json_pretty(), exit))
+        }
+        CliMode::Fathom {
+            path,
+            source,
+            direction,
+            max_depth,
+            max_nodes,
+            commits,
+            opaque,
+            require_static_edges,
+        } => {
+            let atlas = index_git_repo(Path::new(path), *commits)?;
+            let cfg = FathomConfig {
+                max_depth: *max_depth,
+                max_nodes: *max_nodes,
+                direction: *direction,
+                opaque_modules: opaque.iter().cloned().collect::<BTreeSet<_>>(),
+                violating_modules: BTreeSet::new(),
+                require_static_edges: *require_static_edges,
+            };
+            let report = fathom_repo_atlas(&atlas, source, &cfg);
+            let exit = report.verdict.exit_code();
+            Ok((report.to_json_pretty(), exit))
         }
         CliMode::DigestTrace(target) => {
             let (proof, ensemble, baseline) = match target {
@@ -1953,10 +2632,12 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
                 }
             };
             let pf = ensemble.map(|mut ens| {
-                ens.push(proof.clone());
+                if !matches!(target, DigestTarget::Raft) {
+                    ens.push(proof.clone());
+                }
                 compute_phase_field(&ens)
             });
-            Ok((digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()), true))
+            Ok((digest_trace_pretty(&proof, pf.as_ref(), baseline.as_ref()), 0))
         }
         _ => unreachable!(),
     }
@@ -1989,24 +2670,50 @@ fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> 
     let mut stdout = std::io::stdout().lock();
 
     let mut process_reader = |reader: &mut dyn BufRead| -> Result<(), String> {
-        let mut line = String::new();
+        use std::io::Read;
+        let mut buf: Vec<u8> = Vec::new();
+        let cap = (MAX_WATCH_LINE_BYTES + 1) as u64;
         loop {
-            line.clear();
-            let n = reader
-                .read_line(&mut line)
+            buf.clear();
+            let n = (&mut *reader)
+                .take(cap)
+                .read_until(b'\n', &mut buf)
                 .map_err(|e| format!("read error: {e}"))?;
             if n == 0 {
                 break;
             }
-            match watcher.ingest_line(&line) {
-                Ok(alerts) => {
-                    for alert in alerts {
-                        let _ = writeln!(stdout, "{}", alert.payload);
-                        let _ = stdout.flush();
+            if buf.len() > MAX_WATCH_LINE_BYTES {
+                // Drain remainder of oversized line with O(1) memory.
+                if !buf.ends_with(b"\n") {
+                    loop {
+                        let avail = reader
+                            .fill_buf()
+                            .map_err(|e| format!("read error: {e}"))?;
+                        if avail.is_empty() {
+                            break;
+                        }
+                        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                            reader.consume(pos + 1);
+                            break;
+                        }
+                        let len = avail.len();
+                        reader.consume(len);
                     }
                 }
-                Err(e) => {
-                    eprintln!("scry watch: skipping malformed event: {e}");
+                continue;
+            }
+            let Ok(line) = std::str::from_utf8(&buf) else {
+                continue;
+            };
+            if let Ok(alerts) = watcher.ingest_line(line) {
+                for alert in alerts {
+                    if let Err(e) = writeln!(stdout, "{}", alert.payload).and_then(|_| stdout.flush())
+                    {
+                        if e.kind() == std::io::ErrorKind::BrokenPipe {
+                            return Ok(());
+                        }
+                        return Err(format!("stdout write error: {e}"));
+                    }
                 }
             }
         }
@@ -2014,76 +2721,145 @@ fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> 
     };
 
     if let Some(sock_path) = sock {
-        let _ = std::fs::remove_file(sock_path);
-        let listener = std::os::unix::net::UnixListener::bind(sock_path)
-            .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?;
-        for stream in listener.incoming() {
-            match stream {
-                Ok(s) => {
-                    let mut reader = BufReader::new(s);
-                    process_reader(&mut reader)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+            match std::fs::symlink_metadata(sock_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_socket() {
+                        std::fs::remove_file(sock_path).map_err(|e| {
+                            format!("cannot remove stale unix socket {sock_path}: {e}")
+                        })?;
+                    } else {
+                        return Err(format!(
+                            "refusing to unlink non-socket path `{sock_path}` (existing path is not a unix socket)"
+                        ));
+                    }
                 }
-                Err(e) => return Err(format!("socket accept error: {e}")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!("cannot inspect unix socket path `{sock_path}`: {e}"));
+                }
             }
+            let listener = std::os::unix::net::UnixListener::bind(sock_path)
+                .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?;
+            std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| {
+                    let _ = std::fs::remove_file(sock_path);
+                    format!("cannot set 0600 permissions on unix socket {sock_path}: {e}")
+                },
+            )?;
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(s) => {
+                        let mut reader = BufReader::new(s);
+                        process_reader(&mut reader)?;
+                    }
+                    Err(e) => return Err(format!("socket accept error: {e}")),
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = sock_path;
+            return Err("unix domain sockets are only supported on unix targets".into());
         }
     } else {
         let stdin = std::io::stdin();
         let mut reader = stdin.lock();
         process_reader(&mut reader)?;
-        let _ = writeln!(stdout, "{}", watcher.final_digest_json());
-        let _ = stdout.flush();
+        if let Err(e) = writeln!(stdout, "{}", watcher.final_digest_json()).and_then(|_| stdout.flush())
+        {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(format!("stdout write error: {e}"));
+            }
+        }
     }
     Ok(())
 }
 
+fn write_stdout_line(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{text}")?;
+    out.flush()
+}
+
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    use std::io::Write;
+    let raw_args = match decode_cli_args_os(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(msg) => {
+            let _ = writeln!(std::io::stderr(), "{msg}");
+            std::process::exit(2);
+        }
+    };
     let mode = match parse_cli(&raw_args) {
         Ok(m) => m,
         Err(usage) => {
-            eprintln!("{usage}");
+            let _ = writeln!(std::io::stderr(), "{usage}");
             std::process::exit(2);
         }
     };
 
     if let CliMode::Help(text) = mode {
-        println!("{text}");
+        if let Err(e) = write_stdout_line(text) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                let _ = writeln!(std::io::stderr(), "scry: failed writing stdout: {e}");
+                std::process::exit(2);
+            }
+        }
         return;
     }
 
     if matches!(mode, CliMode::Version) {
-        println!("{VERSION}");
+        if let Err(e) = write_stdout_line(VERSION) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                let _ = writeln!(std::io::stderr(), "scry: failed writing stdout: {e}");
+                std::process::exit(2);
+            }
+        }
         return;
     }
 
     // Headless live streaming β₁ circuit breaker (`scry watch`) runs with ZERO display/GPU.
     if let CliMode::Watch { threshold, sock } = &mode {
         if let Err(e) = run_headless_watch(*threshold, sock.as_deref()) {
-            eprintln!("scry: {e}");
+            let _ = writeln!(std::io::stderr(), "scry: {e}");
             std::process::exit(1);
         }
         return;
     }
-    // Headless agent/daemon digest mode runs with ZERO display / Wayland / GPU.
+    // Headless agent/daemon digest & divination modes run with ZERO display / Wayland / GPU.
     if matches!(
         mode,
         CliMode::DigestRepo { .. }
             | CliMode::CheckDiff { .. }
             | CliMode::DigestPetition(_)
+            | CliMode::DigestFaultLines(_)
+            | CliMode::DigestActuarial(_)
             | CliMode::DigestPoisonPill { .. }
+            | CliMode::Pierce { .. }
+            | CliMode::Fathom { .. }
             | CliMode::DigestTrace(_)
     ) {
         match run_headless_digest(&mode) {
-            Ok((json, ok)) => {
-                println!("{json}");
-                if !ok {
-                    std::process::exit(1);
+            Ok((json, exit_code)) => {
+                if let Err(e) = write_stdout_line(&json) {
+                    if e.kind() == std::io::ErrorKind::BrokenPipe {
+                        return;
+                    }
+                    let _ = writeln!(std::io::stderr(), "scry: failed writing stdout: {e}");
+                    std::process::exit(2);
+                }
+                if exit_code != 0 {
+                    std::process::exit(exit_code);
                 }
                 return;
             }
             Err(e) => {
-                eprintln!("scry: {e}");
-                std::process::exit(1);
+                let _ = writeln!(std::io::stderr(), "scry: {e}");
+                std::process::exit(2);
             }
         }
     }
@@ -2283,6 +3059,62 @@ mod tests {
                 commits: 120,
             })
         );
+        assert_eq!(
+            parse_cli(&["dom".into(), "fault-lines".into(), "strain.json".into()]),
+            Ok(CliMode::DigestFaultLines("strain.json".into()))
+        );
+        assert_eq!(
+            parse_cli(&["dom".into(), "actuarial".into(), "act.json".into()]),
+            Ok(CliMode::DigestActuarial("act.json".into()))
+        );
+        // Half-specified --before / --after and hard ceiling checks
+        assert!(parse_cli(&["pierce".into(), "--before".into(), "a.json".into()]).is_err());
+        assert!(parse_cli(&["pierce".into(), "--after".into(), "b.json".into()]).is_err());
+        assert!(parse_cli(&[
+            "pierce".into(),
+            ".".into(),
+            "--source".into(),
+            "scry-core".into(),
+            "--target".into(),
+            "scry".into(),
+            "--max-depth".into(),
+            "999".into()
+        ])
+        .is_err());
+        assert!(parse_cli(&[
+            "fathom".into(),
+            ".".into(),
+            "--source".into(),
+            "scry-core".into(),
+            "--max-nodes".into(),
+            "1000000".into()
+        ])
+        .is_err());
+        assert_eq!(
+            parse_cli(&[
+                "pierce".into(),
+                ".".into(),
+                "--vows".into(),
+                ".scry-wards.toml".into(),
+                "--vow".into(),
+                "v1".into()
+            ]),
+            Ok(CliMode::Pierce {
+                path: ".".into(),
+                source: None,
+                target: None,
+                kind: ThresholdKind::Crate,
+                max_depth: DEFAULT_PIERCE_MAX_DEPTH,
+                max_nodes: DEFAULT_PIERCE_MAX_NODES,
+                commits: 120,
+                opaque: Vec::new(),
+                require_static_edges: true,
+                before: None,
+                after: None,
+                vows: Some(".scry-wards.toml".into()),
+                vow_ids: vec!["v1".into()],
+            })
+        );
         assert!(parse_cli(&[]).is_err());
     }
 
@@ -2313,6 +3145,40 @@ mod tests {
             cx.spawn(async |cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| cx.quit())
+            })
+            .detach();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn bb_r14_0003_headless_repo_view_empty_atlas_frames_does_not_panic() {
+        gpui_platform::headless().run(|cx| {
+            let fonts = register_fonts(cx);
+            cx.set_global(fonts);
+            let mut atlas = parse_git_numstat("empty-repo", ".", "");
+            atlas.frames.clear();
+            assert!(atlas.frames.is_empty());
+
+            let win = cx
+                .open_window(window_options("Scry Empty", "scry.repo.empty", cx), |w, cx| {
+                    cx.new(|cx| RepoView::new(atlas, true, false, w, cx))
+                })
+                .expect("open headless empty repo window");
+
+            win.update(cx, |v, _, cx| {
+                assert!(v.atlas.frames.is_empty());
+                v.scrub(1);
+                v.scrub(-1);
+                v.toggle_play_4d();
+                cx.notify();
+            })
+            .unwrap();
+
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
                     .await;
                 cx.update(|cx| cx.quit())
             })
@@ -2488,6 +3354,41 @@ mod tests {
                 v.toggle_mutation_kind();
                 let body = v.simulate_active_poison_pill().unwrap();
                 assert!(body.early_cutoff);
+
+                // 4. Pitch #4: Rising-strain amber fault-lines distinct from broken glamour
+                let strain_recs = scry_core::parse_leyline_strain_json(
+                    r#"{"format":"leyline-strain/1","records":[
+                        {"aspect_digest":"sha256:0123456789abcdef","module":"scry-core","strain":0.85,"trend":"rising","severity":"fault_precursor"},
+                        {"aspect_digest":"sha256:fedcba9876543210","module":"scry","strain":0.95,"trend":"rising","severity":"glamour_broken"}
+                    ]}"#,
+                )
+                .unwrap();
+                v.set_strain_records(strain_recs);
+                let fl_overlay = v.project_active_fault_lines();
+                assert_eq!(fl_overlay.rising_fault_count, 1);
+                assert_eq!(fl_overlay.glamour_broken_count, 1);
+
+                // 5. Pitch #5: Actuarial reliability curve & repute/stipend headroom with forfeit snap-back
+                let act = scry_core::parse_actuarial_json(
+                    r#"{"format":"summonr-actuarial/1","repute":0.78,"stipend":{"earned":30,"owner_hard_ceiling":100},"reliability_bins":[{"wager_low":0.8,"wager_high":0.9,"empirical_truth_rate":0.5,"count":4}],"forfeits":[{"event_id":"f-ui","wager":0.9,"outcome":"blot"}]}"#,
+                )
+                .unwrap();
+                v.set_actuarial_snapshot(act);
+                let act_ref = v.actuarial_snapshot.as_ref().unwrap();
+                assert_eq!(act_ref.ward_state, "always");
+                assert!(act_ref.ward_snap_back);
+                assert_eq!(act_ref.overconfident_bin_count, 1);
+
+                // 6. Pitch #7: Lapse dead-zone overlay (#6366f1 hollow pocket) on Dark Basalt Terrain
+                let lapse_recs = scry_core::parse_summonr_lapse_json(
+                    r#"{"format":"summonr-lapse/1","lapses":[{"sim":true,"lapse_id":"l-ui-1","foil_id":"foil-1","target_symbol":"store::apply_write","aspect_digest":"sha256:abcd","missed_by":["cantrip-a"],"module":"scry-core"}]}"#,
+                )
+                .unwrap();
+                v.set_lapse_records(lapse_recs);
+                let lapse_overlay = v.project_active_lapses();
+                assert_eq!(lapse_overlay.pockets.len(), 1);
+                assert_eq!(lapse_overlay.pockets[0].color_hex, scry_core::LAPSE_DEAD_ZONE_HEX);
+                assert!(lapse_overlay.pockets[0].hollow);
             })
             .unwrap();
 
@@ -2499,5 +3400,249 @@ mod tests {
             })
             .detach();
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn r19_0003_scry_view_canvas_bounds_empty_proof_and_saturating_steps() {
+        assert!(!valid_canvas_bounds(f32::NAN, 100.0, 4.0, 2.0));
+        assert!(!valid_canvas_bounds(100.0, f32::NAN, 4.0, 2.0));
+        assert!(!valid_canvas_bounds(f32::INFINITY, 100.0, 16.0, 16.0));
+        assert!(!valid_canvas_bounds(4.0, 100.0, 4.0, 2.0));
+        assert!(valid_canvas_bounds(20.0, 20.0, 16.0, 16.0));
+
+        assert_eq!(sanitize_viewport_dim(f32::NAN, 400.0, 320.0), 320.0);
+        assert_eq!(sanitize_viewport_dim(f32::INFINITY, 400.0, 320.0), 320.0);
+        assert_eq!(sanitize_viewport_dim(50_000.0, 400.0, 320.0), 16_384.0);
+
+        // Empty proof must never select phantom Node(0).
+        assert_eq!(step_node_index(None, 1, 0, 0), None);
+        assert_eq!(scrub_4d_cursor(None, -1, 0), (None, None));
+        // Extreme deltas must saturate without overflowing.
+        assert_eq!(step_node_index(Some(0), isize::MIN, 5, 6), Some(0));
+        assert_eq!(step_node_index(Some(2), isize::MAX, 5, 6), Some(5));
+        assert_eq!(scrub_4d_cursor(Some(1), isize::MIN, 6), (Some(0), Some(0)));
+        assert_eq!(scrub_4d_cursor(Some(1), isize::MAX, 6), (None, Some(5)));
+    }
+
+    #[cfg(unix)]
+    #[::core::prelude::v1::test]
+    fn r19_0009_decode_cli_args_os_rejects_non_utf8_cleanly() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad = vec![OsString::from("dom"), OsString::from_vec(vec![0xff, 0xfe])];
+        let err = decode_cli_args_os(bad).expect_err("non-UTF-8 arg must return Err, not panic");
+        assert!(err.contains("invalid UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[::core::prelude::v1::test]
+    fn r19_0010_watch_socket_refuses_non_socket_file() {
+        let dir = std::env::temp_dir().join(format!("scry-r19-watch-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let regular = dir.join("do-not-delete.txt");
+        std::fs::write(&regular, "precious").unwrap();
+
+        let err = run_headless_watch(0.75, Some(regular.to_str().unwrap()))
+            .expect_err("watch --sock must refuse to unlink an existing regular file");
+        assert!(err.contains("refusing to unlink non-socket path"), "got: {err}");
+        assert_eq!(std::fs::read_to_string(&regular).unwrap(), "precious");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn r23_fuzz_0008_inspector_id_lookup_scry_trace_and_stdin_parity() {
+        // Non-contiguous Node.id and Outpost.id must resolve by `.id`, not Vec index.
+        let nodes = vec![
+            Node {
+                id: 100,
+                step_num: 1,
+                kind: NodeKind::Root,
+                title: "hundred".into(),
+                tactic: "Root".into(),
+                goal_state: String::new(),
+                detail: String::new(),
+                weight: 1,
+                dead_end: false,
+                open_hole: false,
+                bundle_count: None,
+                side_of: None,
+            },
+            Node {
+                id: 200,
+                step_num: 2,
+                kind: NodeKind::Qed,
+                title: "two-hundred".into(),
+                tactic: "Qed".into(),
+                goal_state: String::new(),
+                detail: String::new(),
+                weight: 1,
+                dead_end: false,
+                open_hole: false,
+                bundle_count: None,
+                side_of: None,
+            },
+        ];
+        assert_eq!(
+            find_node_by_id(&nodes, 200).map(|n| n.title.as_str()),
+            Some("two-hundred")
+        );
+        assert!(find_node_by_id(&nodes, 0).is_none());
+
+        let outposts = vec![Outpost {
+            id: 77,
+            name: "vault/key".into(),
+            library: "vault".into(),
+            shared_theorems: Vec::new(),
+        }];
+        assert_eq!(
+            find_outpost_by_id(&outposts, 77).map(|o| o.name.as_str()),
+            Some("vault/key")
+        );
+        assert!(find_outpost_by_id(&outposts, 0).is_none());
+
+        // load_proof must dispatch uppercase .JSON scry-trace/1 files to parse_scry_trace_json.
+        let dir = std::env::temp_dir().join(format!("scry-r23-0008-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let trace_file = dir.join("SAMPLE.JSON");
+        std::fs::write(
+            &trace_file,
+            r#"{"format":"scry-trace/1","theorem":"r23-trace","nodes":[{"id":0,"kind":"root","title":"start"}],"links":[]}"#,
+        )
+        .unwrap();
+        let proof = load_proof(&CliMode::LeanFile(trace_file.to_str().unwrap().into()))
+            .expect("load_proof must parse uppercase .JSON scry-trace/1");
+        assert_eq!(proof.theorem, "r23-trace");
+
+        // r30-fuzz-0005: extensionless scry-trace/1 JSON and lean-and-or/1 JSON whose title
+        // mentions "scry-trace/1" must both route cleanly via content + format field.
+        let no_ext_file = dir.join("trace_no_ext");
+        std::fs::write(
+            &no_ext_file,
+            r#"{"format":"scry-trace/1","theorem":"r30-extless","status":"failed","nodes":[{"id":0,"kind":"root","title":"start","goal_state":"FALSE"}],"links":[]}"#,
+        )
+        .unwrap();
+        let extless_proof = load_proof(&CliMode::LeanFile(no_ext_file.to_str().unwrap().into()))
+            .expect("load_proof must parse extensionless scry-trace/1 JSON");
+        assert_eq!(extless_proof.theorem, "r30-extless");
+        assert_eq!(extless_proof.status, "failed");
+
+        let lean_and_or_file = dir.join("mentioned_scry.json");
+        std::fs::write(
+            &lean_and_or_file,
+            r#"{"format":"lean-and-or/1","theorem":"mentions \"scry-trace/1\" in title","nodes":[{"id":"n0","kind":"root","tactic":"intro","status":"qed"}],"edges":[]}"#,
+        )
+        .unwrap();
+        let lao_proof = load_proof(&CliMode::LeanFile(lean_and_or_file.to_str().unwrap().into()))
+            .expect("load_proof must route lean-and-or/1 by format field, not substring");
+        assert!(lao_proof.theorem.contains("scry-trace/1"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // parse_cli must accept `-` stdin for dom petition/fault-lines/lapses/actuarial.
+        for sub in ["petition", "fault-lines", "lapses", "actuarial"] {
+            let args = vec!["dom".to_string(), sub.to_string(), "-".to_string()];
+            assert!(
+                parse_cli(&args).is_ok(),
+                "scry dom {sub} - must be accepted for stdin parity"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn r23_fuzz_0009_scry_view_finite_drag_delta_guards_non_finite() {
+        assert_eq!(finite_drag_delta(f32::NAN, 1.0), None);
+        assert_eq!(finite_drag_delta(1.0, f32::INFINITY), None);
+        assert_eq!(finite_drag_delta(f32::MAX, f32::MAX), None);
+        let (dx, dy, dist) = finite_drag_delta(3.0, 4.0).expect("finite delta");
+        assert_eq!(dx, 3.0);
+        assert_eq!(dy, 4.0);
+        assert!((dist - 5.0).abs() < 1e-5);
+    }
+
+    #[::core::prelude::v1::test]
+    fn r26_fuzz_0002_non_sequential_node_id_4d_playback_and_timebar_progress() {
+        let mk = |id: usize| Node {
+            id,
+            step_num: id as u64,
+            kind: NodeKind::Auto,
+            title: format!("n{id}"),
+            tactic: "simp".into(),
+            goal_state: String::new(),
+            detail: String::new(),
+            weight: 1,
+            dead_end: false,
+            open_hole: false,
+            bundle_count: None,
+            side_of: None,
+        };
+        let nodes = vec![mk(10), mk(20), mk(30)];
+
+        // Scrubbing backward from full proof lands on id 20, then 10 (never ghost id 0 or 1).
+        assert_eq!(scrub_4d_node_cursor(&nodes, None, -1), (Some(20), Some(20)));
+        assert_eq!(scrub_4d_node_cursor(&nodes, Some(20), -1), (Some(10), Some(10)));
+        assert_eq!(scrub_4d_node_cursor(&nodes, Some(20), 1), (None, Some(30)));
+
+        // Stepping selection honors visible node IDs.
+        assert_eq!(step_node_id(&nodes, Some(10), Some(20), 1), Some(20));
+        assert_eq!(step_node_id(&nodes, Some(20), Some(20), 1), Some(20));
+        assert_eq!(step_node_id(&nodes, Some(20), None, 1), Some(30));
+
+        // 4D playback advances through real node IDs 10 -> 20 -> 30 -> stop.
+        assert_eq!(advance_4d_playback(&nodes, Some(10)), (Some(20), Some(20), true));
+        assert_eq!(advance_4d_playback(&nodes, Some(20)), (Some(30), Some(30), true));
+        assert_eq!(advance_4d_playback(&nodes, Some(30)), (None, Some(30), false));
+
+        // Timebar progress never overflows on usize::MAX and stays within [0.0, 1.0].
+        let (cur, total, frac) = timebar_progress(&nodes, Some(usize::MAX));
+        assert_eq!((cur, total), (3, 3));
+        assert!((frac - 1.0).abs() < 1e-6);
+        let (cur2, _, frac2) = timebar_progress(&nodes, Some(20));
+        assert_eq!(cur2, 2);
+        assert!(frac2 > 0.6 && frac2 < 0.7);
+    }
+
+    #[::core::prelude::v1::test]
+    fn r26_fuzz_0003_gui_parse_cli_strict_parity_conflicts_empty_and_arity() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        // Conflicting pierce modes must be rejected.
+        assert!(parse_cli(&s(&["pierce", "--vows", "w.toml", "--source", "a", "--target", "b"])).is_err());
+        assert!(parse_cli(&s(&["pierce", "--vows", "w.toml", "--before", "a.json", "--after", "b.json"])).is_err());
+        assert!(parse_cli(&s(&["pierce", "--before", "a.json", "--after", "b.json", "--source", "a", "--target", "b"])).is_err());
+        assert!(parse_cli(&s(&["pierce", "--vow", "v1", "--source", "a", "--target", "b"])).is_err());
+
+        // Conflicting dom repo --focus and --focus-file must be rejected.
+        assert!(parse_cli(&s(&["dom", "repo", "--focus", "a", "--focus-file", "b"])).is_err());
+
+        // Empty flag values must be rejected.
+        assert!(parse_cli(&s(&["pierce", "--source", "", "--target", "b"])).is_err());
+        assert!(parse_cli(&s(&["fathom", "--source", ""])).is_err());
+        assert!(parse_cli(&s(&["query", "blast-radius", "--source", ""])).is_err());
+        assert!(parse_cli(&s(&["watch", "--sock", ""])).is_err());
+
+        // Duplicate positional paths must be rejected.
+        assert!(parse_cli(&s(&["dom", "repo", "p1", "p2"])).is_err());
+        assert!(parse_cli(&s(&["pierce", "p1", "p2", "--source", "a", "--target", "b"])).is_err());
+        assert!(parse_cli(&s(&["fathom", "p1", "p2", "--source", "a"])).is_err());
+
+        // Trailing garbage on raft/siege/help must be rejected.
+        assert!(parse_cli(&s(&["raft", "--bogus"])).is_err());
+        assert!(parse_cli(&s(&["siege", "extra"])).is_err());
+        assert!(parse_cli(&s(&["help", "pierce", "extra"])).is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn r27_fuzz_0010_and_0011_gui_pierce_vows_trace_guards_and_drag_origin() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        // r27-0010: positional PATH rejected with --before/--after, unused repo-probe flags rejected with --vows.
+        assert!(parse_cli(&s(&["pierce", "/stray", "--before", "a.json", "--after", "b.json"])).is_err());
+        assert!(parse_cli(&s(&["pierce", ".", "--vows", "w.toml", "--max-depth", "2"])).is_err());
+        assert!(parse_cli(&s(&["pierce", ".", "--vows", "w.toml", "--opaque", "foo"])).is_err());
+        assert!(parse_cli(&s(&["pierce", ".", "--vows", "w.toml", "--kind", "ward"])).is_err());
+        assert!(parse_cli(&s(&["pierce", ".", "--vows", "w.toml", "--allow-empty-static-edges"])).is_err());
+
+        // r27-0011: ScryView::begin_drag rejects non-finite pointer origins.
+        assert!(finite_drag_origin(point(px(f32::NAN), px(0.0))).is_none());
+        assert!(finite_drag_origin(point(px(0.0), px(f32::INFINITY))).is_none());
+        assert!(finite_drag_origin(point(px(12.0), px(34.0))).is_some());
     }
 }

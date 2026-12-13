@@ -6,9 +6,15 @@
 //! - **Limit-Cycle Curl Vortices** ($|\nabla \times \mathbf{V}| = |\partial_x V_z - \partial_z V_x|$),
 //! - **Separatrix Ridges** (terminal-outcome Shannon entropy $H_{\text{outcome}}(x, z)$).
 
+use crate::cloister::{read_bounded_regular_file, MAX_INPUT_BYTES};
 use crate::lean::parse_scry_trace_json;
 use crate::scene::{Link, LinkStyle, Node, NodeKind, Outpost, ProofStrand, Tether};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Hard cap on `.json` trace files loaded from a single ensemble directory.
+pub const MAX_ENSEMBLE_FILES: usize = 256;
+/// Hard cap on total directory entries inspected by [`load_ensemble_dir`] before filtering.
+pub const MAX_ENSEMBLE_DIR_ENTRIES: usize = 4096;
 
 pub const GRID_W: usize = 24;
 pub const GRID_H: usize = 18;
@@ -53,9 +59,43 @@ pub struct PhaseField {
 }
 
 fn classify_outcome(strand: &ProofStrand) -> RunOutcome {
-    if strand.nodes.iter().any(|n| n.open_hole) || strand.status == "held" {
+    let status_low = strand.status.trim().to_ascii_lowercase();
+    let has_live_qed = strand
+        .nodes
+        .iter()
+        .any(|n| n.kind == NodeKind::Qed && !n.dead_end);
+    let has_hole = strand
+        .nodes
+        .iter()
+        .any(|n| n.kind == NodeKind::Hole || n.open_hole);
+
+    if has_hole || status_low == "held" {
         RunOutcome::Hold
-    } else if strand.nodes.iter().any(|n| n.kind == NodeKind::Qed) || strand.status == "proved" {
+    } else if strand.nodes.is_empty()
+        || matches!(
+            status_low.as_str(),
+            "quarantined"
+                | "failed"
+                | "fail"
+                | "false"
+                | "unresolved"
+                | "aborted"
+                | "error"
+                | "cycling"
+                | "glamour"
+                | "refuted"
+                | "rejected"
+                | "open"
+        )
+    {
+        RunOutcome::Quarantine
+    } else if has_live_qed
+        && (status_low.is_empty()
+            || matches!(
+                status_low.as_str(),
+                "proved" | "qed" | "ok" | "true" | "passed" | "settled"
+            ))
+    {
         RunOutcome::Qed
     } else {
         RunOutcome::Quarantine
@@ -63,36 +103,88 @@ fn classify_outcome(strand: &ProofStrand) -> RunOutcome {
 }
 
 /// Deterministic `(x, z)` floor projection of a strand's trajectory for ensemble splatting.
-fn strand_floor_trajectory(strand: &ProofStrand) -> Vec<[f32; 2]> {
-    let main_ids: Vec<usize> = strand
-        .nodes
-        .iter()
-        .filter(|n| n.side_of.is_none())
-        .map(|n| n.id)
-        .collect();
-    let total_main = main_ids.len().max(1);
-    let mut coords: Vec<[f32; 2]> = Vec::with_capacity(strand.nodes.len());
-    let mut side_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+/// Returns both the ordered trajectory and a `node_id -> [x, z]` map so non-contiguous node IDs
+/// and out-of-order `side_of` children resolve parent coordinates and `Opposes` links in O(N) time.
+fn strand_floor_trajectory(
+    strand: &ProofStrand,
+) -> (Vec<[f32; 2]>, std::collections::HashMap<usize, [f32; 2]>) {
+    use std::collections::{HashMap, VecDeque};
 
+    let mut main_pos: HashMap<usize, usize> = HashMap::new();
+    let mut main_idx = 0usize;
+    for n in &strand.nodes {
+        if n.side_of.is_none() {
+            main_pos.insert(n.id, main_idx);
+            main_idx += 1;
+        }
+    }
+    let total_main = main_idx.max(1);
+    let mut by_id: HashMap<usize, [f32; 2]> = HashMap::with_capacity(strand.nodes.len());
+    let mut queue: VecDeque<usize> = VecDeque::with_capacity(strand.nodes.len());
+
+    // Pass 1: anchor all main-spine nodes first so forward-referenced `side_of` parents exist.
     for node in &strand.nodes {
-        if let Some(pid) = node.side_of {
-            let base = coords.get(pid).copied().unwrap_or([0.0, 0.0]);
-            let k = side_counts.entry(pid).or_insert(0);
-            let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
-            let step = (*k / 2 + 1) as f32;
-            *k += 1;
-            coords.push([base[0] + 150.0 * step, base[1] + 200.0 * sign]);
-        } else {
-            let idx = main_ids.iter().position(|&id| id == node.id).unwrap_or(0);
+        if node.side_of.is_none() {
+            let idx = main_pos.get(&node.id).copied().unwrap_or(0);
             let u = if total_main <= 1 {
                 0.5
             } else {
                 idx as f32 / (total_main - 1) as f32
             };
-            coords.push([(u - 0.5) * 1780.0, (0.5 - u) * 880.0]);
+            let pt = [(u - 0.5) * 1780.0, (0.5 - u) * 880.0];
+            by_id.insert(node.id, pt);
+            queue.push_back(node.id);
         }
     }
-    coords
+
+    // Pass 2: precompute deterministic sibling offsets and parent -> children adjacency.
+    let mut side_counts: HashMap<usize, usize> = HashMap::new();
+    let mut side_offsets: HashMap<usize, (f32, f32)> = HashMap::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    for node in &strand.nodes {
+        if let Some(pid) = node.side_of {
+            let k = side_counts.entry(pid).or_insert(0);
+            let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let step = (*k / 2 + 1) as f32;
+            *k += 1;
+            side_offsets.insert(node.id, (150.0 * step, 200.0 * sign));
+            children.entry(pid).or_default().push(node.id);
+        }
+    }
+
+    // Pass 3: BFS from anchored parents to resolve `side_of` chains in O(N) regardless of node order.
+    while let Some(pid) = queue.pop_front() {
+        let Some(&base) = by_id.get(&pid) else {
+            continue;
+        };
+        if let Some(kids) = children.get(&pid) {
+            for &cid in kids {
+                if let std::collections::hash_map::Entry::Vacant(slot) = by_id.entry(cid) {
+                    let (ox, oz) = side_offsets.get(&cid).copied().unwrap_or((150.0, 200.0));
+                    slot.insert([base[0] + ox, base[1] + oz]);
+                    queue.push_back(cid);
+                }
+            }
+        }
+    }
+
+    // Emit ordered trajectory; any dangling/cyclic `side_of` node falls back cleanly to `[0, 0] + offset`.
+    let mut coords: Vec<[f32; 2]> = Vec::with_capacity(strand.nodes.len());
+    for node in &strand.nodes {
+        let pt = if let Some(&existing) = by_id.get(&node.id) {
+            existing
+        } else {
+            let (ox, oz) = side_offsets
+                .get(&node.id)
+                .copied()
+                .unwrap_or((0.0, 0.0));
+            let fallback = [ox, oz];
+            by_id.insert(node.id, fallback);
+            fallback
+        };
+        coords.push(pt);
+    }
+    (coords, by_id)
 }
 
 /// Build an Ashby Phase-Space Attractor Field from an ensemble of `ProofStrand` runs.
@@ -163,7 +255,7 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
                 2
             }
         };
-        let traj = strand_floor_trajectory(strand);
+        let (traj, traj_by_id) = strand_floor_trajectory(strand);
         for pair in traj.windows(2) {
             let mx = (pair[0][0] + pair[1][0]) * 0.5;
             let mz = (pair[0][1] + pair[1][1]) * 0.5;
@@ -184,33 +276,40 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
         }
         // Splat explicit `Opposes` cycle links to carve sharp rotational curl vortices!
         for l in &strand.links {
-            if l.style == LinkStyle::Opposes && l.from < traj.len() && l.to < traj.len() {
-                let p0 = traj[l.from];
-                let p1 = traj[l.to];
-                let mx = (p0[0] + p1[0]) * 0.5;
-                let mz = (p0[1] + p1[1]) * 0.5;
-                let dx = p1[0] - p0[0];
-                let dz = p1[1] - p0[1];
-                let len = dx.hypot(dz).max(1.0);
-                // Boost tangential curl signature around attack cycles.
-                splat(
-                    mx,
-                    mz,
-                    (dx / len) * 2.2,
-                    (dz / len) * 2.2,
-                    out_idx,
-                    false,
-                    &mut cells,
-                    &mut outcome_counts,
-                    &mut qed_sinks,
-                );
+            if l.style == LinkStyle::Opposes {
+                if let (Some(&p0), Some(&p1)) = (traj_by_id.get(&l.from), traj_by_id.get(&l.to)) {
+                    let mx = (p0[0] + p1[0]) * 0.5;
+                    let mz = (p0[1] + p1[1]) * 0.5;
+                    let dx = p1[0] - p0[0];
+                    let dz = p1[1] - p0[1];
+                    let len = dx.hypot(dz).max(1.0);
+                    // Boost tangential curl signature around attack cycles.
+                    splat(
+                        mx,
+                        mz,
+                        (dx / len) * 2.2,
+                        (dz / len) * 2.2,
+                        out_idx,
+                        false,
+                        &mut cells,
+                        &mut outcome_counts,
+                        &mut qed_sinks,
+                    );
+                }
             }
         }
         if outcome == RunOutcome::Qed {
-            if let Some(&last) = traj.last() {
+            let qed_pt = strand
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| n.kind == NodeKind::Qed && !n.dead_end)
+                .and_then(|n| traj_by_id.get(&n.id).copied())
+                .or_else(|| traj.last().copied());
+            if let Some(pt) = qed_pt {
                 splat(
-                    last[0],
-                    last[1],
+                    pt[0],
+                    pt[1],
                     0.0,
                     0.0,
                     out_idx,
@@ -250,16 +349,34 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
     let mut wells_raw = vec![0.0_f32; GRID_W * GRID_H];
     let mut curls_raw = vec![0.0_f32; GRID_W * GRID_H];
 
-    for gz in 1..(GRID_H - 1) {
-        for gx in 1..(GRID_W - 1) {
-            let c_l = cells[idx(gx - 1, gz)];
-            let c_r = cells[idx(gx + 1, gz)];
-            let c_d = cells[idx(gx, gz - 1)];
-            let c_u = cells[idx(gx, gz + 1)];
-            let dvx_dx = (c_r.vx - c_l.vx) * 0.5;
-            let dvz_dz = (c_u.vz - c_d.vz) * 0.5;
-            let dvz_dx = (c_r.vz - c_l.vz) * 0.5;
-            let dvx_dz = (c_u.vx - c_d.vx) * 0.5;
+    for gz in 0..GRID_H {
+        for gx in 0..GRID_W {
+            let (dvx_dx, dvz_dx) = if gx == 0 {
+                let c0 = cells[idx(0, gz)];
+                let c1 = cells[idx(1, gz)];
+                (c1.vx - c0.vx, c1.vz - c0.vz)
+            } else if gx + 1 == GRID_W {
+                let c0 = cells[idx(gx - 1, gz)];
+                let c1 = cells[idx(gx, gz)];
+                (c1.vx - c0.vx, c1.vz - c0.vz)
+            } else {
+                let c_l = cells[idx(gx - 1, gz)];
+                let c_r = cells[idx(gx + 1, gz)];
+                ((c_r.vx - c_l.vx) * 0.5, (c_r.vz - c_l.vz) * 0.5)
+            };
+            let (dvx_dz, dvz_dz) = if gz == 0 {
+                let c0 = cells[idx(gx, 0)];
+                let c1 = cells[idx(gx, 1)];
+                (c1.vx - c0.vx, c1.vz - c0.vz)
+            } else if gz + 1 == GRID_H {
+                let c0 = cells[idx(gx, gz - 1)];
+                let c1 = cells[idx(gx, gz)];
+                (c1.vx - c0.vx, c1.vz - c0.vz)
+            } else {
+                let c_d = cells[idx(gx, gz - 1)];
+                let c_u = cells[idx(gx, gz + 1)];
+                ((c_u.vx - c_d.vx) * 0.5, (c_u.vz - c_d.vz) * 0.5)
+            };
 
             let neg_div = -(dvx_dx + dvz_dz);
             let i = idx(gx, gz);
@@ -328,19 +445,75 @@ pub fn compute_phase_field(ensemble: &[ProofStrand]) -> PhaseField {
 }
 
 /// Load a directory of real `scry-trace/1` `.json` files into a multi-run ensemble.
+///
+/// Entries are sorted deterministically by path, capped at [`MAX_ENSEMBLE_FILES`],
+/// checked via `symlink_metadata` (rejecting symlinks, FIFOs, and non-regular files),
+/// bounded to [`MAX_INPUT_BYTES`] per file via [`read_bounded_regular_file`], and
+/// fail-closed on any I/O or parse error.
 pub fn load_ensemble_dir(dir: &Path) -> Result<Vec<ProofStrand>, String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("read dir: {e}"))?;
-    let mut runs = Vec::new();
-    for entry in entries.flatten() {
+    let dir_meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed to stat ensemble directory `{}`: {e}", dir.display()))?;
+    if dir_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlinked ensemble directory `{}`",
+            dir.display()
+        ));
+    }
+    if !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "ensemble path `{}` is not a directory",
+            dir.display()
+        ));
+    }
+
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("read dir `{}`: {e}", dir.display()))?;
+    let mut json_paths: Vec<PathBuf> = Vec::new();
+    let mut seen_entries: usize = 0;
+    for entry in entries {
+        seen_entries += 1;
+        if seen_entries > MAX_ENSEMBLE_DIR_ENTRIES {
+            return Err(format!(
+                "ensemble directory `{}` exceeds maximum allowed {MAX_ENSEMBLE_DIR_ENTRIES} directory entries",
+                dir.display()
+            ));
+        }
+        let entry =
+            entry.map_err(|e| format!("read dir entry in `{}`: {e}", dir.display()))?;
         let p = entry.path();
         if p.extension().and_then(|s| s.to_str()) == Some("json") {
-            if let Ok(raw) = std::fs::read_to_string(&p) {
-                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("trace");
-                if let Ok(strand) = parse_scry_trace_json(name, &raw) {
-                    runs.push(strand);
-                }
+            if json_paths.len() >= MAX_ENSEMBLE_FILES {
+                return Err(format!(
+                    "ensemble directory `{}` exceeds maximum allowed {MAX_ENSEMBLE_FILES} `.json` files",
+                    dir.display()
+                ));
             }
+            json_paths.push(p);
         }
+    }
+    json_paths.sort();
+
+    let mut runs = Vec::with_capacity(json_paths.len());
+    for p in json_paths {
+        let meta = std::fs::symlink_metadata(&p)
+            .map_err(|e| format!("failed to stat `{}`: {e}", p.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink `{}` in ensemble directory",
+                p.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "`{}` is not a regular file (refusing special file or directory)",
+                p.display()
+            ));
+        }
+        let raw = read_bounded_regular_file(&p, MAX_INPUT_BYTES)?;
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("trace");
+        let strand = parse_scry_trace_json(name, &raw)
+            .map_err(|e| format!("failed to parse `{}`: {e}", p.display()))?;
+        runs.push(strand);
     }
     Ok(runs)
 }

@@ -47,6 +47,9 @@ pub struct KeycapColors {
 }
 
 fn linear_to_srgb_channel(c: f32) -> u8 {
+    if !c.is_finite() {
+        return 0;
+    }
     let c = c.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 {
         12.92 * c
@@ -58,6 +61,12 @@ fn linear_to_srgb_channel(c: f32) -> u8 {
 
 /// Convert OKLCH `(L, C, h_deg)` to packed 24-bit sRGB `0xRRGGBB` using Björn Ottosson's exact matrix.
 pub fn oklch_to_hex(l: f32, c: f32, h_deg: f32) -> u32 {
+    let l = if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
+    let (c, h_deg) = if c.is_finite() && h_deg.is_finite() {
+        (c.max(0.0), h_deg)
+    } else {
+        (0.0, 0.0)
+    };
     let h = h_deg.to_radians();
     let a = c * h.cos();
     let b = c * h.sin();
@@ -86,7 +95,12 @@ pub fn oklch_to_hex(l: f32, c: f32, h_deg: f32) -> u32 {
 /// - Fresh bright plates (`L_plate > 0.54`): dark `#090b09` ink stamped into a glowing keycap.
 /// - Stale dark plates (`L_plate <= 0.54`): high-L tinted ink preserving hue without fading to gray.
 pub fn keycap_patina_colors(hue: PaletteHue, patina: f32) -> KeycapColors {
-    let p_curved = patina.clamp(0.0, 1.0).powf(1.65);
+    let p_clamped = if patina.is_finite() {
+        patina.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let p_curved = p_clamped.powf(1.65);
     let h = hue.hue_deg();
     let c_scale = if hue.is_neutral() { 0.12 } else { 1.0 };
 

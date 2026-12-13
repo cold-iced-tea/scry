@@ -275,7 +275,8 @@ pub fn load_ward_config(path: &Path) -> Result<WardConfig, String> {
     parse_ward_config(&text).map_err(|e| format!("invalid wards file {}: {e}", path.display()))
 }
 
-/// Strictly parse `.scry-wards.toml` text.
+/// Strictly parse `.scry-wards.toml` text. `[[cloister]]` and `[[vow]]` tables are accepted here
+/// and validated by `crate::cloister::parse_wards_toml`.
 pub fn parse_ward_config(text: &str) -> Result<WardConfig, String> {
     let root: toml::Table =
         toml::from_str(text).map_err(|e| format!("TOML parse error: {e}"))?;
@@ -283,7 +284,7 @@ pub fn parse_ward_config(text: &str) -> Result<WardConfig, String> {
     for key in root.keys() {
         if !matches!(
             key.as_str(),
-            "version" | "policy_files" | "ward" | "forbidden_pattern"
+            "version" | "policy_files" | "ward" | "forbidden_pattern" | "cloister" | "vow"
         ) {
             return Err(format!("unknown top-level key `{key}`"));
         }
@@ -555,6 +556,22 @@ pub fn analyze_cargo_manifests(
         let raw_manifests = collect_head_manifests(repo_root)?;
         analyze_parsed_manifests_with_root(&raw_manifests, None)
     }
+}
+
+/// Root `[workspace].exclude` patterns of the repository snapshot (working tree when
+/// `working_tree`, else `HEAD`); empty when the root manifest is absent or has none.
+pub(crate) fn workspace_exclude_patterns(repo_root: &Path, working_tree: bool) -> Vec<String> {
+    let text = if working_tree {
+        std::fs::read_to_string(repo_root.join("Cargo.toml")).ok()
+    } else {
+        git_show_head(repo_root, "Cargo.toml").ok()
+    };
+    text.map(|t| extract_workspace_excludes(&t)).unwrap_or_default()
+}
+
+/// Whether a repo-relative manifest directory is covered by `[workspace].exclude` patterns.
+pub(crate) fn is_manifest_dir_excluded(manifest_dir: &str, excludes: &[String]) -> bool {
+    is_dir_excluded(manifest_dir, excludes)
 }
 
 fn normalize_workspace_pattern(pat: &str) -> String {

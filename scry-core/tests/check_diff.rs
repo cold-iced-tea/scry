@@ -1330,3 +1330,96 @@ MY_TEST_SUPPORT = "0.1"
     assert!(deep_cycles[0].starts_with("n00000 -> n00001 -> "));
     assert!(deep_cycles[0].ends_with(" -> n04999 -> n00000"));
 }
+
+#[test]
+fn unified_wards_file_enforces_ward_rules_and_cloister_vows_together() {
+    let repo = TempRepo::new("unified-wards");
+    repo.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    );
+    repo.write(
+        "crates/alpha/Cargo.toml",
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    repo.write("crates/alpha/src/lib.rs", "pub fn alpha() {}\n");
+    repo.write(
+        "crates/beta/Cargo.toml",
+        "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ngamma = { path = \"../gamma\" }\n",
+    );
+    repo.write("crates/beta/src/lib.rs", "pub fn beta() {}\n");
+    repo.write(
+        "crates/gamma/Cargo.toml",
+        "[package]\nname = \"gamma\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    repo.write("crates/gamma/src/lib.rs", "pub fn gamma() {}\n");
+    // One policy file carrying both the `[[ward]]` schema and the `[[cloister]]` / `[[vow]]` schema.
+    repo.write(
+        ".scry-wards.toml",
+        r#"version = 1
+
+[[ward]]
+crate = "crates/alpha"
+forbidden_deps = ["crates/beta"]
+reason = "alpha must stay independent of beta"
+
+[[cloister]]
+name = "alpha-inner"
+tier = "centenarian"
+paths = ["crates/alpha/**"]
+vows = ["alpha-never-reaches-beta"]
+
+[[vow]]
+id = "alpha-never-reaches-beta"
+source = "crates/alpha"
+target = "crates/beta"
+kind = "crate"
+reason = "alpha must stay independent of beta"
+"#,
+    );
+    repo.commit_all("initial clean workspace");
+    repo.git(&["branch", "base"]);
+
+    let opts = |working_tree| CheckDiffOptions {
+        working_tree,
+        wards_path: Some(Path::new(".scry-wards.toml")),
+    };
+
+    let atlas = index_git_repo(&repo.path, 50).expect("index repo");
+    let (clean, clean_ok) =
+        digest_check_diff_with_options_json(&atlas, "base", 2, &opts(true)).expect("clean run");
+    assert!(clean_ok, "clean workspace must pass both schemas: {clean}");
+    assert_eq!(clean["hard_gates"]["vows_ok"], true);
+    assert!(clean["hard_gates"]["ward_violations"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(clean["cloisters_crossed"].as_array().unwrap().is_empty());
+
+    // Uncommitted edit: alpha gains a forbidden non-dev dependency on beta.
+    repo.write(
+        "crates/alpha/Cargo.toml",
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbeta = { path = \"../beta\" }\n",
+    );
+
+    let (head, head_ok) =
+        digest_check_diff_with_options_json(&atlas, "base", 2, &opts(false)).expect("head run");
+    assert!(head_ok, "HEAD mode must ignore the uncommitted edit: {head}");
+
+    let (dirty, dirty_ok) =
+        digest_check_diff_with_options_json(&atlas, "base", 2, &opts(true)).expect("dirty run");
+    assert!(!dirty_ok, "forbidden dep must fail the gate: {dirty}");
+    let viols = dirty["hard_gates"]["ward_violations"].as_array().unwrap();
+    assert!(
+        viols.iter().any(|v| v["kind"] == "forbidden_dep"
+            && v["crate"] == "crates/alpha"
+            && v["dependency"] == "crates/beta"),
+        "expected `[[ward]]` forbidden_dep violation: {viols:?}"
+    );
+    let crossed = dirty["cloisters_crossed"].as_array().unwrap();
+    assert!(
+        crossed.iter().any(|c| c["cloister"] == "alpha-inner"),
+        "expected `[[cloister]]` crossing for the touched alpha manifest: {crossed:?}"
+    );
+    assert_eq!(dirty["vow_results"].as_array().unwrap().len(), 1);
+}

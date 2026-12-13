@@ -136,8 +136,13 @@ pub fn compute_repo_blast_radius(
         return rep;
     };
     let mut name_to_id: HashMap<&str, usize> = HashMap::new();
+    let mut id_to_loc: HashMap<usize, i64> = HashMap::new();
     for m in &commit.modules {
         name_to_id.insert(m.name.as_str(), m.id);
+        id_to_loc.insert(m.id, m.loc);
+    }
+    if !id_to_loc.contains_key(&source_id) {
+        return rep;
     }
     // Reverse static adjacency: `to -> [from]` (who depends on `to`).
     let mut rev_adj: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -180,11 +185,14 @@ pub fn compute_repo_blast_radius(
             None
         };
         if let Some(p) = peer {
+            if p == source_id {
+                continue;
+            }
             let pair = (source_id.min(p), source_id.max(p));
             if !static_pairs.contains(&pair)
                 && !rep.direct_static.contains(&p)
                 && !rep.transitive_static.contains(&p)
-                && commit.modules.get(p).is_some_and(|m| m.loc > 0)
+                && id_to_loc.get(&p).copied().unwrap_or(0) > 0
             {
                 rep.cochange_ghosts.insert(p);
             }
@@ -245,32 +253,89 @@ fn module_ink(kind: ModuleKind) -> Ink {
     }
 }
 
-/// Parse git `--numstat -M` path specs:
+/// Unambiguous NUL-safe commit frame sentinel (ASCII RS + marker + ASCII US) used by all
+/// `git log` / `git diff-tree` invocations so filenames starting with `COMMIT|` cannot forge
+/// commit boundaries.
+const COMMIT_FRAME_SENTINEL: &str = "\x1eSCRY_COMMIT\x1f";
+const GIT_COMMIT_FORMAT_ARG: &str = "--format=%x1eSCRY_COMMIT%x1f%h%x1f%at%x1f%s";
+
+fn parse_commit_frame_header(tok: &str, strict_sentinel: bool) -> Option<(String, i64, String)> {
+    if let Some(rest) = tok.strip_prefix(COMMIT_FRAME_SENTINEL) {
+        let mut parts = rest.splitn(3, '\x1f');
+        let hash = parts.next().unwrap_or("").to_string();
+        let timestamp = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let subject = parts.next().unwrap_or("").to_string();
+        return Some((hash, timestamp, subject));
+    }
+    if !strict_sentinel {
+        if let Some(rest) = tok.strip_prefix("COMMIT|") {
+            let mut parts = rest.splitn(3, '|');
+            let hash = parts.next().unwrap_or("").to_string();
+            let timestamp = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let subject = parts.next().unwrap_or("").to_string();
+            return Some((hash, timestamp, subject));
+        }
+    }
+    None
+}
+
+fn is_rename_status(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    (2..=4).contains(&b.len()) && b[0] == b'R' && b[1..].iter().all(|c| c.is_ascii_digit())
+}
+
+fn is_copy_status(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    (2..=4).contains(&b.len()) && b[0] == b'C' && b[1..].iter().all(|c| c.is_ascii_digit())
+}
+
+fn is_single_path_status(tok: &str) -> bool {
+    matches!(tok, "A" | "M" | "D" | "T" | "U" | "X" | "B")
+}
+
+/// Parse git `--numstat -M` path specs (non-NUL legacy mode only; `-z` mode supplies exact
+/// NUL-delimited old/new paths directly without heuristic splitting):
 /// - `old/path.rs => new/path.rs`
 /// - `prefix/{old => new}/suffix.rs` (including empty side `{ => crates/x}/src/a.rs`)
 /// - plain `path/to/file.rs`
 fn parse_numstat_rename(raw: &str) -> (Option<String>, String) {
     if let (Some(lbrace), Some(rbrace)) = (raw.find('{'), raw.rfind('}')) {
         if lbrace < rbrace {
+            let prefix = &raw[..lbrace];
+            let suffix = &raw[rbrace + 1..];
             let inside = &raw[lbrace + 1..rbrace];
-            if let Some((old_mid, new_mid)) = inside.split_once(" => ") {
-                let prefix = &raw[..lbrace];
-                let suffix = &raw[rbrace + 1..];
-                let join = |mid: &str| {
-                    let s = format!("{prefix}{mid}{suffix}");
-                    s.replace("//", "/").trim_start_matches('/').to_string()
-                };
-                return (Some(join(old_mid)), join(new_mid));
+            let valid_boundaries = (prefix.is_empty() || prefix.ends_with('/'))
+                && (suffix.is_empty() || suffix.starts_with('/'));
+            if valid_boundaries
+                && !inside.contains('{')
+                && !inside.contains('}')
+                && inside.matches(" => ").count() == 1
+            {
+                if let Some((old_mid, new_mid)) = inside.split_once(" => ") {
+                    if old_mid != new_mid && (!old_mid.is_empty() || !new_mid.is_empty()) {
+                        let join = |mid: &str| {
+                            let s = format!("{prefix}{mid}{suffix}");
+                            s.replace("//", "/").trim_start_matches('/').to_string()
+                        };
+                        return (Some(join(old_mid)), join(new_mid));
+                    }
+                }
             }
         }
     }
-    if let Some((old_p, new_p)) = raw.split_once(" => ") {
-        return (Some(old_p.trim().to_string()), new_p.trim().to_string());
+    if !raw.contains('{') && !raw.contains('}') && raw.matches(" => ").count() == 1 {
+        if let Some((old_p, new_p)) = raw.split_once(" => ") {
+            let old_t = old_p.trim();
+            let new_t = new_p.trim();
+            if !old_t.is_empty() && !new_t.is_empty() && old_t != new_t {
+                return (Some(old_t.to_string()), new_t.to_string());
+            }
+        }
     }
     (None, raw.to_string())
 }
 
-/// Parse `git log --numstat -M --reverse --format="COMMIT|%h|%at|%s"` output into a 4D `RepoAtlas`.
+/// Parse `git log --numstat -M --reverse --format=...` output into a 4D `RepoAtlas`.
 pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     struct RawCommit {
         hash: String,
@@ -279,64 +344,140 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         changes: Vec<(Option<String>, String, i64, i64)>,
     }
 
+    let strict_sentinel = raw.contains(COMMIT_FRAME_SENTINEL);
     let mut raw_commits: Vec<RawCommit> = Vec::new();
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("COMMIT|") {
-            let mut parts = rest.splitn(3, '|');
-            let hash = parts.next().unwrap_or("").to_string();
-            let timestamp = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            let subject = parts.next().unwrap_or("").to_string();
-            raw_commits.push(RawCommit {
-                hash,
-                timestamp,
-                subject,
-                changes: Vec::new(),
-            });
-        } else if let Some(cur) = raw_commits.last_mut() {
-            let mut cols = line.split('\t');
-            let (Some(a), Some(d), Some(file)) = (cols.next(), cols.next(), cols.next()) else {
-                continue;
-            };
-            // Skip binary files (`-\t-\t...`).
-            let (Ok(added), Ok(deleted)) = (a.parse::<i64>(), d.parse::<i64>()) else {
-                continue;
-            };
-            let (old_opt, new_path) = parse_numstat_rename(file);
-            // Skip lockfiles so LOC reflects real source/docs.
-            if new_path.ends_with("Cargo.lock") || new_path.ends_with("package-lock.json") {
+    if raw.contains('\0') {
+        let mut toks = raw.split('\0');
+        while let Some(raw_tok) = toks.next() {
+            let tok = raw_tok.strip_prefix('\n').unwrap_or(raw_tok);
+            if tok.is_empty() {
                 continue;
             }
-            cur.changes.push((old_opt, new_path, added, deleted));
+            if let Some((hash, timestamp, subject)) =
+                parse_commit_frame_header(tok, strict_sentinel)
+            {
+                raw_commits.push(RawCommit {
+                    hash,
+                    timestamp,
+                    subject,
+                    changes: Vec::new(),
+                });
+            } else if let Some(cur) = raw_commits.last_mut() {
+                let mut cols = tok.splitn(3, '\t');
+                let (Some(a), Some(d), Some(file)) = (cols.next(), cols.next(), cols.next()) else {
+                    continue;
+                };
+                let is_binary = a == "-" && d == "-";
+                let parsed_counts = if is_binary {
+                    None
+                } else {
+                    match (a.parse::<u64>(), d.parse::<u64>()) {
+                        (Ok(av), Ok(dv)) => match (i64::try_from(av), i64::try_from(dv)) {
+                            (Ok(ai), Ok(di)) => Some((ai, di)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                };
+                if !is_binary && parsed_counts.is_none() {
+                    // Invalid/negative/overflowing numstat token: fail closed without consuming
+                    // any subsequent NUL tokens.
+                    continue;
+                }
+                let (old_opt, new_path) = if file.is_empty() {
+                    let Some(old_p) = toks.next() else {
+                        break;
+                    };
+                    let Some(new_p) = toks.next() else {
+                        break;
+                    };
+                    (Some(old_p.to_string()), new_p.to_string())
+                } else {
+                    (None, file.to_string())
+                };
+                let Some((added, deleted)) = parsed_counts else {
+                    continue;
+                };
+                if new_path.ends_with("Cargo.lock") || new_path.ends_with("package-lock.json") {
+                    continue;
+                }
+                cur.changes.push((old_opt, new_path, added, deleted));
+            }
+        }
+    } else {
+        for line in raw.lines() {
+            if let Some((hash, timestamp, subject)) =
+                parse_commit_frame_header(line, strict_sentinel)
+            {
+                raw_commits.push(RawCommit {
+                    hash,
+                    timestamp,
+                    subject,
+                    changes: Vec::new(),
+                });
+            } else if let Some(cur) = raw_commits.last_mut() {
+                let mut cols = line.split('\t');
+                let (Some(a), Some(d), Some(file)) = (cols.next(), cols.next(), cols.next()) else {
+                    continue;
+                };
+                // Skip binary files (`-\t-\t...`) and reject negative or overflowing deltas.
+                let (Ok(added_u), Ok(deleted_u)) = (a.parse::<u64>(), d.parse::<u64>()) else {
+                    continue;
+                };
+                let (Ok(added), Ok(deleted)) =
+                    (i64::try_from(added_u), i64::try_from(deleted_u))
+                else {
+                    continue;
+                };
+                let (old_opt, new_path) = parse_numstat_rename(file);
+                // Skip lockfiles so LOC reflects real source/docs.
+                if new_path.ends_with("Cargo.lock") || new_path.ends_with("package-lock.json") {
+                    continue;
+                }
+                cur.changes.push((old_opt, new_path, added, deleted));
+            }
         }
     }
 
-    // Build transitive rename map `old_path -> final_head_path` so pre-split churn
-    // (e.g. `src/core/*` -> `crates/summonr-core/src/core/*`) folds into the current module.
-    let mut rename_map: HashMap<String, String> = HashMap::new();
-    for c in &raw_commits {
-        for (old_opt, new_path, _, _) in &c.changes {
-            if let Some(old_p) = old_opt {
+    // Resolve renames in a single O(total_changes) backward pass using simultaneous per-commit
+    // snapshots so multi-way swaps (e.g. `a->b, b->c, c->a` or `a->tmp, b->a, tmp->b`) never
+    // collapse and pre-split churn folds accurately into the final HEAD path.
+    let mut final_of: HashMap<String, String> = HashMap::new();
+    for c in raw_commits.iter_mut().rev() {
+        let mut commit_renames: Vec<(String, String)> = Vec::new();
+        for (old_opt, new_path, _, _) in &mut c.changes {
+            if let Some(old_p) = old_opt.as_ref() {
                 if old_p != new_path {
-                    for target in rename_map.values_mut() {
-                        if target == old_p {
-                            *target = new_path.clone();
-                        }
-                    }
-                    rename_map.insert(old_p.clone(), new_path.clone());
+                    commit_renames.push((old_p.clone(), new_path.clone()));
+                }
+            }
+            if let Some(mapped) = final_of.get(new_path.as_str()) {
+                *new_path = mapped.clone();
+            }
+        }
+        if !commit_renames.is_empty() {
+            let updates: Vec<(String, String)> = commit_renames
+                .into_iter()
+                .map(|(old_p, new_p)| {
+                    let dest = final_of.get(new_p.as_str()).cloned().unwrap_or(new_p);
+                    (old_p, dest)
+                })
+                .collect();
+            for (old_p, dest) in updates {
+                if old_p == dest {
+                    final_of.remove(&old_p);
+                } else {
+                    final_of.insert(old_p, dest);
                 }
             }
         }
     }
-    let resolve_path = |p: &str| -> String {
-        rename_map.get(p).cloned().unwrap_or_else(|| p.to_string())
-    };
 
     // Assign stable IDs to every canonical module encountered across history.
     let mut mod_ids: BTreeMap<String, usize> = BTreeMap::new();
     for c in &raw_commits {
-        for (_, file, _, _) in &c.changes {
-            let canonical = resolve_path(file);
-            let m = module_for_path(&canonical);
+        for (_, canonical, _, _) in &c.changes {
+            let m = module_for_path(canonical);
             if !mod_ids.contains_key(&m) {
                 let id = mod_ids.len();
                 mod_ids.insert(m, id);
@@ -363,14 +504,18 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         let mut mod_delta: HashMap<usize, i64> = HashMap::new();
         let mut touched_files: Vec<String> = Vec::new();
 
-        for (_, file, added, deleted) in c.changes {
-            let canonical = resolve_path(&file);
-            commit_added += added;
-            commit_deleted += deleted;
+        for (_, canonical, added, deleted) in c.changes {
+            commit_added = commit_added.saturating_add(added);
+            commit_deleted = commit_deleted.saturating_add(deleted);
             let entry = file_loc.entry(canonical.clone()).or_insert(0);
-            *entry = (*entry + added - deleted).max(0);
+            *entry = entry
+                .saturating_add(added)
+                .saturating_sub(deleted)
+                .max(0);
             let mid = mod_ids[&module_for_path(&canonical)];
-            *mod_delta.entry(mid).or_insert(0) += added - deleted;
+            let delta = added.saturating_sub(deleted);
+            let m_entry = mod_delta.entry(mid).or_insert(0);
+            *m_entry = m_entry.saturating_add(delta);
             touched_files.push(canonical);
         }
         touched_files.sort();
@@ -380,7 +525,8 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
             for i in 0..touched_files.len() {
                 for j in (i + 1)..touched_files.len() {
                     let key = (touched_files[i].clone(), touched_files[j].clone());
-                    *file_pair_weights.entry(key).or_insert(0) += 1;
+                    let e = file_pair_weights.entry(key).or_insert(0);
+                    *e = e.saturating_add(1);
                 }
             }
         }
@@ -394,7 +540,8 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         for i in 0..touched_ids.len() {
             for j in (i + 1)..touched_ids.len() {
                 let key = (touched_ids[i], touched_ids[j]);
-                *pair_weights.entry(key).or_insert(0) += 1;
+                let e = pair_weights.entry(key).or_insert(0);
+                *e = e.saturating_add(1);
             }
         }
 
@@ -406,7 +553,7 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
                 continue;
             }
             let mid = mod_ids[&module_for_path(file)];
-            mod_loc[mid] += loc;
+            mod_loc[mid] = mod_loc[mid].saturating_add(loc);
             mod_files[mid].push((file.clone(), loc));
         }
 
@@ -414,9 +561,9 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         let mut total_loc = 0_i64;
         for (mid, mname) in id_to_name.iter().enumerate() {
             let loc = mod_loc[mid];
-            total_loc += loc;
+            total_loc = total_loc.saturating_add(loc);
             let mut top = std::mem::take(&mut mod_files[mid]);
-            top.sort_by_key(|a| std::cmp::Reverse(a.1));
+            top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let files = top.len() as u32;
             top.truncate(24);
             modules.push(ModuleSnapshot {
@@ -437,7 +584,12 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
             .filter(|(_, &w)| w >= 2)
             .map(|(&(a, b), &weight)| Coupling { a, b, weight })
             .collect();
-        couplings.sort_by_key(|x| std::cmp::Reverse(x.weight));
+        couplings.sort_by(|x, y| {
+            y.weight
+                .cmp(&x.weight)
+                .then_with(|| id_to_name[x.a].cmp(&id_to_name[y.a]))
+                .then_with(|| id_to_name[x.b].cmp(&id_to_name[y.b]))
+        });
         couplings.truncate(24);
 
         frames.push(CommitFrame {
@@ -483,7 +635,11 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         .filter(|(_, w)| *w >= 2)
         .map(|((a, b), w)| (a, b, w))
         .collect();
-    file_co_changes.sort_by_key(|x| std::cmp::Reverse(x.2));
+    file_co_changes.sort_by(|x, y| {
+        y.2.cmp(&x.2)
+            .then_with(|| x.0.cmp(&y.0))
+            .then_with(|| x.1.cmp(&y.1))
+    });
     file_co_changes.truncate(500);
 
     RepoAtlas {
@@ -497,15 +653,62 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     }
 }
 
+/// Read a regular file strictly confined inside `canon_root`, rejecting symlinks,
+/// FIFOs/sockets/devices, paths escaping `canon_root`, and files exceeding `max_bytes`.
+pub(crate) fn read_repo_confined_bytes(
+    canon_root: &Path,
+    path: &Path,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let sym_meta = std::fs::symlink_metadata(path).ok()?;
+    if !sym_meta.file_type().is_file() {
+        return None;
+    }
+    let canon = path.canonicalize().ok()?;
+    if !canon.starts_with(canon_root) {
+        return None;
+    }
+    let file = std::fs::File::open(&canon).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let cap = meta.len().min(max_bytes) as usize;
+    let mut buf = Vec::with_capacity(cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    Some(buf)
+}
+
+/// UTF-8 wrapper around [`read_repo_confined_bytes`].
+pub(crate) fn read_repo_confined_string(
+    canon_root: &Path,
+    path: &Path,
+    max_bytes: u64,
+) -> Option<String> {
+    let bytes = read_repo_confined_bytes(canon_root, path, max_bytes)?;
+    String::from_utf8(bytes).ok()
+}
+
 fn scan_file_symbols(repo_path: &Path, latest: &CommitFrame) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
+    let Ok(canon_root) = repo_path.canonicalize() else {
+        return map;
+    };
     for m in &latest.modules {
         for (rel, _) in m.top_files.iter().take(12) {
             if !rel.ends_with(".rs") {
                 continue;
             }
             let full = repo_path.join(rel);
-            let Ok(text) = std::fs::read_to_string(&full) else {
+            let Some(text) =
+                read_repo_confined_string(&canon_root, &full, crate::cloister::MAX_INPUT_BYTES)
+            else {
                 continue;
             };
             let mut syms = Vec::new();
@@ -544,35 +747,582 @@ fn scan_file_symbols(repo_path: &Path, latest: &CommitFrame) -> HashMap<String, 
     map
 }
 
+/// Strip a TOML `#` comment outside single- or double-quoted strings.
+fn strip_toml_inline_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if bytes[i] == b'\\' {
+                escaped = true;
+            } else if bytes[i] == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if bytes[i] == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match bytes[i] {
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                b'#' => return &line[..i],
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    line
+}
+
+fn unescape_toml_basic_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000C}'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if hex.len() == 4 {
+                        if let Some(decoded) =
+                            u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                        {
+                            out.push(decoded);
+                            continue;
+                        }
+                    }
+                    out.push_str("\\u");
+                    out.push_str(&hex);
+                }
+                Some('U') => {
+                    let hex: String = chars.by_ref().take(8).collect();
+                    if hex.len() == 8 {
+                        if let Some(decoded) =
+                            u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                        {
+                            out.push(decoded);
+                            continue;
+                        }
+                    }
+                    out.push_str("\\U");
+                    out.push_str(&hex);
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Parse `[package].name` (or top-level `package.name`) from a `Cargo.toml` document using
+/// comment-aware, escape-aware TOML parsing.
+pub(crate) fn parse_cargo_package_name(text: &str) -> Option<String> {
+    let mut section_path: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = strip_toml_inline_comment(line).trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("[[") {
+            section_path = vec!["__array_table__".to_string()];
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            section_path = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
+            continue;
+        }
+        if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+            let lhs_keys = parse_toml_dotted_keys_repo(lhs);
+            let is_pkg_name = (section_path.len() == 1
+                && section_path[0] == "package"
+                && lhs_keys.len() == 1
+                && lhs_keys[0] == "name")
+                || (section_path.is_empty()
+                    && lhs_keys.len() == 2
+                    && lhs_keys[0] == "package"
+                    && lhs_keys[1] == "name");
+            if is_pkg_name {
+                return parse_toml_string_token(rhs);
+            }
+        }
+    }
+    None
+}
+
+fn parse_toml_string_token(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(unescape_toml_basic_str(inner));
+    }
+    if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return Some(inner.to_string());
+    }
+    None
+}
+
+fn split_toml_kv_repo(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if b == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match b {
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                b'=' => return Some((&s[..i], &s[i + 1..])),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn split_toml_top_level_repo(s: &str, sep: u8) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let mut brace_depth = 0i32;
+    let mut bracket_depth = 0i32;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if b == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match b {
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth -= 1,
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth -= 1,
+                c if c == sep && brace_depth == 0 && bracket_depth == 0 => {
+                    parts.push(&s[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn parse_toml_dotted_keys_repo(raw: &str) -> Vec<String> {
+    split_toml_top_level_repo(raw, b'.')
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|seg| parse_toml_string_token(seg).unwrap_or_else(|| seg.to_string()))
+        .collect()
+}
+
+/// Extract all single- or double-quoted TOML string literals from `s` (comments must already be stripped).
+fn extract_toml_string_literals(s: &str) -> Vec<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                if escaped {
+                    escaped = false;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                } else if bytes[i] == b'"' {
+                    out.push(unescape_toml_basic_str(&s[start..i]));
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'\'' {
+            let start = i + 1;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\'' {
+                i += 1;
+            }
+            if i < bytes.len() {
+                out.push(s[start..i].to_string());
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// If `path` is a runtime dependency path (excluding `[dev-dependencies]`, `[target.*.dev-dependencies]`,
+/// and `[workspace.dependencies]`), return `Some((dep_name, rest_fields))`.
+fn runtime_dep_components(path: &[String]) -> Option<(&str, &[String])> {
+    let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+    match refs.as_slice() {
+        ["dependencies", _, ..] | ["build-dependencies", _, ..] => {
+            Some((path[1].as_str(), &path[2..]))
+        }
+        ["target", _, "dependencies", _, ..] | ["target", _, "build-dependencies", _, ..] => {
+            Some((path[3].as_str(), &path[4..]))
+        }
+        _ => None,
+    }
+}
+
+fn update_repo_toml_braces(line: &str, brace_depth: &mut i32, bracket_depth: &mut i32) {
+    let bytes = line.as_bytes();
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if b == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match b {
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                b'{' => *brace_depth += 1,
+                b'}' => *brace_depth -= 1,
+                b'[' => *bracket_depth += 1,
+                b']' => *bracket_depth -= 1,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn resolve_dep_path_to_mod(toml_dir: &Path, canon_root: &Path, rel: &str) -> Option<String> {
+    let joined = toml_dir.join(rel);
+    let target_c = joined.canonicalize().ok()?;
+    let stripped = target_c.strip_prefix(canon_root).ok()?;
+    let s = stripped.to_string_lossy().replace('\\', "/");
+    let candidate = module_for_path(&format!("{s}/lib.rs"));
+    (candidate != "(root)").then_some(candidate)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_runtime_dep_edges_for_kv(
+    from_mod: &str,
+    toml_dir: &Path,
+    canon_root: &Path,
+    pkg_to_mod: &HashMap<String, String>,
+    full_keys: &[String],
+    rhs: &str,
+    edges: &mut Vec<(String, String)>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+
+    let mut push_edge = |target_mod: String| {
+        if target_mod != from_mod
+            && !edges
+                .iter()
+                .any(|e| e.0 == from_mod && e.1 == target_mod)
+        {
+            edges.push((from_mod.to_string(), target_mod));
+        }
+    };
+
+    if let Some((dep, rest)) = runtime_dep_components(full_keys) {
+        let trimmed_rhs = rhs.trim();
+        if let Some(field) = rest.first() {
+            let resolved = match field.as_str() {
+                "path" => parse_toml_string_token(trimmed_rhs)
+                    .and_then(|rel| resolve_dep_path_to_mod(toml_dir, canon_root, &rel)),
+                "package" => parse_toml_string_token(trimmed_rhs)
+                    .and_then(|pkg_name| pkg_to_mod.get(&pkg_name).cloned()),
+                _ => None,
+            };
+            if let Some(target_mod) = resolved {
+                push_edge(target_mod);
+            }
+            return;
+        }
+
+        if let Some(inner) = trimmed_rhs
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+        {
+            let mut path_val: Option<String> = None;
+            let mut pkg_val: Option<String> = None;
+            for item in split_toml_top_level_repo(inner, b',') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                if let Some((k, v)) = split_toml_kv_repo(item) {
+                    let k_keys = parse_toml_dotted_keys_repo(k);
+                    if k_keys.len() == 1 {
+                        match k_keys[0].as_str() {
+                            "path" => path_val = parse_toml_string_token(v),
+                            "package" => pkg_val = parse_toml_string_token(v),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let mut resolved_target = path_val
+                .as_deref()
+                .and_then(|rel| resolve_dep_path_to_mod(toml_dir, canon_root, rel));
+            if resolved_target.is_none() {
+                if let Some(ref pkg_name) = pkg_val {
+                    resolved_target = pkg_to_mod.get(pkg_name).cloned();
+                }
+            }
+            if resolved_target.is_none() {
+                resolved_target = pkg_to_mod.get(dep).cloned();
+            }
+            if let Some(target_mod) = resolved_target {
+                push_edge(target_mod);
+            }
+            return;
+        }
+
+        if let Some(target_mod) = pkg_to_mod.get(dep) {
+            push_edge(target_mod.clone());
+        }
+        return;
+    }
+
+    // Handle parent-table inline tables such as top-level `dependencies = { b = { path = '../b' } }`
+    // or `[target.'cfg(unix)']` -> `dependencies = { ... }`.
+    let trimmed_rhs = rhs.trim();
+    if let Some(inner) = trimmed_rhs
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        for item in split_toml_top_level_repo(inner, b',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = split_toml_kv_repo(item) {
+                let k_keys = parse_toml_dotted_keys_repo(k);
+                if k_keys.is_empty() {
+                    continue;
+                }
+                let mut child_keys = Vec::with_capacity(full_keys.len() + k_keys.len());
+                child_keys.extend(full_keys.iter().cloned());
+                child_keys.extend(k_keys);
+                collect_runtime_dep_edges_for_kv(
+                    from_mod,
+                    toml_dir,
+                    canon_root,
+                    pkg_to_mod,
+                    &child_keys,
+                    v,
+                    edges,
+                    depth + 1,
+                );
+            }
+        }
+    }
+}
+
 /// Scan `Cargo.toml` manifests in a workspace to extract real crate-to-crate dependency edges,
-/// resolving both `[package] name = "..."` and relative `{ path = "../..." }` dependencies
-/// as well as root `[[bin]] path = "crates/<dir>/..."` targets (e.g. `ripgrep`).
-fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
+/// resolving `[workspace] members = [...]`, root-level crate directories, `crates/*` / `panels/*`,
+/// `[package] name = "..."`, relative `{ path = "../..." }` dependencies, and root
+/// `[[bin]] path = "crates/<dir>/..."` targets (e.g. `ripgrep`).
+///
+/// Strictly rejects any manifest whose canonical path escapes `repo_path` and excludes
+/// `[dev-dependencies]` (including `[target.*.dev-dependencies]`) and `[workspace.dependencies]`.
+pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
     let mut manifests: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut seen_manifests: HashSet<std::path::PathBuf> = HashSet::new();
+    let Ok(canon_root) = repo_path.canonicalize() else {
+        return Vec::new();
+    };
+
+    let mut push_manifest = |mod_key: String, toml_path: std::path::PathBuf| {
+        let Ok(sym_meta) = std::fs::symlink_metadata(&toml_path) else {
+            return;
+        };
+        if !sym_meta.file_type().is_file() {
+            return;
+        }
+        let Ok(key_path) = toml_path.canonicalize() else {
+            return;
+        };
+        if !key_path.starts_with(&canon_root) {
+            return;
+        }
+        if seen_manifests.insert(key_path.clone()) {
+            manifests.push((mod_key, key_path));
+        }
+    };
+
     let root_toml = repo_path.join("Cargo.toml");
-    if root_toml.is_file() {
+    let mut workspace_members: Vec<String> = Vec::new();
+    if let Some(text) =
+        read_repo_confined_string(&canon_root, &root_toml, crate::cloister::MAX_INPUT_BYTES)
+    {
         let mut root_owner = "src".to_string();
-        if let Ok(text) = std::fs::read_to_string(&root_toml) {
+        let mut found_root_owner = false;
+        {
             let mut in_bin = false;
+            let mut in_workspace = false;
+            let mut in_members_array = false;
             for line in text.lines() {
-                let t = line.trim();
-                if t.starts_with("[[bin]]") {
-                    in_bin = true;
-                } else if t.starts_with('[') {
+                let t = strip_toml_inline_comment(line).trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if t.starts_with("[[") && t.ends_with("]]") {
+                    let inner = t[2..t.len() - 2].trim();
+                    in_bin = inner == "bin";
+                    in_workspace = false;
+                    in_members_array = false;
+                } else if t.starts_with('[') && t.ends_with(']') {
+                    let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
+                    in_workspace = keys.len() == 1 && keys[0] == "workspace";
                     in_bin = false;
-                } else if in_bin && t.starts_with("path") && t.contains('=') {
-                    if let Some(val) = extract_quoted_value(t) {
-                        let m = module_for_path(val);
-                        if m != "(root)" {
-                            root_owner = m;
-                            break;
+                    in_members_array = false;
+                } else if in_bin && !found_root_owner {
+                    if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                        if lhs.trim() == "path" {
+                            if let Some(val) = parse_toml_string_token(rhs) {
+                                let m = module_for_path(&val);
+                                if m != "(root)" {
+                                    root_owner = m;
+                                    found_root_owner = true;
+                                }
+                            }
+                        }
+                    }
+                } else if in_workspace {
+                    let slice_to_scan = if !in_members_array {
+                        if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                            if lhs.trim() == "members" {
+                                in_members_array = true;
+                                rhs
+                            } else {
+                                ""
+                            }
+                        } else {
+                            ""
+                        }
+                    } else {
+                        t
+                    };
+                    if in_members_array {
+                        workspace_members.extend(extract_toml_string_literals(slice_to_scan));
+                        if slice_to_scan.contains(']') {
+                            in_members_array = false;
                         }
                     }
                 }
             }
         }
-        manifests.push((root_owner, root_toml));
+        push_manifest(root_owner, root_toml);
     }
+
+    // 1. Explicitly declared `[workspace] members = [...]` (including `dir/*` globs).
+    for member in &workspace_members {
+        let trimmed = member.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(prefix) = trimmed.strip_suffix("/*") {
+            let dir = repo_path.join(prefix);
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let toml = entry.path().join("Cargo.toml");
+                    if toml.is_file() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let rel = format!("{prefix}/{name}");
+                        let mod_key = module_for_path(&format!("{rel}/lib.rs"));
+                        if mod_key != "(root)" {
+                            push_manifest(mod_key, toml);
+                        }
+                    }
+                }
+            }
+        } else {
+            let toml = repo_path.join(trimmed).join("Cargo.toml");
+            if toml.is_file() {
+                let mod_key = module_for_path(&format!("{trimmed}/lib.rs"));
+                if mod_key != "(root)" {
+                    push_manifest(mod_key, toml);
+                }
+            }
+        }
+    }
+
+    // 2. Top-level workspace member directories (e.g. `scry/`, `scry-core/`).
+    if let Ok(entries) = std::fs::read_dir(repo_path) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with('.') || matches!(file_name.as_str(), "target" | "node_modules") {
+                continue;
+            }
+            let toml = entry.path().join("Cargo.toml");
+            if toml.is_file() {
+                let mod_key = module_for_path(&format!("{file_name}/lib.rs"));
+                if mod_key != "(root)" {
+                    push_manifest(mod_key, toml);
+                }
+            }
+        }
+    }
+
+    // 3. Conventional nested workspace directories (`crates/*`, `panels/*`).
     for parent in ["crates", "panels"] {
         let dir = repo_path.join(parent);
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -580,7 +1330,7 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
                 let toml = entry.path().join("Cargo.toml");
                 if toml.is_file() {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    manifests.push((format!("{parent}/{name}"), toml));
+                    push_manifest(format!("{parent}/{name}"), toml);
                 }
             }
         }
@@ -592,101 +1342,166 @@ fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
         if let Some(pkg) = mod_key.rsplit('/').next() {
             pkg_to_mod.insert(pkg.to_string(), mod_key.clone());
         }
-        if let Ok(text) = std::fs::read_to_string(toml_path) {
+        if let Some(text) =
+            read_repo_confined_string(&canon_root, toml_path, crate::cloister::MAX_INPUT_BYTES)
+        {
             let mut in_pkg = false;
             for line in text.lines() {
-                let t = line.trim();
-                if t == "[package]" {
-                    in_pkg = true;
-                } else if t.starts_with('[') {
-                    in_pkg = false;
-                } else if in_pkg && t.starts_with("name") && t.contains('=') {
-                    if let Some(pkg_name) = extract_quoted_value(t) {
-                        pkg_to_mod.insert(pkg_name.to_string(), mod_key.clone());
-                    }
-                    break;
+                let t = strip_toml_inline_comment(line).trim();
+                if t.is_empty() {
+                    continue;
                 }
-            }
-        }
-    }
-
-    let canon_root = repo_path.canonicalize().ok();
-    let mut edges = Vec::new();
-    for (from_mod, toml_path) in &manifests {
-        let Ok(text) = std::fs::read_to_string(toml_path) else {
-            continue;
-        };
-        let toml_dir = toml_path.parent().unwrap_or(repo_path);
-        let mut in_deps = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                in_deps = trimmed.contains("dependencies");
-                continue;
-            }
-            if !in_deps || !trimmed.contains('=') {
-                continue;
-            }
-            let dep_key = trimmed.split('=').next().unwrap_or("").trim();
-            // 1. Resolve explicit `{ path = "..." }` relative to this Cargo.toml.
-            let mut resolved_target: Option<String> = None;
-            if let Some(path_pos) = trimmed.find("path") {
-                if let Some(rel) = extract_quoted_value(&trimmed[path_pos..]) {
-                    let joined = toml_dir.join(rel);
-                    if let (Some(ref root_c), Ok(target_c)) = (&canon_root, joined.canonicalize()) {
-                        if let Ok(stripped) = target_c.strip_prefix(root_c) {
-                            let s = stripped.to_string_lossy().replace('\\', "/");
-                            let candidate = module_for_path(&format!("{s}/lib.rs"));
-                            if candidate != "(root)" {
-                                resolved_target = Some(candidate);
+                if t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[") {
+                    let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
+                    in_pkg = keys.len() == 1 && keys[0] == "package";
+                } else if t.starts_with("[[") {
+                    in_pkg = false;
+                } else if in_pkg {
+                    if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                        if lhs.trim() == "name" {
+                            if let Some(pkg_name) = parse_toml_string_token(rhs) {
+                                pkg_to_mod.insert(pkg_name, mod_key.clone());
                             }
+                            break;
                         }
                     }
                 }
             }
-            // 2. Fallback to `[package] name` / directory name lookup.
-            if resolved_target.is_none() {
-                resolved_target = pkg_to_mod.get(dep_key).cloned();
-            }
-            if let Some(target_mod) = resolved_target {
-                if &target_mod != from_mod
-                    && !edges.iter().any(|e| e == &(from_mod.clone(), target_mod.clone()))
-                {
-                    edges.push((from_mod.clone(), target_mod));
-                }
-            }
         }
     }
-    edges
-}
 
-fn extract_quoted_value(s: &str) -> Option<&str> {
-    let (_, rhs) = s.split_once('=')?;
-    let q1 = rhs.find('"')?;
-    let rest = &rhs[q1 + 1..];
-    let q2 = rest.find('"')?;
-    Some(&rest[..q2])
+    let mut edges = Vec::new();
+    for (from_mod, toml_path) in &manifests {
+        let Some(text) =
+            read_repo_confined_string(&canon_root, toml_path, crate::cloister::MAX_INPUT_BYTES)
+        else {
+            continue;
+        };
+        let toml_dir = toml_path.parent().unwrap_or(repo_path);
+        let mut section_path: Vec<String> = Vec::new();
+        let mut stmt_buf = String::new();
+        let mut brace_depth = 0i32;
+        let mut bracket_depth = 0i32;
+
+        let process_stmt = |stmt: &str, section_path: &mut Vec<String>, edges: &mut Vec<(String, String)>| {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            if trimmed.starts_with("[[") {
+                *section_path = vec!["__array_table__".to_string()];
+                return;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                let keys = parse_toml_dotted_keys_repo(&trimmed[1..trimmed.len() - 1]);
+                if let Some((dep, _)) = runtime_dep_components(&keys) {
+                    if let Some(target_mod) = pkg_to_mod.get(dep) {
+                        if target_mod != from_mod
+                            && !edges.iter().any(|e| e.0 == *from_mod && e.1 == *target_mod)
+                        {
+                            edges.push((from_mod.clone(), target_mod.clone()));
+                        }
+                    }
+                }
+                *section_path = keys;
+                return;
+            }
+            if let Some((lhs, rhs)) = split_toml_kv_repo(trimmed) {
+                let lhs_keys = parse_toml_dotted_keys_repo(lhs);
+                if lhs_keys.is_empty() {
+                    return;
+                }
+                let mut full_keys = Vec::with_capacity(section_path.len() + lhs_keys.len());
+                full_keys.extend(section_path.iter().cloned());
+                full_keys.extend(lhs_keys);
+                collect_runtime_dep_edges_for_kv(
+                    from_mod,
+                    toml_dir,
+                    &canon_root,
+                    &pkg_to_mod,
+                    &full_keys,
+                    rhs,
+                    edges,
+                    0,
+                );
+            }
+        };
+
+        for line in text.lines() {
+            let cleaned = strip_toml_inline_comment(line);
+            let trimmed = cleaned.trim();
+            if stmt_buf.is_empty() {
+                if trimmed.is_empty() {
+                    continue;
+                }
+                stmt_buf.push_str(trimmed);
+            } else {
+                stmt_buf.push(' ');
+                stmt_buf.push_str(trimmed);
+            }
+            update_repo_toml_braces(cleaned, &mut brace_depth, &mut bracket_depth);
+            if brace_depth <= 0 && bracket_depth <= 0 {
+                brace_depth = 0;
+                bracket_depth = 0;
+                process_stmt(&stmt_buf, &mut section_path, &mut edges);
+                stmt_buf.clear();
+            }
+        }
+        if !stmt_buf.is_empty() {
+            process_stmt(&stmt_buf, &mut section_path, &mut edges);
+        }
+    }
+    edges.sort();
+    edges.dedup();
+    edges
 }
 
 /// Index a real local Git repository into a 4D `RepoAtlas` (last `max_commits` commits).
 pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas, String> {
     let limit = format!("-n{}", max_commits.max(1));
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args([
-            "log",
-            &limit,
-            "--numstat",
-            "-M",
-            "--reverse",
-            "--format=COMMIT|%h|%at|%s",
-        ])
-        .output()
-        .map_err(|e| format!("failed to run git log: {e}"))?;
+    // Run the 3 independent read-only git queries concurrently via std::thread::scope.
+    let (log_res, toplevel_res, ls_res) = std::thread::scope(|s| {
+        let h_top = s.spawn(|| {
+            Command::new("git")
+                .arg("-C")
+                .arg(repo_path)
+                .args(["rev-parse", "--show-toplevel"])
+                .output()
+        });
+        let h_ls = s.spawn(|| {
+            Command::new("git")
+                .arg("-C")
+                .arg(repo_path)
+                .args([
+                    "-c",
+                    "core.quotepath=false",
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "HEAD",
+                ])
+                .output()
+        });
+        let log_out = Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "log",
+                &limit,
+                "--numstat",
+                "-M",
+                "-z",
+                "--reverse",
+                GIT_COMMIT_FORMAT_ARG,
+            ])
+            .output();
+        (log_out, h_top.join().ok(), h_ls.join().ok())
+    });
+
+    let out = log_res.map_err(|e| format!("failed to run git log: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
@@ -705,47 +1520,66 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
     if atlas.frames.is_empty() {
         return Err("no commits found in repository".into());
     }
-    atlas.static_deps = discover_cargo_deps(repo_path);
+    let deps_root = toplevel_res
+        .and_then(Result::ok)
+        .filter(|o| o.status.success())
+        .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| repo_path.to_path_buf());
+    atlas.static_deps = discover_cargo_deps(&deps_root);
     // Hard invariant: only files present in HEAD may contribute to the latest frame's
     // active `top_modules` / `top_files`. Deleted paths belong strictly in `extinct_lots`.
-    if let Ok(ls_out) = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["ls-tree", "-r", "--name-only", "HEAD"])
-        .output()
-    {
+    if let Some(Ok(ls_out)) = ls_res {
         if ls_out.status.success() {
-            let head_files: HashSet<String> = String::from_utf8_lossy(&ls_out.stdout)
-                .lines()
-                .map(str::trim)
+            let head_files: HashSet<String> = ls_out
+                .stdout
+                .split(|&b| b == 0)
                 .filter(|s| !s.is_empty())
-                .map(String::from)
+                .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect();
+            let canon_root = repo_path.canonicalize().ok();
             if let Some(latest) = atlas.frames.last_mut() {
+                // Group HEAD files by module once in O(F) instead of O(M * F).
+                let mut files_by_mod: HashMap<String, Vec<&String>> = HashMap::new();
+                for p in &head_files {
+                    if !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json") {
+                        files_by_mod.entry(module_for_path(p)).or_default().push(p);
+                    }
+                }
                 let mut total_loc = 0_i64;
                 for m in &mut latest.modules {
                     m.top_files.retain(|(p, _)| head_files.contains(p));
                     // Recompute actual HEAD LOC/file count for modules present in HEAD.
-                    let head_mod_files: Vec<(String, i64)> = head_files
-                        .iter()
-                        .filter(|p| module_for_path(p) == m.name)
-                        .filter(|p| !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json"))
-                        .filter_map(|p| {
-                            let bytes = std::fs::read(repo_path.join(p)).ok()?;
-                            if bytes.contains(&0) {
-                                return None;
-                            }
-                            let lines = bytes.iter().filter(|&&b| b == b'\n').count() as i64;
-                            Some((p.clone(), lines.max(1)))
+                    let head_mod_files: Vec<(String, i64)> = files_by_mod
+                        .get(&m.name)
+                        .map(|paths| {
+                            paths
+                                .iter()
+                                .filter_map(|p| {
+                                    let bytes = canon_root.as_deref().and_then(|cr| {
+                                        read_repo_confined_bytes(
+                                            cr,
+                                            &repo_path.join(p.as_str()),
+                                            crate::cloister::MAX_INPUT_BYTES,
+                                        )
+                                    })?;
+                                    if bytes.contains(&0) {
+                                        return None;
+                                    }
+                                    let lines =
+                                        bytes.iter().filter(|&&b| b == b'\n').count() as i64;
+                                    Some(((*p).clone(), lines.max(1)))
+                                })
+                                .collect()
                         })
-                        .collect();
+                        .unwrap_or_default();
                     if head_mod_files.is_empty() {
                         m.loc = 0;
                         m.files = 0;
                         m.top_files.clear();
                     } else {
                         let mut sorted = head_mod_files;
-                        sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
+                        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                         m.files = sorted.len() as u32;
                         m.loc = sorted.iter().map(|(_, l)| *l).sum();
                         sorted.truncate(24);
@@ -764,6 +1598,938 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         atlas.file_symbols = scan_file_symbols(repo_path, latest);
     }
     Ok(atlas)
+}
+
+/// Indexing profile for headless CLI commands (`scry-cli`) that do not render the 4D Voronoi
+/// floor, per-commit timeline scrubbing, or close-up `file_symbols` AST cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessIndexMode {
+    /// Latest-frame module history, co-change couplings, static Cargo deps, and HEAD presence
+    /// (`loc = 1` if present in HEAD, `0` if extinct). Skips `--numstat` blob diffs, HEAD file
+    /// LOC reads, `file_co_changes`, Voronoi, and `file_symbols`. Ideal for `pierce` and
+    /// `query blast-radius`.
+    TopologyAndHistory,
+    /// Same as `TopologyAndHistory` plus HEAD-filtered `file_co_changes` for `dom check-diff`
+    /// co-change omens. Skips `--numstat` blob diffs, HEAD file LOC reads, Voronoi, and
+    /// `file_symbols`.
+    HistoryForCheckDiff,
+    /// Latest-frame module history, co-change couplings, `file_co_changes`, static Cargo deps,
+    /// and exact HEAD LOC / `top_files` (read concurrently with `git log --name-status -M`).
+    /// Skips `--numstat` blob diffs, intermediate frame cloning, Voronoi, and `file_symbols`.
+    /// Ideal for `dom repo`.
+    HistoryAndHeadLoc,
+}
+
+fn is_likely_binary_ext(path: &str) -> bool {
+    let Some(ext) = path.rsplit('.').next() else {
+        return false;
+    };
+    if ext.len() == path.len() {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "icns"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "pdf"
+            | "zip"
+            | "gz"
+            | "tar"
+            | "xz"
+            | "zst"
+            | "bz2"
+            | "7z"
+            | "wasm"
+            | "bin"
+            | "so"
+            | "dylib"
+            | "dll"
+            | "exe"
+            | "o"
+            | "a"
+            | "rlib"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "mov"
+            | "avi"
+            | "sqlite"
+            | "db"
+            | "pyc"
+            | "class"
+    )
+}
+
+fn parse_name_status_line(line: &str) -> Option<(Option<String>, String)> {
+    let mut cols = line.split('\t');
+    let status = cols.next()?;
+    if status.starts_with('R') {
+        let old_p = cols.next()?.trim();
+        let new_p = cols.next()?.trim();
+        if old_p.is_empty() || new_p.is_empty() {
+            return None;
+        }
+        Some((Some(old_p.to_string()), new_p.to_string()))
+    } else if status.starts_with('C') {
+        let _old_p = cols.next()?;
+        let new_p = cols.next()?.trim();
+        if new_p.is_empty() {
+            return None;
+        }
+        Some((None, new_p.to_string()))
+    } else {
+        let path = cols.next()?.trim();
+        if path.is_empty() {
+            return None;
+        }
+        Some((None, path.to_string()))
+    }
+}
+
+/// Fast headless parser for `git log --name-status -M --reverse --format=COMMIT|%h|%at|%s`.
+///
+/// Produces the exact same module IDs, churn, latest-commit `touched` flags, module couplings,
+/// and (when `compute_file_co_changes` is true) `file_co_changes` as `parse_git_numstat`,
+/// without running blob-level `--numstat` diffs, cloning intermediate per-commit snapshots, or
+/// solving the Voronoi floor.
+struct RawHeadlessCommit {
+    hash: String,
+    timestamp: i64,
+    subject: String,
+    changes: Vec<(Option<String>, String)>,
+}
+
+fn parse_raw_name_status_commits(raw: &str) -> Vec<RawHeadlessCommit> {
+    let strict_sentinel = raw.contains(COMMIT_FRAME_SENTINEL);
+    let mut raw_commits: Vec<RawHeadlessCommit> = Vec::new();
+    if raw.contains('\0') {
+        let mut toks = raw.split('\0');
+        while let Some(raw_tok) = toks.next() {
+            let tok = raw_tok.strip_prefix('\n').unwrap_or(raw_tok);
+            if tok.is_empty() {
+                continue;
+            }
+            if let Some((hash, timestamp, subject)) =
+                parse_commit_frame_header(tok, strict_sentinel)
+            {
+                raw_commits.push(RawHeadlessCommit {
+                    hash,
+                    timestamp,
+                    subject,
+                    changes: Vec::new(),
+                });
+            } else if let Some(cur) = raw_commits.last_mut() {
+                let (old_opt, new_path) = if is_rename_status(tok) {
+                    let Some(old_p) = toks.next() else {
+                        break;
+                    };
+                    let Some(new_p) = toks.next() else {
+                        break;
+                    };
+                    if old_p.is_empty() || new_p.is_empty() {
+                        continue;
+                    }
+                    (Some(old_p.to_string()), new_p.to_string())
+                } else if is_copy_status(tok) {
+                    let Some(_old_p) = toks.next() else {
+                        break;
+                    };
+                    let Some(new_p) = toks.next() else {
+                        break;
+                    };
+                    if new_p.is_empty() {
+                        continue;
+                    }
+                    (None, new_p.to_string())
+                } else if is_single_path_status(tok) {
+                    let Some(path) = toks.next() else {
+                        break;
+                    };
+                    if path.is_empty() {
+                        continue;
+                    }
+                    (None, path.to_string())
+                } else {
+                    // Fail closed on unexpected NUL tokens without consuming the next token.
+                    continue;
+                };
+                if new_path.ends_with("Cargo.lock")
+                    || new_path.ends_with("package-lock.json")
+                    || is_likely_binary_ext(&new_path)
+                {
+                    continue;
+                }
+                cur.changes.push((old_opt, new_path));
+            }
+        }
+    } else {
+        for line in raw.lines() {
+            if let Some((hash, timestamp, subject)) =
+                parse_commit_frame_header(line, strict_sentinel)
+            {
+                raw_commits.push(RawHeadlessCommit {
+                    hash,
+                    timestamp,
+                    subject,
+                    changes: Vec::new(),
+                });
+            } else if let Some(cur) = raw_commits.last_mut() {
+                if line.is_empty() {
+                    continue;
+                }
+                let Some((old_opt, new_path)) = parse_name_status_line(line) else {
+                    continue;
+                };
+                if new_path.ends_with("Cargo.lock")
+                    || new_path.ends_with("package-lock.json")
+                    || is_likely_binary_ext(&new_path)
+                {
+                    continue;
+                }
+                cur.changes.push((old_opt, new_path));
+            }
+        }
+    }
+    raw_commits
+}
+
+pub fn parse_git_name_status_headless(
+    name: &str,
+    path: &str,
+    raw: &str,
+    compute_file_co_changes: bool,
+) -> RepoAtlas {
+    let raw_commits = parse_raw_name_status_commits(raw);
+    build_headless_atlas_from_commits(name, path, raw_commits, compute_file_co_changes)
+}
+
+fn build_headless_atlas_from_commits(
+    name: &str,
+    path: &str,
+    mut raw_commits: Vec<RawHeadlessCommit>,
+    compute_file_co_changes: bool,
+) -> RepoAtlas {
+
+    if raw_commits.is_empty() {
+        return RepoAtlas {
+            name: name.to_string(),
+            path: path.to_string(),
+            frames: Vec::new(),
+            static_deps: Vec::new(),
+            file_symbols: HashMap::new(),
+            file_co_changes: Vec::new(),
+            voronoi_cells: Vec::new(),
+        };
+    }
+
+    // Resolve renames in a single O(total_changes) backward pass using simultaneous per-commit
+    // snapshots, identical to `parse_git_numstat`, so multi-way swaps never collapse.
+    let mut final_of: HashMap<String, String> = HashMap::new();
+    for c in raw_commits.iter_mut().rev() {
+        let mut commit_renames: Vec<(String, String)> = Vec::new();
+        for (old_opt, new_path) in &mut c.changes {
+            if let Some(old_p) = old_opt.as_ref() {
+                if old_p != new_path {
+                    commit_renames.push((old_p.clone(), new_path.clone()));
+                }
+            }
+            if let Some(mapped) = final_of.get(new_path.as_str()) {
+                *new_path = mapped.clone();
+            }
+        }
+        if !commit_renames.is_empty() {
+            let updates: Vec<(String, String)> = commit_renames
+                .into_iter()
+                .map(|(old_p, new_p)| {
+                    let dest = final_of.get(new_p.as_str()).cloned().unwrap_or(new_p);
+                    (old_p, dest)
+                })
+                .collect();
+            for (old_p, dest) in updates {
+                if old_p == dest {
+                    final_of.remove(&old_p);
+                } else {
+                    final_of.insert(old_p, dest);
+                }
+            }
+        }
+    }
+
+    // Assign stable IDs to every canonical module in chronological first-seen order.
+    let mut mod_ids: HashMap<String, usize> = HashMap::new();
+    let mut id_to_name: Vec<String> = Vec::new();
+    for c in &raw_commits {
+        for (_, canonical) in &c.changes {
+            let m = module_for_path(canonical);
+            if !mod_ids.contains_key(&m) {
+                let id = id_to_name.len();
+                mod_ids.insert(m.clone(), id);
+                id_to_name.push(m);
+            }
+        }
+    }
+
+    let total_commits = raw_commits.len();
+    let mut mod_churn: Vec<u32> = vec![0; id_to_name.len()];
+    let mut pair_weights: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut file_ids: HashMap<String, u32> = HashMap::new();
+    let mut id_to_file: Vec<String> = Vec::new();
+    let mut file_pair_weights: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut touched_in_last: HashSet<usize> = HashSet::new();
+    let mut frames: Vec<CommitFrame> = Vec::with_capacity(total_commits);
+
+    for (idx, c) in raw_commits.into_iter().enumerate() {
+        let is_last = idx + 1 == total_commits;
+        let mut touched_ids: Vec<usize> = Vec::new();
+        let mut touched_file_ids: Vec<u32> = Vec::new();
+
+        for (_, canonical) in c.changes {
+            let mid = mod_ids[&module_for_path(&canonical)];
+            touched_ids.push(mid);
+            if compute_file_co_changes {
+                let fid = if let Some(&existing) = file_ids.get(&canonical) {
+                    existing
+                } else {
+                    let next = id_to_file.len() as u32;
+                    id_to_file.push(canonical.clone());
+                    file_ids.insert(canonical, next);
+                    next
+                };
+                touched_file_ids.push(fid);
+            }
+        }
+
+        if compute_file_co_changes {
+            touched_file_ids.sort_unstable();
+            touched_file_ids.dedup();
+            if touched_file_ids.len() <= 40 {
+                for i in 0..touched_file_ids.len() {
+                    let a = touched_file_ids[i];
+                    for &b in &touched_file_ids[(i + 1)..] {
+                        let e = file_pair_weights.entry((a, b)).or_insert(0);
+                        *e = e.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        touched_ids.sort_unstable();
+        touched_ids.dedup();
+        for &mid in &touched_ids {
+            mod_churn[mid] = mod_churn[mid].saturating_add(1);
+            if is_last {
+                touched_in_last.insert(mid);
+            }
+        }
+        for i in 0..touched_ids.len() {
+            for j in (i + 1)..touched_ids.len() {
+                let key = (touched_ids[i], touched_ids[j]);
+                let e = pair_weights.entry(key).or_insert(0);
+                *e = e.saturating_add(1);
+            }
+        }
+
+        if !is_last {
+            frames.push(CommitFrame {
+                index: idx,
+                hash: c.hash,
+                timestamp: c.timestamp,
+                subject: c.subject,
+                total_loc: 0,
+                added: 0,
+                deleted: 0,
+                modules: Vec::new(),
+                couplings: Vec::new(),
+            });
+        } else {
+            let modules: Vec<ModuleSnapshot> = id_to_name
+                .iter()
+                .enumerate()
+                .map(|(mid, mname)| ModuleSnapshot {
+                    id: mid,
+                    name: mname.clone(),
+                    kind: classify_module(mname),
+                    loc: 0,
+                    files: 0,
+                    churn: mod_churn[mid],
+                    delta_in_commit: 0,
+                    touched: touched_in_last.contains(&mid),
+                    top_files: Vec::new(),
+                })
+                .collect();
+
+            let mut couplings: Vec<Coupling> = pair_weights
+                .iter()
+                .filter(|(_, &w)| w >= 2)
+                .map(|(&(a, b), &weight)| Coupling { a, b, weight })
+                .collect();
+            couplings.sort_by(|x, y| {
+            y.weight
+                .cmp(&x.weight)
+                .then_with(|| id_to_name[x.a].cmp(&id_to_name[y.a]))
+                .then_with(|| id_to_name[x.b].cmp(&id_to_name[y.b]))
+        });
+            couplings.truncate(24);
+
+            frames.push(CommitFrame {
+                index: idx,
+                hash: c.hash,
+                timestamp: c.timestamp,
+                subject: c.subject,
+                total_loc: 0,
+                added: 0,
+                deleted: 0,
+                modules,
+                couplings,
+            });
+        }
+    }
+
+    let mut file_co_changes: Vec<(String, String, u32)> = if compute_file_co_changes {
+        let mut v: Vec<(String, String, u32)> = file_pair_weights
+            .into_iter()
+            .filter(|(_, w)| *w >= 2)
+            .map(|((a, b), w)| {
+                let fa = &id_to_file[a as usize];
+                let fb = &id_to_file[b as usize];
+                if fa <= fb {
+                    (fa.clone(), fb.clone(), w)
+                } else {
+                    (fb.clone(), fa.clone(), w)
+                }
+            })
+            .collect();
+        v.sort_by(|x, y| {
+            y.2.cmp(&x.2)
+                .then_with(|| x.0.cmp(&y.0))
+                .then_with(|| x.1.cmp(&y.1))
+        });
+        v.truncate(500);
+        v
+    } else {
+        Vec::new()
+    };
+    file_co_changes.shrink_to_fit();
+
+    RepoAtlas {
+        name: name.to_string(),
+        path: path.to_string(),
+        frames,
+        static_deps: Vec::new(),
+        file_symbols: HashMap::new(),
+        file_co_changes,
+        voronoi_cells: Vec::new(),
+    }
+}
+
+/// Fetch commit history with `-c core.quotepath=false`, `-M`, and `-z`, parallelizing
+/// `git diff-tree --stdin` round-robin across worker processes for larger histories so
+/// clustered bulk-rename commits execute concurrently while preserving 100% identical
+/// chronological commit order and rename detection.
+fn fetch_git_name_status_commits(
+    repo_path: &Path,
+    max_commits: usize,
+) -> Result<Vec<RawHeadlessCommit>, String> {
+    let limit = format!("-n{}", max_commits.max(1));
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 12);
+
+    // Pre-spawn `git diff-tree --stdin` workers concurrently with `git rev-list` so process
+    // fork/exec and git startup overlap with rev-list traversal.
+    let prespawn = max_commits >= 16;
+    let (rev_res, mut prespawned) = if prespawn {
+        use std::process::Stdio;
+        let rev_child = Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(["rev-list", &limit, "--reverse", "HEAD"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut children = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let child = Command::new("git")
+                .arg("-C")
+                .arg(repo_path)
+                .args([
+                    "-c",
+                    "core.quotepath=false",
+                    "diff-tree",
+                    "--stdin",
+                    "--always",
+                    "--root",
+                    "-r",
+                    "--name-status",
+                    "-M",
+                    "-z",
+                    "--abbrev=7",
+                    GIT_COMMIT_FORMAT_ARG,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok();
+            children.push(child);
+        }
+        let rev_out = rev_child
+            .and_then(|c| c.wait_with_output())
+            .map_err(|e| format!("failed to run git rev-list: {e}"));
+        (rev_out, children)
+    } else {
+        let rev_out = Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(["rev-list", &limit, "--reverse", "HEAD"])
+            .output()
+            .map_err(|e| format!("failed to run git rev-list: {e}"));
+        (rev_out, Vec::new())
+    };
+
+    let cleanup_prespawned = |children: &mut Vec<Option<std::process::Child>>| {
+        for mut child in children.drain(..).flatten() {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    };
+
+    let rev_out = match rev_res {
+        Ok(o) => o,
+        Err(e) => {
+            cleanup_prespawned(&mut prespawned);
+            return Err(e);
+        }
+    };
+    if !rev_out.status.success() {
+        cleanup_prespawned(&mut prespawned);
+        let err = String::from_utf8_lossy(&rev_out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("git rev-list exited with {}", rev_out.status)
+        } else {
+            err
+        });
+    }
+    let shas: Vec<&str> = std::str::from_utf8(&rev_out.stdout)
+        .unwrap_or("")
+        .lines()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if shas.is_empty() {
+        cleanup_prespawned(&mut prespawned);
+        return Ok(Vec::new());
+    }
+
+    if shas.len() >= 16 && prespawned.len() == workers {
+        let mut buckets: Vec<Vec<&str>> = vec![Vec::new(); workers];
+        for (idx, &sha) in shas.iter().enumerate() {
+            buckets[idx % workers].push(sha);
+        }
+        let bucket_results: Vec<Option<Vec<RawHeadlessCommit>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = buckets
+                .iter()
+                .zip(prespawned.drain(..))
+                .map(|(bucket, child_opt)| {
+                    s.spawn(move || -> Option<Vec<RawHeadlessCommit>> {
+                        let mut child = child_opt?;
+                        if bucket.is_empty() {
+                            drop(child.stdin.take());
+                            let _ = child.wait();
+                            return Some(Vec::new());
+                        }
+                        use std::io::Write;
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let mut payload = String::with_capacity(bucket.len() * 41);
+                            for sha in bucket {
+                                payload.push_str(sha);
+                                payload.push('\n');
+                            }
+                            stdin.write_all(payload.as_bytes()).ok()?;
+                        }
+                        let out = child.wait_with_output().ok()?;
+                        if !out.status.success() {
+                            return None;
+                        }
+                        let raw = String::from_utf8_lossy(&out.stdout);
+                        let parsed = parse_raw_name_status_commits(&raw);
+                        if parsed.len() == bucket.len() {
+                            Some(parsed)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+
+        if bucket_results.iter().all(Option::is_some) {
+            let mut ordered: Vec<Option<RawHeadlessCommit>> =
+                (0..shas.len()).map(|_| None).collect();
+            for (w, opt_vec) in bucket_results.into_iter().enumerate() {
+                if let Some(vec) = opt_vec {
+                    for (j, commit) in vec.into_iter().enumerate() {
+                        let slot = j * workers + w;
+                        if slot < ordered.len() {
+                            ordered[slot] = Some(commit);
+                        }
+                    }
+                }
+            }
+            if ordered.iter().all(Option::is_some) {
+                return Ok(ordered.into_iter().flatten().collect());
+            }
+        }
+    } else {
+        cleanup_prespawned(&mut prespawned);
+    }
+
+    // Fallback for tiny repos (<16 commits) or unexpected diff-tree mismatch.
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "log",
+            &limit,
+            "--name-status",
+            "-M",
+            "-z",
+            "--reverse",
+            GIT_COMMIT_FORMAT_ARG,
+        ])
+        .output()
+        .map_err(|e| format!("failed to run git log: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("git log exited with {}", out.status)
+        } else {
+            err
+        });
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_raw_name_status_commits(&raw))
+}
+
+/// Fast headless Git repository indexer for `scry-cli`.
+///
+/// Runs parallel round-robin `git diff-tree --stdin --name-status -M` (avoiding single-threaded
+/// blob-level rename bottlenecks), `git rev-parse` with `discover_cargo_deps`, and
+/// `git ls-tree HEAD` (with optional HEAD LOC counting) concurrently via `std::thread::scope`.
+pub fn index_git_repo_headless(
+    repo_path: &Path,
+    max_commits: usize,
+    mode: HeadlessIndexMode,
+) -> Result<RepoAtlas, String> {
+    let need_head_loc = mode == HeadlessIndexMode::HistoryAndHeadLoc;
+    let need_file_co_changes = mode != HeadlessIndexMode::TopologyAndHistory;
+
+    type HeadLocMap = HashMap<String, Vec<(String, i64)>>;
+
+    let (commits_res, static_deps, head_data) = std::thread::scope(|s| {
+        let h_deps = s.spawn(|| {
+            let deps_root = if repo_path.join(".git").exists() {
+                repo_path.to_path_buf()
+            } else {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(repo_path)
+                    .args(["rev-parse", "--show-toplevel"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| repo_path.to_path_buf())
+            };
+            discover_cargo_deps(&deps_root)
+        });
+
+        let h_ls = s.spawn(|| -> Option<(HashSet<String>, Option<HeadLocMap>)> {
+            if mode == HeadlessIndexMode::HistoryForCheckDiff {
+                return None;
+            }
+            let ls_out = Command::new("git")
+                .arg("-C")
+                .arg(repo_path)
+                .args([
+                    "-c",
+                    "core.quotepath=false",
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "HEAD",
+                ])
+                .output()
+                .ok()?;
+            if !ls_out.status.success() {
+                return None;
+            }
+            let head_files: HashSet<String> = ls_out
+                .stdout
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect();
+            let loc_map = if need_head_loc {
+                let canon_root = repo_path.canonicalize().ok();
+                let mut by_mod: HeadLocMap = HashMap::new();
+                if let Some(cr) = canon_root.as_deref() {
+                    let candidates: Vec<&str> = head_files
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|p| {
+                            !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json")
+                        })
+                        .collect();
+                    let loc_workers = 4usize.min(candidates.len().max(1));
+                    let chunk_size = candidates.len().div_ceil(loc_workers).max(1);
+                    let partials: Vec<HeadLocMap> = std::thread::scope(|ls| {
+                        let handles: Vec<_> = candidates
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                ls.spawn(move || {
+                                    let mut local: HeadLocMap = HashMap::new();
+                                    for &p in chunk {
+                                        let Some(bytes) = read_repo_confined_bytes(
+                                            cr,
+                                            &repo_path.join(p),
+                                            crate::cloister::MAX_INPUT_BYTES,
+                                        ) else {
+                                            continue;
+                                        };
+                                        if bytes.contains(&0) {
+                                            continue;
+                                        }
+                                        let lines =
+                                            bytes.iter().filter(|&&b| b == b'\n').count() as i64;
+                                        local
+                                            .entry(module_for_path(p))
+                                            .or_default()
+                                            .push((p.to_string(), lines.max(1)));
+                                    }
+                                    local
+                                })
+                            })
+                            .collect();
+                        handles
+                            .into_iter()
+                            .filter_map(|h| h.join().ok())
+                            .collect()
+                    });
+                    for partial in partials {
+                        for (m, mut entries) in partial {
+                            by_mod.entry(m).or_default().append(&mut entries);
+                        }
+                    }
+                }
+                Some(by_mod)
+            } else {
+                None
+            };
+            Some((head_files, loc_map))
+        });
+
+        let commits = fetch_git_name_status_commits(repo_path, max_commits);
+
+        (
+            commits,
+            h_deps.join().unwrap_or_default(),
+            h_ls.join().ok().flatten(),
+        )
+    });
+
+    let raw_commits = commits_res?;
+    let name = repo_path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| repo_path.display().to_string());
+
+    let mut atlas = build_headless_atlas_from_commits(
+        &name,
+        &repo_path.display().to_string(),
+        raw_commits,
+        need_file_co_changes,
+    );
+    if atlas.frames.is_empty() {
+        return Err("no commits found in repository".into());
+    }
+    atlas.static_deps = static_deps;
+
+    if let Some((head_files, loc_map_opt)) = head_data {
+        if let Some(latest) = atlas.frames.last_mut() {
+            if let Some(mut by_mod) = loc_map_opt {
+                let mut total_loc = 0_i64;
+                for m in &mut latest.modules {
+                    if let Some(mut sorted) = by_mod.remove(&m.name) {
+                        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        m.files = sorted.len() as u32;
+                        m.loc = sorted.iter().map(|(_, l)| *l).sum();
+                        sorted.truncate(24);
+                        m.top_files = sorted;
+                    } else {
+                        m.loc = 0;
+                        m.files = 0;
+                        m.top_files.clear();
+                    }
+                    total_loc += m.loc;
+                }
+                latest.total_loc = total_loc;
+            } else {
+                // Lightweight HEAD presence check (no file reads): mark modules with any
+                // non-lockfile, non-binary HEAD file as alive (`loc > 0`).
+                let mut files_by_mod: HashMap<String, u32> = HashMap::new();
+                for p in &head_files {
+                    if !p.ends_with("Cargo.lock")
+                        && !p.ends_with("package-lock.json")
+                        && !is_likely_binary_ext(p)
+                    {
+                        *files_by_mod.entry(module_for_path(p)).or_insert(0) += 1;
+                    }
+                }
+                for m in &mut latest.modules {
+                    if let Some(&cnt) = files_by_mod.get(&m.name) {
+                        m.files = cnt;
+                        m.loc = cnt as i64;
+                    } else {
+                        m.files = 0;
+                        m.loc = 0;
+                    }
+                }
+            }
+        }
+        if need_file_co_changes {
+            atlas
+                .file_co_changes
+                .retain(|(a, b, _)| head_files.contains(a) && head_files.contains(b));
+        }
+    }
+
+    Ok(atlas)
+}
+
+/// Ultra-lightweight dependency-only `RepoAtlas` builder (zero `git log`, zero HEAD file reads,
+/// zero Voronoi, zero `file_symbols`). Uses only `git rev-parse --show-toplevel`,
+/// `git ls-tree -r --name-only HEAD`, and `discover_cargo_deps`.
+///
+/// Ideal for pure static dependency traversals like `scry-cli fathom`.
+pub fn index_git_repo_deps_only(repo_path: &Path) -> Result<RepoAtlas, String> {
+    let (static_deps, ls_res) = std::thread::scope(|s| {
+        let h_deps = s.spawn(|| {
+            let deps_root = Command::new("git")
+                .arg("-C")
+                .arg(repo_path)
+                .args(["rev-parse", "--show-toplevel"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| repo_path.to_path_buf());
+            discover_cargo_deps(&deps_root)
+        });
+        let ls_out = Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "HEAD",
+            ])
+            .output();
+        (h_deps.join().unwrap_or_default(), ls_out)
+    });
+
+    let ls_out = ls_res.map_err(|e| format!("failed to run git ls-tree: {e}"))?;
+    if !ls_out.status.success() {
+        let err = String::from_utf8_lossy(&ls_out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("git ls-tree exited with {}", ls_out.status)
+        } else {
+            err
+        });
+    }
+
+    let mut mod_counts: BTreeMap<String, u32> = BTreeMap::new();
+    for raw_entry in ls_out.stdout.split(|&b| b == 0) {
+        if raw_entry.is_empty() {
+            continue;
+        }
+        let p = String::from_utf8_lossy(raw_entry);
+        if p.ends_with("Cargo.lock") || p.ends_with("package-lock.json") {
+            continue;
+        }
+        *mod_counts.entry(module_for_path(&p)).or_insert(0) += 1;
+    }
+    for (from, to) in &static_deps {
+        mod_counts.entry(from.clone()).or_insert(1);
+        mod_counts.entry(to.clone()).or_insert(1);
+    }
+
+    let modules: Vec<ModuleSnapshot> = mod_counts
+        .into_iter()
+        .enumerate()
+        .map(|(id, (mname, files))| ModuleSnapshot {
+            id,
+            kind: classify_module(&mname),
+            name: mname,
+            loc: files.max(1) as i64,
+            files,
+            churn: 0,
+            delta_in_commit: 0,
+            touched: false,
+            top_files: Vec::new(),
+        })
+        .collect();
+
+    let name = repo_path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| repo_path.display().to_string());
+
+    let frame = CommitFrame {
+        index: 0,
+        hash: "HEAD".to_string(),
+        timestamp: 0,
+        subject: String::new(),
+        total_loc: modules.iter().map(|m| m.loc).sum(),
+        added: 0,
+        deleted: 0,
+        modules,
+        couplings: Vec::new(),
+    };
+
+    Ok(RepoAtlas {
+        name,
+        path: repo_path.display().to_string(),
+        frames: vec![frame],
+        static_deps,
+        file_symbols: HashMap::new(),
+        file_co_changes: Vec::new(),
+        voronoi_cells: Vec::new(),
+    })
 }
 
 /// Architectural layer (0 = horizon/docs/tests, 1 = foundations, 2 = core & authority, 3 = clients/UI).
@@ -796,6 +2562,14 @@ fn architectural_layer(name: &str, kind: ModuleKind) -> usize {
 /// - **Constellation lines:** Sparse backbone tracing each module's main files into a clean figure.
 /// - **Dependency sightlines:** Real `Cargo.toml` crate dependencies between constellations.
 pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) -> Scene {
+    if !frame.w.is_finite()
+        || !frame.h.is_finite()
+        || frame.w <= 0.0
+        || frame.h <= 0.0
+        || !frame.t.is_finite()
+    {
+        return Scene::default();
+    }
     let mut items = Vec::new();
     let Some(commit) = atlas
         .frames
@@ -861,15 +2635,19 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
 
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
     let mut name_to_id: HashMap<String, usize> = HashMap::new();
+    let mut mod_by_id: HashMap<usize, &ModuleSnapshot> = HashMap::with_capacity(commit.modules.len());
     for m in &commit.modules {
         name_to_id.insert(m.name.clone(), m.id);
+        mod_by_id.insert(m.id, m);
     }
 
     for (layer_idx, mod_ids) in layers.iter().enumerate() {
         let base_y = layer_ys[layer_idx].0;
         let count = mod_ids.len().max(1);
         for (i, &mid) in mod_ids.iter().enumerate() {
-            let m = &commit.modules[mid];
+            let Some(&m) = mod_by_id.get(&mid) else {
+                continue;
+            };
             let frac = if count == 1 {
                 0.5
             } else {
@@ -896,8 +2674,9 @@ pub fn layout_repo_atlas(atlas: &RepoAtlas, camera: &Camera, frame: &RepoFrame) 
         let (Some(&pa), Some(&pb)) = (positions.get(&a_id), positions.get(&b_id)) else {
             continue;
         };
-        let ma = &commit.modules[a_id];
-        let mb = &commit.modules[b_id];
+        let (Some(&ma), Some(&mb)) = (mod_by_id.get(&a_id), mod_by_id.get(&b_id)) else {
+            continue;
+        };
         if ma.loc <= 0 || mb.loc <= 0 {
             continue;
         }
@@ -1181,10 +2960,16 @@ pub fn layout_repo_fly(
 ) -> (Scene, HashMap<usize, [f32; 3]>) {
     let mut items = Vec::new();
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
-    let Some(commit) = atlas
-        .frames
-        .get(frame.commit_idx.min(atlas.frames.len().saturating_sub(1)))
-    else {
+    if !frame.w.is_finite()
+        || !frame.h.is_finite()
+        || frame.w <= 0.0
+        || frame.h <= 0.0
+        || !frame.t.is_finite()
+    {
+        return (Scene::default(), positions);
+    }
+    let commit_idx = frame.commit_idx.min(atlas.frames.len().saturating_sub(1));
+    let Some(commit) = atlas.frames.get(commit_idx) else {
         return (Scene::default(), positions);
     };
     let n = commit.modules.len();
@@ -1241,34 +3026,53 @@ pub fn layout_repo_fly(
 
     // 1. Compute real Tarjan Condensation-DAG depths (Y) and Fiedler vector (X).
     let mut name_to_id: HashMap<String, usize> = HashMap::new();
-    for m in &commit.modules {
+    let mut id_to_dense: HashMap<usize, usize> = HashMap::with_capacity(n);
+    let mut mod_by_id: HashMap<usize, &ModuleSnapshot> = HashMap::with_capacity(n);
+    for (dense, m) in commit.modules.iter().enumerate() {
         name_to_id.insert(m.name.clone(), m.id);
+        id_to_dense.insert(m.id, dense);
+        mod_by_id.insert(m.id, m);
     }
     let mut dep_edges: Vec<(usize, usize)> = Vec::new();
+    let mut dense_dep_edges: Vec<(usize, usize)> = Vec::new();
     let mut weighted_edges: Vec<(usize, usize, f32)> = Vec::new();
     for (from, to) in &atlas.static_deps {
         if let (Some(&u), Some(&v)) = (name_to_id.get(from), name_to_id.get(to)) {
             dep_edges.push((u, v));
-            weighted_edges.push((u, v, 3.0));
+            if let (Some(&du), Some(&dv)) = (id_to_dense.get(&u), id_to_dense.get(&v)) {
+                dense_dep_edges.push((du, dv));
+                weighted_edges.push((du, dv, 3.0));
+            }
         }
     }
     for c in &commit.couplings {
-        weighted_edges.push((c.a, c.b, (c.weight as f32).ln().max(0.5)));
+        if let (Some(&da), Some(&db)) = (id_to_dense.get(&c.a), id_to_dense.get(&c.b)) {
+            weighted_edges.push((da, db, (c.weight as f32).ln().max(0.5)));
+        }
     }
 
-    let dag_y = condensation_dag_depths(n, &dep_edges);
+    let dag_y = condensation_dag_depths(n, &dense_dep_edges);
     let blast_rep = frame
         .blast_source
-        .map(|src| compute_repo_blast_radius(atlas, frame.commit_idx, src));
+        .map(|src| compute_repo_blast_radius(atlas, commit_idx, src));
     let (fiedler_x, spectral_z) = spectral_v2_v3(n, &weighted_edges);
-    let morph = frame.morph.clamp(0.0, 1.0);
+    let morph = if frame.morph.is_finite() {
+        frame.morph.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cell_by_uid: HashMap<u64, &VoronoiCell> = atlas
+        .voronoi_cells
+        .iter()
+        .map(|c| (c.uid, c))
+        .collect();
 
     // True 3D Spectral Constellation: X = Fiedler v2, Y = DAG Depth, Z = Spectral v3,
     // smoothly morphing up off the Voronoi floor (`morph: 0.0 -> 1.0`) when pressing `M`!
-    for m in &commit.modules {
-        let fx = fiedler_x[m.id];
-        let fz = spectral_z[m.id];
-        let dy = dag_y[m.id];
+    for (dense, m) in commit.modules.iter().enumerate() {
+        let fx = fiedler_x[dense];
+        let fz = spectral_z[dense];
+        let dy = dag_y[dense];
         // Use architectural fallback if a module has zero static Cargo edges (e.g. `book`, `examples`).
         let y_norm = if dep_edges.iter().any(|&(u, v)| u == m.id || v == m.id) {
             0.22 + dy * 0.78
@@ -1282,16 +3086,23 @@ pub fn layout_repo_fly(
             (PLAIN_Y + 210.0) + y_norm * 920.0
         };
         let cz_cloud = fz * 680.0 + ((m.id as f32 * 2.399).cos()) * 90.0;
-        let (x, y, z) = if morph < 0.999 && m.id < atlas.voronoi_cells.len() {
-            let vc = &atlas.voronoi_cells[m.id];
-            let vx = vc.centroid[0] as f32;
-            let vy = PLAIN_Y + 60.0;
-            let vz = vc.centroid[1] as f32;
-            (
-                vx + (cx_cloud - vx) * morph,
-                vy + (cy_cloud - vy) * morph,
-                vz + (cz_cloud - vz) * morph,
-            )
+        let cell_opt = cell_by_uid
+            .get(&crate::voronoi::path_uid(&m.name))
+            .copied()
+            .or_else(|| atlas.voronoi_cells.get(dense));
+        let (x, y, z) = if morph < 0.999 {
+            if let Some(vc) = cell_opt {
+                let vx = vc.centroid[0] as f32;
+                let vy = PLAIN_Y + 60.0;
+                let vz = vc.centroid[1] as f32;
+                (
+                    vx + (cx_cloud - vx) * morph,
+                    vy + (cy_cloud - vy) * morph,
+                    vz + (cz_cloud - vz) * morph,
+                )
+            } else {
+                (cx_cloud, cy_cloud, cz_cloud)
+            }
         } else {
             (cx_cloud, cy_cloud, cz_cloud)
         };
@@ -1338,25 +3149,25 @@ pub fn layout_repo_fly(
     }
 
     // Compute per-module freshness patina `p in [0, 1]` from how recently it was touched in 4D history.
-    let mut last_touched: Vec<Option<usize>> = vec![None; n];
-    let window_start = frame.commit_idx.saturating_sub(24);
+    let mut last_touched: HashMap<usize, usize> = HashMap::new();
+    let window_start = commit_idx.saturating_sub(24);
     for (ci, f) in atlas
         .frames
         .iter()
         .enumerate()
-        .take(frame.commit_idx + 1)
+        .take(commit_idx.saturating_add(1))
         .skip(window_start)
     {
         for m in &f.modules {
-            if m.touched && m.id < n {
-                last_touched[m.id] = Some(ci);
+            if m.touched {
+                last_touched.insert(m.id, ci);
             }
         }
     }
     let patina_of = |id: usize| -> f32 {
-        match last_touched[id] {
+        match last_touched.get(&id).copied() {
             Some(ci) => {
-                let age = frame.commit_idx.saturating_sub(ci) as f32;
+                let age = commit_idx.saturating_sub(ci) as f32;
                 (1.0 - age / 24.0).clamp(0.08, 1.0)
             }
             None => 0.06,
@@ -1370,8 +3181,9 @@ pub fn layout_repo_fly(
         let (Some(&pa), Some(&pb)) = (positions.get(&u), positions.get(&v)) else {
             continue;
         };
-        let ma = &commit.modules[u];
-        let mb = &commit.modules[v];
+        let (Some(&ma), Some(&mb)) = (mod_by_id.get(&u), mod_by_id.get(&v)) else {
+            continue;
+        };
         if ma.loc <= 0 || mb.loc <= 0 {
             continue;
         }
@@ -1498,7 +3310,9 @@ pub fn layout_repo_fly(
     projected_mods.sort_by(|a, b| a.1.depth.total_cmp(&b.1.depth));
 
     for (mid, proj) in &projected_mods {
-        let m = &commit.modules[*mid];
+        let Some(&m) = mod_by_id.get(mid) else {
+            continue;
+        };
         let pos = positions[&m.id];
         let patina = patina_of(m.id);
         let is_focused = frame.focused == Some(m.id);
@@ -1604,7 +3418,7 @@ pub fn layout_repo_fly(
     //    with 2D screen-space collision culling so cards and signatures never overlap!
     if let Some(uid) = unfold_id {
         if let Some((_, proj)) = projected_mods.iter().find(|(id, _)| *id == uid) {
-            let m = &commit.modules[uid];
+            if let Some(&m) = mod_by_id.get(&uid) {
             if m.loc > 0 {
                 let pos = positions[&m.id];
                 let patina = patina_of(m.id);
@@ -1705,6 +3519,7 @@ pub fn layout_repo_fly(
                     });
                 }
             }
+            }
         }
     }
 
@@ -1718,8 +3533,8 @@ pub fn layout_repo_fly(
 
     let mut ranked: Vec<(usize, f32, [f32; 2])> = projected_mods
         .iter()
-        .map(|&(mid, proj)| {
-            let m = &commit.modules[mid];
+        .filter_map(|&(mid, proj)| {
+            let m = *mod_by_id.get(&mid)?;
             let patina = patina_of(mid);
             let is_focused = frame.focused == Some(mid);
             let mut worth = (m.loc.max(1) as f32).ln() * 14.0 + patina * 140.0;
@@ -1732,14 +3547,16 @@ pub fn layout_repo_fly(
             if boundary.prev_rank.contains_key(&(mid as u64)) {
                 worth *= 1.15;
             }
-            (mid, worth, [proj.x, proj.y])
+            Some((mid, worth, [proj.x, proj.y]))
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     let max_per_rail = (((frame.h - 110.0) / 28.0).floor() as usize).clamp(4, 15);
     for (mid, worth, anchor) in ranked {
-        let m = &commit.modules[mid];
+        let Some(&m) = mod_by_id.get(&mid) else {
+            continue;
+        };
         let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
         let bucket = match side {
             RailSide::Left => &mut left_rail,
@@ -1844,10 +3661,16 @@ pub fn layout_repo_vitrification(
 ) -> (Scene, HashMap<usize, [f32; 3]>) {
     let mut items = Vec::new();
     let mut positions: HashMap<usize, [f32; 3]> = HashMap::new();
-    let Some(commit) = atlas
-        .frames
-        .get(frame.commit_idx.min(atlas.frames.len().saturating_sub(1)))
-    else {
+    if !frame.w.is_finite()
+        || !frame.h.is_finite()
+        || frame.w <= 0.0
+        || frame.h <= 0.0
+        || !frame.t.is_finite()
+    {
+        return (Scene::default(), positions);
+    }
+    let commit_idx = frame.commit_idx.min(atlas.frames.len().saturating_sub(1));
+    let Some(commit) = atlas.frames.get(commit_idx) else {
         return (Scene::default(), positions);
     };
     let n = commit.modules.len();
@@ -1857,47 +3680,66 @@ pub fn layout_repo_vitrification(
 
     // 1. Static dependency graph + Condensation DAG depths (boosts prism extrusion height).
     let mut name_to_id: HashMap<String, usize> = HashMap::new();
-    for m in &commit.modules {
+    let mut id_to_dense: HashMap<usize, usize> = HashMap::with_capacity(n);
+    let mut mod_by_id: HashMap<usize, &ModuleSnapshot> = HashMap::with_capacity(n);
+    for (dense, m) in commit.modules.iter().enumerate() {
         name_to_id.insert(m.name.clone(), m.id);
+        id_to_dense.insert(m.id, dense);
+        mod_by_id.insert(m.id, m);
     }
     let mut dep_edges: Vec<(usize, usize)> = Vec::new();
+    let mut dense_dep_edges: Vec<(usize, usize)> = Vec::new();
     let mut static_pairs: HashSet<(usize, usize)> = HashSet::new();
     for (from, to) in &atlas.static_deps {
         if let (Some(&u), Some(&v)) = (name_to_id.get(from), name_to_id.get(to)) {
             dep_edges.push((u, v));
             static_pairs.insert((u.min(v), u.max(v)));
+            if let (Some(&du), Some(&dv)) = (id_to_dense.get(&u), id_to_dense.get(&v)) {
+                dense_dep_edges.push((du, dv));
+            }
         }
     }
-    let dag_y = condensation_dag_depths(n, &dep_edges);
+    let dag_y = condensation_dag_depths(n, &dense_dep_edges);
     let blast_rep = frame
         .blast_source
-        .map(|src| compute_repo_blast_radius(atlas, frame.commit_idx, src));
+        .map(|src| compute_repo_blast_radius(atlas, commit_idx, src));
 
     // 2. Log-scale freshness patina across the last 24 commits.
-    let mut last_touched: Vec<Option<usize>> = vec![None; n];
-    let window_start = frame.commit_idx.saturating_sub(24);
+    let mut last_touched: HashMap<usize, usize> = HashMap::new();
+    let window_start = commit_idx.saturating_sub(24);
     for (ci, f) in atlas
         .frames
         .iter()
         .enumerate()
-        .take(frame.commit_idx + 1)
+        .take(commit_idx.saturating_add(1))
         .skip(window_start)
     {
         for m in &f.modules {
-            if m.touched && m.id < n {
-                last_touched[m.id] = Some(ci);
+            if m.touched {
+                last_touched.insert(m.id, ci);
             }
         }
     }
     let patina_of = |id: usize| -> f32 {
-        match last_touched[id] {
+        match last_touched.get(&id).copied() {
             Some(ci) => {
-                let dt = frame.commit_idx.saturating_sub(ci) as f32;
+                let dt = commit_idx.saturating_sub(ci) as f32;
                 // Log-time cooling law: fresh = 1.0, decays smoothly over 4 orders of age.
                 (1.0 / (1.0 + 0.65 * (1.0 + dt).ln())).clamp(0.06, 1.0)
             }
             None => 0.05,
         }
+    };
+    let cell_by_uid: HashMap<u64, &VoronoiCell> = atlas
+        .voronoi_cells
+        .iter()
+        .map(|c| (c.uid, c))
+        .collect();
+    let cell_for = |m: &ModuleSnapshot, dense: usize| -> Option<&VoronoiCell> {
+        cell_by_uid
+            .get(&crate::voronoi::path_uid(&m.name))
+            .copied()
+            .or_else(|| atlas.voronoi_cells.get(dense))
     };
 
     // 3. Extruded 2.5D Voronoi Basalt Prisms (+ Recursive Interior Voronoi Unboxing on Focused Crate!).
@@ -1912,8 +3754,10 @@ pub fn layout_repo_vitrification(
     }
     let mut prism_tops_2d: HashMap<usize, [f32; 2]> = HashMap::new();
     let mut unboxed_files: Vec<UnboxedFile> = Vec::new();
-    for m in &commit.modules {
-        let cell = &atlas.voronoi_cells[m.id];
+    for (dense, m) in commit.modules.iter().enumerate() {
+        let Some(cell) = cell_for(m, dense) else {
+            continue;
+        };
         if cell.polygon.len() < 3 {
             continue;
         }
@@ -1926,7 +3770,7 @@ pub fn layout_repo_vitrification(
         let height = if m.loc <= 0 {
             4.0_f32 // Extinct fossil lot recessed into the obsidian floor
         } else {
-            let base = 26.0 + (m.loc as f32).max(1.0).ln() * 24.0 + dag_y[m.id] * 80.0;
+            let base = 26.0 + (m.loc as f32).max(1.0).ln() * 24.0 + dag_y[dense] * 80.0;
             base + if m.touched { 38.0 } else { 0.0 } + if is_focused { 24.0 } else { 0.0 }
         };
 
@@ -2780,6 +4624,7 @@ pub fn layout_repo_vitrification(
 
             // 3c. Intra-crate `use crate::...` local dependency arches inside the courtyard!
             let root = Path::new(&atlas.path);
+            let canon_root = root.canonicalize().ok();
             let mut intra_edges: HashSet<(String, String)> = HashSet::new();
             for (rel_path, _) in &files {
                 if !rel_path.ends_with(".rs") {
@@ -2788,7 +4633,13 @@ pub fn layout_repo_vitrification(
                 let Some(src_stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                let Ok(src_text) = std::fs::read_to_string(root.join(rel_path)) else {
+                let Some(src_text) = canon_root.as_deref().and_then(|cr| {
+                    read_repo_confined_string(
+                        cr,
+                        &root.join(rel_path),
+                        crate::cloister::MAX_INPUT_BYTES,
+                    )
+                }) else {
                     continue;
                 };
                 for line in src_text.lines().take(260) {
@@ -2874,7 +4725,12 @@ pub fn layout_repo_vitrification(
         if unboxed_id != Some(mid) {
             return base;
         }
-        let cell = &atlas.voronoi_cells[mid];
+        let Some(cell) = mod_by_id
+            .get(&mid)
+            .and_then(|m| id_to_dense.get(&mid).and_then(|&d| cell_for(m, d)))
+        else {
+            return base;
+        };
         let cx = cell.centroid[0] as f32;
         let cz = cell.centroid[1] as f32;
         let dx = peer[0] - cx;
@@ -2915,8 +4771,9 @@ pub fn layout_repo_vitrification(
         };
         let pa = anchor_for(u, pb_raw);
         let pb = anchor_for(v, pa_raw);
-        let ma = &commit.modules[u];
-        let mb = &commit.modules[v];
+        let (Some(&ma), Some(&mb)) = (mod_by_id.get(&u), mod_by_id.get(&v)) else {
+            continue;
+        };
         if ma.loc <= 0 || mb.loc <= 0 {
             continue;
         }
@@ -3021,7 +4878,9 @@ pub fn layout_repo_vitrification(
         };
         let pa = anchor_for(c.a, pb_raw);
         let pb = anchor_for(c.b, pa_raw);
-        if commit.modules[c.a].loc <= 0 || commit.modules[c.b].loc <= 0 {
+        if mod_by_id.get(&c.a).is_none_or(|m| m.loc <= 0)
+            || mod_by_id.get(&c.b).is_none_or(|m| m.loc <= 0)
+        {
             continue;
         }
         let is_focused = frame.focused == Some(c.a) || frame.focused == Some(c.b);
@@ -3146,7 +5005,9 @@ pub fn layout_repo_vitrification(
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         for (mid, worth) in ranked {
-            let m = &commit.modules[mid];
+            let Some(&m) = mod_by_id.get(&mid) else {
+                continue;
+            };
             let anchor = prism_tops_2d[&mid];
             let side = boundary.assign_side(mid as u64, anchor[0], frame.w);
             let bucket = match side {

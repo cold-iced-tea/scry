@@ -17,8 +17,62 @@ use crate::voronoi::{path_uid, polygon_area_centroid, solve_voronoi_level, Power
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type HouseCellsCache = HashMap<(String, usize, u64), Arc<Vec<VoronoiCell>>>;
-type HouseBlueprintCache = HashMap<(String, u64), Arc<HouseBlueprint>>;
+type HouseCellsCache = HashMap<(String, usize, u64, u64), Arc<Vec<VoronoiCell>>>;
+type HouseBlueprintCache = HashMap<(String, String, u64, Option<i128>, u64), Arc<HouseBlueprint>>;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fnv1a_update(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn fnv1a_str(h: u64, s: &str) -> u64 {
+    let h = fnv1a_update(h, &(s.len() as u64).to_le_bytes());
+    fnv1a_update(h, s.as_bytes())
+}
+
+fn blueprint_layout_hash(bp: &HouseBlueprint) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h = fnv1a_str(h, &bp.rel_path);
+    h = fnv1a_update(h, &(bp.wings.len() as u64).to_le_bytes());
+    for w in &bp.wings {
+        h = fnv1a_str(h, w);
+    }
+    h = fnv1a_update(h, &(bp.rooms.len() as u64).to_le_bytes());
+    for r in &bp.rooms {
+        h = fnv1a_update(h, &(r.id as u64).to_le_bytes());
+        h = fnv1a_str(h, &r.name);
+        h = fnv1a_str(h, &r.wing);
+        let kind_byte = match r.kind {
+            RoomKind::DataVault => 0u8,
+            RoomKind::PubDoor => 1u8,
+            RoomKind::Helper => 2u8,
+            RoomKind::Closet => 3u8,
+            RoomKind::TestAnnex => 4u8,
+        };
+        h = fnv1a_update(h, &[kind_byte, u8::from(r.is_pub), r.partition as u8]);
+        h = fnv1a_update(h, &(r.line_start as u64).to_le_bytes());
+        h = fnv1a_update(h, &(r.line_end as u64).to_le_bytes());
+        h = fnv1a_update(h, &(r.loc as u64).to_le_bytes());
+        let fiedler_bits = if r.fiedler.is_finite() {
+            if r.fiedler == 0.0 {
+                0.0_f32.to_bits()
+            } else {
+                r.fiedler.to_bits()
+            }
+        } else {
+            u32::MAX
+        };
+        h = fnv1a_update(h, &fiedler_bits.to_le_bytes());
+    }
+    h
+}
 
 /// Process-wide cache of solved LOD 2 room Voronoi polygons so 60 FPS orbiting
 /// performs zero iterative Voronoi solves.
@@ -28,11 +82,23 @@ pub fn cached_house_cells(
 ) -> Arc<Vec<VoronoiCell>> {
     static CELLS: OnceLock<Mutex<HouseCellsCache>> = OnceLock::new();
     let mut ph: u64 = 0xcbf2_9ce4_8422_2325;
+    ph = fnv1a_update(ph, &(room_inset.len() as u64).to_le_bytes());
     for &[x, z] in room_inset {
-        ph ^= (x.to_bits() >> 12) ^ (z.to_bits() >> 12);
-        ph = ph.wrapping_mul(0x0000_0100_0000_01b3);
+        let xb = if x.is_finite() {
+            if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() }
+        } else {
+            u64::MAX
+        };
+        let zb = if z.is_finite() {
+            if z == 0.0 { 0.0_f64.to_bits() } else { z.to_bits() }
+        } else {
+            u64::MAX
+        };
+        ph = fnv1a_update(ph, &xb.to_le_bytes());
+        ph = fnv1a_update(ph, &zb.to_le_bytes());
     }
-    let key = (bp.rel_path.clone(), bp.rooms.len(), ph);
+    let bh = blueprint_layout_hash(bp);
+    let key = (bp.rel_path.clone(), bp.rooms.len(), bh, ph);
     let map = CELLS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = map.lock() {
         if let Some(hit) = guard.get(&key) {
@@ -50,19 +116,161 @@ pub fn cached_house_cells(
     solved
 }
 
-/// Process-wide cache of parsed `HouseBlueprint`s keyed by `(full_path, byte_len)`
-/// so 60 FPS camera orbiting does zero disk I/O and zero re-parsing.
+fn mtime_signed_nanos(meta: &std::fs::Metadata) -> Option<i128> {
+    let modified = meta.modified().ok()?;
+    match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i128::try_from(d.as_nanos()).ok(),
+        Err(e) => i128::try_from(e.duration().as_nanos()).ok().map(|n| -n),
+    }
+}
+
+fn has_symlink_ancestor_or_leaf(path: &std::path::Path) -> bool {
+    let mut prefix = std::path::PathBuf::new();
+    for comp in path.components() {
+        prefix.push(comp.as_os_str());
+        if matches!(
+            comp,
+            std::path::Component::RootDir | std::path::Component::Prefix(_)
+        ) {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if prefix == std::path::Path::new("/var") || prefix == std::path::Path::new("/tmp") {
+            continue;
+        }
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return true;
+                }
+            }
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn open_regular_nofollow(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "riscv32",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
+    const OPEN_FLAGS: i32 = 0o400000 | 0o4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "arm")
+    ))]
+    const OPEN_FLAGS: i32 = 0o100000 | 0o4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "riscv32",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+            target_arch = "aarch64",
+            target_arch = "arm"
+        ))
+    ))]
+    const OPEN_FLAGS: i32 = 0o400000 | 0o4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    const OPEN_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    const OPEN_FLAGS: i32 = 0;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(path)
+        .ok()
+}
+
+#[cfg(not(unix))]
+fn open_regular_nofollow(path: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::File::open(path).ok()
+}
+
+/// Process-wide cache of parsed `HouseBlueprint`s keyed by
+/// `(full_path, rel_path, byte_len, signed_mtime_nanos, content_hash)` with ancestor symlink
+/// verification, `O_NOFOLLOW | O_NONBLOCK` open, fd `(dev, ino)` verification, and bounded
+/// regular-file reads so same-length edits and distinct `rel_path` views invalidate cleanly
+/// and symlinks/special/oversized files fail closed.
 pub fn cached_rust_house(full_path: &std::path::Path, rel_path: &str) -> Option<Arc<HouseBlueprint>> {
     static CACHE: OnceLock<Mutex<HouseBlueprintCache>> = OnceLock::new();
-    let meta = std::fs::metadata(full_path).ok()?;
-    let key = (full_path.display().to_string(), meta.len());
+    if has_symlink_ancestor_or_leaf(full_path) {
+        return None;
+    }
+    let sym_meta = std::fs::symlink_metadata(full_path).ok()?;
+    if !sym_meta.file_type().is_file() || sym_meta.len() > crate::cloister::MAX_INPUT_BYTES {
+        return None;
+    }
+    let file = open_regular_nofollow(full_path)?;
+    let open_meta = file.metadata().ok()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > crate::cloister::MAX_INPUT_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != sym_meta.dev() || open_meta.ino() != sym_meta.ino() {
+            return None;
+        }
+    }
+    if has_symlink_ancestor_or_leaf(full_path) {
+        return None;
+    }
+    let mtime_nanos = mtime_signed_nanos(&open_meta);
+    let txt = crate::cloister::read_bounded_reader(
+        file,
+        &full_path.display().to_string(),
+        crate::cloister::MAX_INPUT_BYTES,
+    )
+    .ok()?;
+    let content_hash = fnv1a_64(txt.as_bytes());
+    let key = (
+        full_path.display().to_string(),
+        rel_path.to_string(),
+        txt.len() as u64,
+        mtime_nanos,
+        content_hash,
+    );
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = map.lock() {
         if let Some(hit) = guard.get(&key) {
             return Some(Arc::clone(hit));
         }
     }
-    let txt = std::fs::read_to_string(full_path).ok()?;
     let bp = Arc::new(parse_rust_house(rel_path, &txt));
     if let Ok(mut guard) = map.lock() {
         if guard.len() > 64 {
@@ -171,29 +379,153 @@ struct RawItem {
     body: String,
 }
 
-/// Strip `//` line comments and double-quoted string literals from a single line
-/// so brace counting and keyword/hazard scanning never misfire on strings/comments.
-fn strip_line_noise(line: &str) -> String {
-    let bytes = line.as_bytes();
+#[derive(Debug, Clone, Copy, Default)]
+struct NoiseState {
+    block_comment_depth: usize,
+    raw_string_hashes: Option<usize>,
+    in_double_str: bool,
+}
+
+fn match_raw_string_start(chars: &[char], i: usize) -> Option<(usize, usize)> {
+    if i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_') {
+        return None;
+    }
+    let mut j = i;
+    if matches!(chars[j], 'b' | 'c') && chars.get(j + 1) == Some(&'r') {
+        j += 2;
+    } else if chars[j] == 'r' {
+        j += 1;
+    } else {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while chars.get(j + hashes) == Some(&'#') {
+        hashes += 1;
+    }
+    if chars.get(j + hashes) == Some(&'"') {
+        Some((j + hashes + 1 - i, hashes))
+    } else {
+        None
+    }
+}
+
+fn match_char_literal_end(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'\'') {
+        return None;
+    }
+    match chars.get(i + 1) {
+        Some('\\') => {
+            // Escaped char literal: '\'', '\\', '\"', '\n', '\x7f', '\u{10FFFF}'
+            let max_end = (i + 12).min(chars.len());
+            let mut k = i + 3;
+            while k < max_end {
+                if chars[k] == '\'' {
+                    return Some(k + 1);
+                }
+                k += 1;
+            }
+            None
+        }
+        Some(&c) if c != '\'' => {
+            if chars.get(i + 2) == Some(&'\'') {
+                Some(i + 3)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Strip `//` line comments, nested `/* ... */` block comments, double-quoted strings,
+/// raw strings (`r#*"..."#*`), and char literals (`'...'`) while carrying multi-line
+/// block-comment and raw-string state across lines.
+fn strip_line_noise_with_state(line: &str, state: &mut NoiseState) -> String {
+    let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    let mut in_str = false;
-    while i < bytes.len() {
-        if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+    let mut i = 0usize;
+    let mut escape = false;
+
+    while i < chars.len() {
+        if state.block_comment_depth > 0 {
+            if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                state.block_comment_depth += 1;
+                i += 2;
+            } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                state.block_comment_depth -= 1;
+                i += 2;
+                if state.block_comment_depth == 0 {
+                    out.push(' ');
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if let Some(hashes) = state.raw_string_hashes {
+            if chars[i] == '"'
+                && (0..hashes).all(|off| chars.get(i + 1 + off) == Some(&'#'))
+            {
+                state.raw_string_hashes = None;
+                i += 1 + hashes;
+                out.push(' ');
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if state.in_double_str {
+            if escape {
+                escape = false;
+            } else if chars[i] == '\\' {
+                escape = true;
+            } else if chars[i] == '"' {
+                state.in_double_str = false;
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'/') {
             break;
         }
-        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
-            in_str = !in_str;
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            state.block_comment_depth = 1;
+            i += 2;
+            continue;
+        }
+        if let Some((prefix_len, hashes)) = match_raw_string_start(&chars, i) {
+            state.raw_string_hashes = Some(hashes);
+            out.push(' ');
+            i += prefix_len;
+            continue;
+        }
+        if chars[i] == '"' {
+            state.in_double_str = true;
             out.push(' ');
             i += 1;
             continue;
         }
-        if !in_str {
-            out.push(bytes[i] as char);
+        if chars[i] == '\'' {
+            if let Some(next_i) = match_char_literal_end(&chars, i) {
+                out.push(' ');
+                i = next_i;
+                continue;
+            }
         }
+        out.push(chars[i]);
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+fn strip_line_noise(line: &str) -> String {
+    let mut state = NoiseState::default();
+    strip_line_noise_with_state(line, &mut state)
 }
 
 fn count_braces(clean: &str) -> (i32, i32) {
@@ -305,10 +637,11 @@ fn scan_raw_items(src: &str) -> Vec<RawItem> {
     let mut current_impl: Option<(String, i32)> = None; // (wing_name, body_depth)
     let mut active_item: Option<(RawItem, i32)> = None; // (item, end_depth_threshold)
     let mut pending_cfg_test = false;
+    let mut noise_state = NoiseState::default();
 
     for (idx, &raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
-        let clean = strip_line_noise(raw_line);
+        let clean = strip_line_noise_with_state(raw_line, &mut noise_state);
         let t = clean.trim();
         let (open, close) = count_braces(&clean);
 
@@ -459,8 +792,9 @@ fn scan_raw_items(src: &str) -> Vec<RawItem> {
                         let mut end_l = line_no;
                         let mut b_depth = 0i32;
                         let mut saw_open = false;
+                        let mut la_state = noise_state;
                         for (off, &nl) in lines.iter().enumerate().skip(idx + 1) {
-                            let nc = strip_line_noise(nl);
+                            let nc = strip_line_noise_with_state(nl, &mut la_state);
                             let (no, nc_c) = count_braces(&nc);
                             if no > 0 {
                                 saw_open = true;
@@ -479,8 +813,10 @@ fn scan_raw_items(src: &str) -> Vec<RawItem> {
                             // Let normal brace tracking consume it by keeping active_item if `{` is on next lines
                             // Simpler: record body slice directly and skip via active_item only when `{` was on this line.
                             item.line_end = end_l;
+                            let mut body_state = noise_state;
                             for &nl in &lines[idx + 1..end_l] {
-                                item.body.push_str(&strip_line_noise(nl));
+                                item.body
+                                    .push_str(&strip_line_noise_with_state(nl, &mut body_state));
                                 item.body.push('\n');
                             }
                         }
@@ -875,10 +1211,21 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
 /// - `Test Annex` tucked along the back wall (`-Z` edge), capped at <=18% of floor area.
 /// - Area weight = `LOC^0.75`.
 pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<PowerSite> {
-    if bp.rooms.is_empty() || file_poly.len() < 3 {
+    if bp.rooms.is_empty()
+        || file_poly.len() < 3
+        || file_poly
+            .iter()
+            .any(|p| !p[0].is_finite() || !p[1].is_finite())
+    {
         return Vec::new();
     }
     let (parent_area, center) = polygon_area_centroid(file_poly);
+    if !parent_area.is_finite()
+        || !center[0].is_finite()
+        || !center[1].is_finite()
+    {
+        return Vec::new();
+    }
     let (mut min_x, mut max_x, mut min_z, mut max_z) =
         (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for &[x, z] in file_poly {
@@ -887,8 +1234,13 @@ pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<Powe
         min_z = min_z.min(z);
         max_z = max_z.max(z);
     }
-    let rx = ((max_x - min_x) * 0.45).max(4.0);
-    let rz = ((max_z - min_z) * 0.45).max(4.0);
+    let span_x = max_x - min_x;
+    let span_z = max_z - min_z;
+    if !span_x.is_finite() || !span_z.is_finite() {
+        return Vec::new();
+    }
+    let rx = (span_x * 0.45).max(4.0);
+    let rz = (span_z * 0.45).max(4.0);
 
     // Wing angular sectors (excluding Test Annex which always sits at the back wall).
     let runtime_wings: Vec<&String> = bp
@@ -941,12 +1293,17 @@ pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<Powe
     for (i, r) in bp.rooms.iter().enumerate() {
         by_wing.entry(r.wing.as_str()).or_default().push(i);
     }
+    let sanitize_fiedler = |f: f32| -> f32 {
+        if f.is_finite() {
+            f
+        } else {
+            0.0
+        }
+    };
     for list in by_wing.values_mut() {
         list.sort_by(|&a, &b| {
-            bp.rooms[a]
-                .fiedler
-                .partial_cmp(&bp.rooms[b].fiedler)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            sanitize_fiedler(bp.rooms[a].fiedler)
+                .total_cmp(&sanitize_fiedler(bp.rooms[b].fiedler))
                 .then_with(|| bp.rooms[a].name.cmp(&bp.rooms[b].name))
         });
     }
@@ -954,17 +1311,23 @@ pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<Powe
     let mut sites = Vec::with_capacity(bp.rooms.len());
     for (i, r) in bp.rooms.iter().enumerate() {
         let pos = if r.kind == RoomKind::TestAnnex {
-            let group = &by_wing["Test Annex"];
-            let rank = group.iter().position(|&x| x == i).unwrap_or(0);
-            let frac = (rank as f64 + 0.5) / (group.len().max(1) as f64);
+            let group = by_wing
+                .get("Test Annex")
+                .or_else(|| by_wing.get(r.wing.as_str()));
+            let (rank, group_len) = group
+                .map(|g| (g.iter().position(|&x| x == i).unwrap_or(0), g.len().max(1)))
+                .unwrap_or((0, 1));
+            let frac = (rank as f64 + 0.5) / (group_len as f64);
             [
                 center[0] + (frac - 0.5) * rx * 1.15,
                 center[1] - rz * 0.78,
             ]
         } else {
             let wi = *wing_idx.get(r.wing.as_str()).unwrap_or(&0);
-            let group = &by_wing[r.wing.as_str()];
-            let rank = group.iter().position(|&x| x == i).unwrap_or(0);
+            let group = by_wing.get(r.wing.as_str());
+            let (rank, group_len) = group
+                .map(|g| (g.iter().position(|&x| x == i).unwrap_or(0), g.len().max(1)))
+                .unwrap_or((0, 1));
             let has_annex = by_wing.contains_key("Test Annex");
             let span = if has_annex {
                 std::f64::consts::TAU * 0.78
@@ -973,13 +1336,14 @@ pub fn seed_house_sites(bp: &HouseBlueprint, file_poly: &[[f64; 2]]) -> Vec<Powe
             };
             let sector = span / n_wings as f64;
             let base_angle = -std::f64::consts::FRAC_PI_2 + 0.35 + wi as f64 * sector;
-            let local_frac = (rank as f64 + 0.5) / (group.len().max(1) as f64);
+            let local_frac = (rank as f64 + 0.5) / (group_len as f64);
             let angle = base_angle + (local_frac - 0.5) * sector * 0.85;
+            let fiedler_clean = f64::from(sanitize_fiedler(r.fiedler));
             let radius = match r.kind {
                 RoomKind::PubDoor => 0.78,
                 RoomKind::DataVault if r.is_pub => 0.72,
                 RoomKind::DataVault => 0.42,
-                RoomKind::Helper => 0.44 + (r.fiedler as f64 * 0.14).clamp(-0.14, 0.14),
+                RoomKind::Helper => 0.44 + (fiedler_clean * 0.14).clamp(-0.14, 0.14),
                 RoomKind::Closet => 0.28,
                 RoomKind::TestAnnex => 0.78,
             };
@@ -1076,5 +1440,180 @@ mod tests {
         assert!(bp.untested_pub_doors.iter().any(|s| s == "standalone_entry"));
         // Split seam computed
         assert!(bp.split_seam.is_some());
+    }
+
+    #[test]
+    fn bb_r5_0003_cached_rust_house_invalidates_on_same_length_edit() {
+        let dir = std::env::temp_dir().join(format!(
+            "scry-house-samelen-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.rs");
+
+        // Exact same byte length (80 bytes each), different function name & hazard state.
+        let v1 = "pub fn alpha_one(x: Option<i32>) -> i32 {\n    let _ = x;\n    if true { 1 } else { 0 }\n}\n";
+        let v2 = "pub fn alpha_two(x: Option<i32>) -> i32 {\n    x.unwrap()\n    /* padded to same len */\n}\n";
+        assert_eq!(v1.len(), v2.len(), "test requires identical byte lengths");
+
+        std::fs::write(&file, v1).unwrap();
+        let bp1 = cached_rust_house(&file, "sample.rs").expect("v1 must parse");
+        assert!(bp1.rooms.iter().any(|r| r.name == "alpha_one" && !r.has_hazard));
+
+        std::fs::write(&file, v2).unwrap();
+        let bp2 = cached_rust_house(&file, "sample.rs").expect("v2 must parse");
+        assert!(
+            bp2.rooms.iter().any(|r| r.name == "alpha_two" && r.has_hazard),
+            "same-length edit must invalidate cache and re-parse, got rooms: {:?}",
+            bp2.rooms
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bb_r5_0003_cached_rust_house_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "scry-house-symlink-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.rs");
+        let link = dir.join("link.rs");
+        std::fs::write(&target, "pub fn real_fn() -> i32 { 1 }\n").unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(
+            cached_rust_house(&link, "link.rs").is_none(),
+            "cached_rust_house must refuse symlinks"
+        );
+        assert!(cached_rust_house(&target, "real.rs").is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bb_r5_0003_strip_line_noise_handles_char_literals_raw_strings_and_nested_block_comments() {
+        // 1. Char literal '"' must NOT flip in_str and swallow braces/code.
+        let cleaned_char = strip_line_noise(r#"let q = '"'; fn f() { Some(1).unwrap() }"#);
+        assert!(
+            cleaned_char.contains("fn f() { Some(1).unwrap() }"),
+            "char literal '\"' desynced strip_line_noise: `{cleaned_char}`"
+        );
+        // Lifetimes must remain intact.
+        let cleaned_lt = strip_line_noise("pub fn borrow<'a>(s: &'a str) -> &'a str { s }");
+        assert!(cleaned_lt.contains("'a") && cleaned_lt.contains('{'));
+
+        // 2. Raw strings r#"..."# and r##"..."## must hide braces and quotes inside them.
+        let cleaned_raw = strip_line_noise(r##"let s = r#"fake } " .unwrap()"#; pub fn real_after() {}"##);
+        assert!(!cleaned_raw.contains(".unwrap()"));
+        assert!(cleaned_raw.contains("pub fn real_after() {}"));
+
+        // 3. Nested Rust block comments /* outer /* inner */ still comment */ must be stripped cleanly.
+        let cleaned_nested = strip_line_noise(
+            "/* outer /* inner } .unwrap() */ still comment } */ pub fn visible() {}",
+        );
+        assert!(!cleaned_nested.contains(".unwrap()"));
+        assert!(!cleaned_nested.contains("still comment"));
+        assert!(cleaned_nested.contains("pub fn visible() {}"));
+
+        // 4. Full parse_rust_house with char literal '"', multi-line raw string, and nested block comments.
+        let src = r##"
+pub fn after_quote_char<'a>(s: &'a str) -> usize {
+    let q = '"';
+    let esc = '\'';
+    let raw = r#"
+        }
+        pub fn fake_in_raw() { Some(1).unwrap() }
+    "#;
+    /* outer /* nested } */
+       pub fn fake_in_comment() { unsafe { } }
+    */
+    if s.len() > 0 && q != esc && !raw.is_empty() {
+        Some(1).unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn second_real_fn(x: usize) -> usize {
+    if x > 1 { x } else { 0 }
+}
+"##;
+        let bp = parse_rust_house("src/tricky.rs", src);
+        let names: Vec<&str> = bp.rooms.iter().map(|r| r.name.as_str()).collect();
+        assert!(names.contains(&"after_quote_char"), "rooms: {names:?}");
+        assert!(names.contains(&"second_real_fn"), "rooms: {names:?}");
+        assert!(!names.contains(&"fake_in_raw"), "rooms: {names:?}");
+        assert!(!names.contains(&"fake_in_comment"), "rooms: {names:?}");
+        let r1 = bp.rooms.iter().find(|r| r.name == "after_quote_char").unwrap();
+        assert!(r1.has_hazard && r1.hazard_reasons.contains(&".unwrap()"));
+        assert!(!r1.hazard_reasons.contains(&"unsafe"));
+    }
+
+    #[test]
+    fn bb_r24_0001_cached_rust_house_rel_path_key_and_symlink_hardening() {
+        let dir = std::env::temp_dir().join(format!(
+            "scry-house-bb-r24-0001-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real_sub = dir.join("real_sub");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        let file = real_sub.join("foo.rs");
+        std::fs::write(&file, "pub fn entry() -> i32 { 42 }\n").unwrap();
+
+        // 1. Distinct rel_path for the same full_path must NOT return stale bp.rel_path.
+        let bp_a = cached_rust_house(&file, "a/foo.rs").expect("a/foo.rs must parse");
+        let bp_b = cached_rust_house(&file, "b/foo.rs").expect("b/foo.rs must parse");
+        assert_eq!(bp_a.rel_path, "a/foo.rs");
+        assert_eq!(bp_b.rel_path, "b/foo.rs");
+        let inset = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let cells_a = cached_house_cells(&bp_a, &inset);
+        let cells_b = cached_house_cells(&bp_b, &inset);
+        assert_ne!(
+            cells_a[0].uid, cells_b[0].uid,
+            "distinct rel_path views must produce distinct Voronoi room UIDs"
+        );
+
+        // 2. Ancestor symlink directory and leaf symlink (O_NOFOLLOW) must fail closed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_dir = dir.join("sym_sub");
+            symlink(&real_sub, &sym_dir).unwrap();
+            let via_sym_ancestor = sym_dir.join("foo.rs");
+            assert!(
+                cached_rust_house(&via_sym_ancestor, "sym_sub/foo.rs").is_none(),
+                "cached_rust_house must refuse paths traversing a symlinked ancestor directory"
+            );
+
+            let leaf_link = real_sub.join("leaf_link.rs");
+            symlink(&file, &leaf_link).unwrap();
+            assert!(
+                open_regular_nofollow(&leaf_link).is_none(),
+                "open_regular_nofollow must fail closed on leaf symlinks via O_NOFOLLOW"
+            );
+            assert!(
+                cached_rust_house(&leaf_link, "real_sub/leaf_link.rs").is_none(),
+                "cached_rust_house must refuse leaf symlinks"
+            );
+        }
+
+        // 3. Pre-1970 mtime helper preserves signed nanoseconds rather than collapsing to 0.
+        let pre_1970 = std::time::UNIX_EPOCH - std::time::Duration::from_secs(123);
+        let signed = match pre_1970.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i128::try_from(d.as_nanos()).ok(),
+            Err(e) => i128::try_from(e.duration().as_nanos()).ok().map(|n| -n),
+        };
+        assert_eq!(signed, Some(-123_000_000_000i128));
+        let meta = std::fs::metadata(&file).unwrap();
+        assert!(mtime_signed_nanos(&meta).is_some_and(|ns| ns > 0));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

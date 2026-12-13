@@ -1,0 +1,97 @@
+{
+  "schema_version": "petition-brief/1",
+  "advisory_only": true,
+  "scrubbed": true,
+  "advisory_status": "ok",
+  "layer0": {
+    "petition_id": "pet-example-001",
+    "ritual": "deploy-staging",
+    "reagent": "shell",
+    "action": "run_migration",
+    "target_binding": "staging-db",
+    "leyline_claims": [
+      {
+        "claim_id": "claim-01",
+        "symbol_id": "scry-core/src/repo.rs:RepoAtlas",
+        "status": "TRUE"
+      }
+    ],
+    "blast_radius": {
+      "direct_static": ["scry"],
+      "cochange_ghosts": []
+    },
+    "taint_paths": [],
+    "payload_preview": "migrate --env=staging --token=[REDACTED:SECRET]",
+    "redaction_count": 1,
+    "writs": [
+      {
+        "writ_id": "writ-001",
+        "ruling": "permit",
+        "aspect_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015",
+        "threshold": "crate:scry-core->scry",
+        "rationale_summary": "Permitted additive read-only migration after schema check.",
+        "petition_id": "pet-prior-042",
+        "decided_at": "2026-01-15T12:00:00Z"
+      }
+    ]
+  },
+  "layer1": {
+    "plain_primer": "Applies an additive staging database migration with redacted credentials and zero active taint paths.",
+    "pros": [
+      {
+        "text": "Static boundary check confirmed zero concealed dependency crossings.",
+        "grounded": true,
+        "unverified_quotes": [],
+        "tallies": [
+          {
+            "tally_id": "tally-01",
+            "kind": "tool_receipt",
+            "subject": "scry-core -> scry",
+            "digest": "sha256:4b227777d4dd1fc61c6f884f48641d02",
+            "tool": "scry pierce",
+            "run_id": "inquest-run-01"
+          }
+        ]
+      }
+    ],
+    "cons": [
+      {
+        "text": "Staging migration window overlaps with scheduled backup.",
+        "grounded": false,
+        "unverified_quotes": ["scheduled backup"],
+        "epistemic": "hearsay"
+      }
+    ],
+    "open_questions": [
+      "Has the staging snapshot completed?"
+    ],
+    "advocate_family": "advocate-local",
+    "skeptic_family": "skeptic-local"
+  },
+  "inquest": {
+    "budget_calls_used": 2,
+    "budget_calls_max": 4,
+    "elapsed_ms": 18,
+    "hearsay_excluded_count": 1,
+    "receipts": [
+      {
+        "receipt_id": "inq-01",
+        "tool": "scry pierce",
+        "verdict": "clear",
+        "digest": "sha256:4b227777d4dd1fc61c6f884f48641d02",
+        "summary": "No concealed boundary crossings across crate threshold.",
+        "read_only": true,
+        "mana_cost": 0
+      },
+      {
+        "receipt_id": "inq-02",
+        "tool": "scry dom check-diff",
+        "verdict": "clear",
+        "digest": "sha256:ef2d127de37b942baad06145e54b0c61",
+        "summary": "Zero crate cycles and zero non-dev test-support leaks.",
+        "read_only": true,
+        "mana_cost": 0
+      }
+    ]
+  }
+}

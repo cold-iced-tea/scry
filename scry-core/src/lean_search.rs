@@ -17,8 +17,12 @@ use crate::scene::{Link, LinkStyle, Node, NodeKind, Outpost, ProofStrand, Tether
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-/// Normalize a Lean 4 goal string so metavariable renumbering (`?m.104` vs `?m.219`) and
-/// whitespace differences collapse to the same canonical signature for cycle detection.
+/// Hard cap on nodes accepted by `adapt_lean_and_or_to_scry_trace` (prevents OOM/DoS).
+pub const MAX_LEAN_AND_OR_NODES: usize = 16_384;
+
+/// Normalize a Lean 4 goal string so numeric metavariable renumbering (`?m.104` vs `?m.219`),
+/// `_uniq.<digits>` hygiene suffixes, and whitespace differences collapse to the same canonical
+/// signature for cycle detection while preserving distinct named metavariables (`?lhs` vs `?rhs`).
 pub fn normalize_lean_goal(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let chars: Vec<char> = raw.chars().collect();
@@ -26,14 +30,33 @@ pub fn normalize_lean_goal(raw: &str) -> String {
     let mut last_space = true;
     while i < chars.len() {
         let c = chars[i];
-        // Collapse `?m.1234` or `_uniq.42` metavariable suffixes to `?m`.
-        if c == '?' && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
+        // Collapse numeric Lean 4 metavariables `?m.<digits>` to `?m` without collapsing
+        // distinct named metavariables like `?lhs` vs `?rhs`.
+        if c == '?'
+            && i + 3 < chars.len()
+            && chars[i + 1] == 'm'
+            && chars[i + 2] == '.'
+            && chars[i + 3].is_ascii_digit()
+        {
             out.push('?');
             out.push('m');
-            i += 1;
-            while i < chars.len()
-                && (chars[i].is_alphanumeric() || chars[i] == '.' || chars[i] == '_')
-            {
+            i += 3;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            last_space = false;
+            continue;
+        }
+        // Collapse Lean 4 `_uniq.<digits>` hygiene/metavariable suffixes to `_uniq._`.
+        if c == '_'
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+            && i + 6 < chars.len()
+            && chars[i..i + 6] == ['_', 'u', 'n', 'i', 'q', '.']
+            && chars[i + 6].is_ascii_digit()
+        {
+            out.push_str("_uniq._");
+            i += 6;
+            while i < chars.len() && chars[i].is_ascii_digit() {
                 i += 1;
             }
             last_space = false;
@@ -71,16 +94,47 @@ fn split_mathlib_lemma(lemma: &str) -> (String, String) {
     }
 }
 
+/// Detect standalone `sorry` or `admit` tactic tokens (case-insensitive) so a tactic node
+/// with `kind: "tactic", status: "ok", tactic: "sorry"` can never be laundered into `proved`.
+fn tactic_uses_sorry_or_admit(tactic: &str) -> bool {
+    tactic
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|tok| tok.eq_ignore_ascii_case("sorry") || tok.eq_ignore_ascii_case("admit"))
+}
+
 /// Convert a `lean-and-or/1` JSON search log into a generic `scry-trace/1` JSON document.
 /// This keeps `scry-core`'s trace pipeline 100% tool-agnostic while preserving all Lean 4
 /// AND-OR structure, `sorry` airlocks, `aesop`/`simp` dead-ends, and cyclic restatements.
 pub fn adapt_lean_and_or_to_scry_trace(raw: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    if !v.is_object() {
+        return Err("lean-and-or/1 root must be a JSON object".to_string());
+    }
+    if let Some(fmt_val) = v.get("format") {
+        match fmt_val.as_str() {
+            Some("lean-and-or/1") => {}
+            Some(other) => {
+                return Err(format!(
+                    "unsupported lean-and-or format `{other}`, expected `lean-and-or/1`"
+                ));
+            }
+            None => {
+                return Err(
+                    "invalid `format` field, expected string `lean-and-or/1`".to_string(),
+                );
+            }
+        }
+    }
     let theorem = v["theorem"].as_str().unwrap_or("lean-theorem");
     let statement = v["statement"].as_str().unwrap_or("");
     let raw_nodes = v["nodes"]
         .as_array()
         .ok_or_else(|| "lean-and-or/1 JSON missing `nodes` array".to_string())?;
+    if raw_nodes.len() > MAX_LEAN_AND_OR_NODES {
+        return Err(format!(
+            "lean-and-or/1 JSON exceeds maximum node cap ({MAX_LEAN_AND_OR_NODES})"
+        ));
+    }
 
     let mut outposts: Vec<Value> = Vec::new();
     let mut outpost_id_by_lemma: HashMap<String, String> = HashMap::new();
@@ -102,21 +156,75 @@ pub fn adapt_lean_and_or_to_scry_trace(raw: &str) -> Result<Value, String> {
 
     // Map normalized goal_before -> first node string id that encountered that goal state.
     let mut first_seen_goal: HashMap<String, String> = HashMap::new();
-    let mut id_set: HashSet<String> = HashSet::new();
+    // Pre-populate `id_set` in a first pass over all nodes so out-of-order parent links are never dropped,
+    // while failing closed on empty, control/BiDi, non-string, or duplicate explicit node IDs.
+    let mut id_set: HashSet<String> = HashSet::with_capacity(raw_nodes.len());
+    let mut node_ids: Vec<String> = Vec::with_capacity(raw_nodes.len());
+    for (idx, n) in raw_nodes.iter().enumerate() {
+        if !n.is_object() {
+            return Err(format!(
+                "lean-and-or/1 JSON `nodes[{idx}]` must be a JSON object"
+            ));
+        }
+        let id = match n.get("id") {
+            None | Some(Value::Null) => format!("n_{idx}"),
+            Some(Value::String(s)) => {
+                if s.trim().is_empty() {
+                    return Err(format!(
+                        "lean-and-or/1 JSON `nodes[{idx}].id` must not be empty or whitespace"
+                    ));
+                }
+                crate::validate_safe_label(s, &format!("lean-and-or/1 JSON `nodes[{idx}].id`"))?;
+                s.clone()
+            }
+            Some(_) => {
+                return Err(format!(
+                    "lean-and-or/1 JSON `nodes[{idx}].id` must be a string"
+                ));
+            }
+        };
+        if !id_set.insert(id.clone()) {
+            return Err(format!(
+                "lean-and-or/1 JSON contains duplicate node id `{id}`"
+            ));
+        }
+        node_ids.push(id);
+    }
     let mut scry_nodes: Vec<Value> = Vec::new();
     let mut scry_links: Vec<Value> = Vec::new();
     let mut has_sorry = false;
+    let mut has_qed = false;
+    let mut has_dead = false;
+    let mut has_live_non_root = false;
     let mut detected_cycles: Vec<(String, String)> = Vec::new();
 
     for (idx, n) in raw_nodes.iter().enumerate() {
-        let id = n["id"]
-            .as_str()
-            .map(String::from)
-            .unwrap_or_else(|| format!("n_{idx}"));
-        let parent = n["parent"].as_str().map(String::from);
-        let kind_str = n["kind"].as_str().unwrap_or("tactic");
-        let status_str = n["status"].as_str().unwrap_or("ok");
-        let tactic = n["tactic"].as_str().unwrap_or(kind_str);
+        let id = node_ids[idx].clone();
+        let parent = match n.get("parent") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                if s.trim().is_empty() {
+                    return Err(format!(
+                        "lean-and-or/1 JSON `nodes[{idx}].parent` must not be empty or whitespace"
+                    ));
+                }
+                crate::validate_safe_label(
+                    s,
+                    &format!("lean-and-or/1 JSON `nodes[{idx}].parent`"),
+                )?;
+                Some(s.clone())
+            }
+            Some(_) => {
+                return Err(format!(
+                    "lean-and-or/1 JSON `nodes[{idx}].parent` must be a string or null"
+                ));
+            }
+        };
+        let kind_raw = n["kind"].as_str().unwrap_or("tactic");
+        let status_raw = n["status"].as_str().unwrap_or("ok");
+        let kind_norm = kind_raw.trim().to_ascii_lowercase();
+        let status_norm = status_raw.trim().to_ascii_lowercase();
+        let tactic = n["tactic"].as_str().unwrap_or(kind_raw);
         let title = n["title"]
             .as_str()
             .map(String::from)
@@ -125,42 +233,78 @@ pub fn adapt_lean_and_or_to_scry_trace(raw: &str) -> Result<Value, String> {
         let goal_after = n["goal_after"].as_str().unwrap_or("");
         let detail = n["detail"].as_str().unwrap_or("");
 
-        let is_dead = matches!(status_str, "failed" | "backtracked" | "timeout");
-        let is_sorry = kind_str == "sorry" || status_str == "sorry";
+        let is_dead = matches!(
+            status_norm.as_str(),
+            "failed" | "backtracked" | "timeout"
+        ) || matches!(
+            kind_norm.as_str(),
+            "failed" | "backtracked" | "timeout"
+        );
+        let is_sorry = matches!(kind_norm.as_str(), "sorry" | "admit" | "hole")
+            || matches!(status_norm.as_str(), "sorry" | "admit")
+            || tactic_uses_sorry_or_admit(tactic);
         if is_sorry {
             has_sorry = true;
+        }
+        if is_dead {
+            has_dead = true;
+        } else if kind_norm != "root" {
+            has_live_non_root = true;
+        }
+        if !is_dead && !is_sorry && kind_norm == "qed" {
+            has_qed = true;
         }
 
         let scry_kind = if is_sorry {
             "Hole"
         } else {
-            match kind_str {
+            match kind_norm.as_str() {
                 "root" => "Root",
                 "and_split" => "Split",
                 "or_choice" => "Leap",
                 "subgoal" => "Subgoal",
-                "qed" => "Qed",
-                "aesop_rule" | "tactic" if is_dead => "Leap",
+                "qed" if !is_dead => "Qed",
+                _ if is_dead => "Leap",
                 _ => "Auto",
             }
         };
 
-        // Record goal_before for live cycle detection (ignore empty or root goals).
+        // Record goal_before for live cycle detection (including root when present).
         let norm_before = normalize_lean_goal(goal_before);
-        if !norm_before.is_empty() && kind_str != "root" && !is_dead {
+        if !norm_before.is_empty() && !is_dead {
             first_seen_goal.entry(norm_before.clone()).or_insert_with(|| id.clone());
         }
 
-        // Check if `goal_after` restates an earlier ancestor goal -> β₁ persistence loop!
+        // Check if `goal_after` restates an earlier goal (including root) or self-loops -> β₁ persistence loop!
         let norm_after = normalize_lean_goal(goal_after);
         let mut cycle_target: Option<String> = None;
-        if !norm_after.is_empty() && !is_dead && !is_sorry && norm_after != "no goals" {
+        if kind_norm != "root"
+            && !norm_after.is_empty()
+            && !is_dead
+            && !is_sorry
+            && norm_after != "no goals"
+        {
             if let Some(orig_id) = first_seen_goal.get(&norm_after) {
-                if orig_id != &id && id_set.contains(orig_id) {
+                if orig_id == &id || id_set.contains(orig_id) {
                     cycle_target = Some(orig_id.clone());
                     detected_cycles.push((id.clone(), orig_id.clone()));
                 }
+            } else {
+                first_seen_goal.insert(norm_after.clone(), id.clone());
             }
+        }
+        // Detect direct self-parent cycles (`parent == id`) explicitly.
+        if parent.as_deref() == Some(id.as_str()) {
+            if cycle_target.as_deref() != Some(id.as_str()) {
+                detected_cycles.push((id.clone(), id.clone()));
+            }
+            if cycle_target.is_none() {
+                cycle_target = Some(id.clone());
+            }
+        }
+        // Index the root node's initial theorem goal so tactics cycling back to root are detected.
+        if kind_norm == "root" && !norm_after.is_empty() && !is_dead && norm_after != "no goals" {
+            first_seen_goal.entry(norm_after.clone()).or_insert_with(|| id.clone());
         }
 
         // Collect Mathlib lemma tethers.
@@ -173,15 +317,15 @@ pub fn adapt_lean_and_or_to_scry_trace(raw: &str) -> Result<Value, String> {
             }
         }
 
-        let side_of = if is_dead || kind_str == "subgoal" {
+        let side_of = if is_dead || kind_norm == "subgoal" {
             parent.clone()
         } else {
             None
         };
 
         let mut meta = json!({
-            "lean_kind": kind_str,
-            "lean_status": status_str,
+            "lean_kind": kind_norm,
+            "lean_status": status_norm,
         });
         if is_sorry {
             meta["truth"] = json!("unknown");
@@ -228,38 +372,74 @@ pub fn adapt_lean_and_or_to_scry_trace(raw: &str) -> Result<Value, String> {
                 }));
             }
         }
-        // Emit backward cycle return edge whenever a tactic restates an earlier goal state!
+        // Emit backward cycle return edge whenever a tactic restates an earlier goal state
+        // (skip duplicating an already-emitted self-parent edge).
         if let Some(orig_id) = cycle_target {
-            scry_links.push(json!({
-                "from": id,
-                "to": orig_id,
-                "style": "supports",
-            }));
-        }
-
-        // Preserve any explicit `opposes` links (e.g. mutually incompatible rewrite rules).
-        if let Some(opp) = n["opposes"].as_array() {
-            for target in opp {
-                if let Some(tid) = target.as_str() {
-                    scry_links.push(json!({
-                        "from": id,
-                        "to": tid,
-                        "style": "opposes",
-                    }));
-                }
+            let already_emitted_self =
+                !is_dead && parent.as_deref() == Some(id.as_str()) && orig_id == id;
+            if !already_emitted_self {
+                scry_links.push(json!({
+                    "from": id,
+                    "to": orig_id,
+                    "style": "supports",
+                }));
             }
         }
 
-        id_set.insert(id);
+        // Preserve any explicit `opposes` links (e.g. mutually incompatible rewrite rules),
+        // filtering out dangling target IDs not present in `id_set`.
+        if let Some(opp) = n["opposes"].as_array() {
+            for target in opp {
+                if let Some(tid) = target.as_str() {
+                    if id_set.contains(tid) {
+                        scry_links.push(json!({
+                            "from": id,
+                            "to": tid,
+                            "style": "opposes",
+                        }));
+                    }
+                }
+            }
+        }
     }
 
-    let status = v["status"].as_str().unwrap_or(if has_sorry {
+    let derived_status = if has_sorry {
         "held"
     } else if !detected_cycles.is_empty() {
         "cycling"
-    } else {
+    } else if has_qed {
         "proved"
-    });
+    } else if scry_nodes.is_empty() || (has_dead && !has_live_non_root) {
+        "failed"
+    } else {
+        "open"
+    };
+    let status: &str = match v["status"].as_str() {
+        Some(s) if crate::lean::is_positive_proof_status(s) => {
+            if !has_qed
+                || has_sorry
+                || !detected_cycles.is_empty()
+                || scry_nodes.is_empty()
+                || (has_dead && !has_live_non_root)
+            {
+                derived_status
+            } else {
+                "proved"
+            }
+        }
+        Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "held" => "held",
+            "cycling" => "cycling",
+            "open" => "open",
+            "failed" => "failed",
+            "incomplete" => "incomplete",
+            "error" => "error",
+            "timeout" => "timeout",
+            "unknown" => "unknown",
+            _ => derived_status,
+        },
+        None => derived_status,
+    };
 
     Ok(json!({
         "format": "scry-trace/1",
