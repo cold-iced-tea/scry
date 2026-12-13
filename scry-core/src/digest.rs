@@ -9,8 +9,12 @@ use crate::persistence::compute_beta1_persistence;
 use crate::phase::PhaseField;
 use crate::repo::RepoAtlas;
 use crate::scene::{diff_proofs, CounterfactualState, ProofStrand, Target};
+use crate::wards::{
+    analyze_cargo_manifests, classify_policy_files, evaluate_wards, load_ward_config,
+    normalize_rel_path, resolve_wards_path, WardViolation,
+};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// Compile a compact, payload-free `scry-digest/1` JSON summary of a 4D Git repository.
@@ -220,129 +224,77 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
     out
 }
 
-/// Evaluate hard architectural gates (crate cycles, non-dev `test-support` leaks)
-/// and soft co-change omens (`u not in delta`, ranked by `sum_{t in delta} co_commits(t, u)`
-/// for arches with `weight >= min_weight`) for `git diff --name-only <base>...HEAD`.
+/// Options controlling `scry dom check-diff` evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct CheckDiffOptions<'a> {
+    /// Union `<base>...HEAD` with staged, unstaged, and untracked non-ignored files,
+    /// and read Cargo manifests / source files from the current working tree.
+    pub working_tree: bool,
+    /// Optional path to a declarative `.scry-wards.toml` Ward DAG purity policy file.
+    pub wards_path: Option<&'a Path>,
+}
+
+/// Evaluate hard architectural gates (crate cycles, non-dev `test-support` leaks,
+/// optional declarative Ward DAG purity) and soft co-change omens (`u not in delta`,
+/// ranked by `sum_{t in delta} co_commits(t, u)` for arches with `weight >= min_weight`)
+/// for `git diff --name-only <base>...HEAD`.
 /// Returns `(json, ok)` where `ok == false` signals a hard-gate failure (exit 1).
 pub fn digest_check_diff_json(
     atlas: &RepoAtlas,
     base_ref: &str,
     min_weight: u32,
 ) -> Result<(Value, bool), String> {
+    digest_check_diff_with_options_json(atlas, base_ref, min_weight, &CheckDiffOptions::default())
+}
+
+/// Evaluate `scry dom check-diff` with explicit [`CheckDiffOptions`].
+pub fn digest_check_diff_with_options_json(
+    atlas: &RepoAtlas,
+    base_ref: &str,
+    min_weight: u32,
+    opts: &CheckDiffOptions<'_>,
+) -> Result<(Value, bool), String> {
     let repo_root = Path::new(&atlas.path);
 
-    // 1. Touched files delta from `git diff --name-only <base>...HEAD` (falling back to working tree).
-    let diff_spec = format!("{base_ref}...HEAD");
-    let diff_out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["diff", "--name-only", &diff_spec])
-        .output()
-        .map_err(|e| format!("failed to run git diff: {e}"))?;
-    let touched: HashSet<String> = if diff_out.status.success() {
-        String::from_utf8_lossy(&diff_out.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect()
-    } else {
-        return Err(format!(
-            "git diff --name-only {diff_spec} failed: {}",
-            String::from_utf8_lossy(&diff_out.stderr).trim()
-        ));
+    // 1. Touched files delta: `<base>...HEAD`, optionally unioned with staged, unstaged,
+    //    and untracked non-ignored files when `--working-tree` is enabled.
+    let touched = collect_touched_files(repo_root, base_ref, opts.working_tree)?;
+
+    // 2. Load optional `--wards <file>` policy (fail closed on missing/unreadable/invalid TOML).
+    let (ward_config, wards_rel_paths) = match opts.wards_path {
+        Some(path_arg) => {
+            let resolved = resolve_wards_path(repo_root, path_arg)?;
+            let cfg = load_ward_config(&resolved.path)?;
+            (Some(cfg), resolved.rel_paths)
+        }
+        None => (None, Vec::new()),
     };
 
-    // 2. Hard gate A: zero directed crate-level cycles in `atlas.static_deps`.
-    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (u, v) in &atlas.static_deps {
-        adj.entry(u.as_str()).or_default().push(v.as_str());
-    }
-    for list in adj.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    let mut color: HashMap<&str, u8> = HashMap::new();
-    let mut cycles: Vec<String> = Vec::new();
-    fn dfs_cycle<'a>(
-        u: &'a str,
-        adj: &HashMap<&'a str, Vec<&'a str>>,
-        color: &mut HashMap<&'a str, u8>,
-        stack: &mut Vec<&'a str>,
-        cycles: &mut Vec<String>,
-    ) {
-        color.insert(u, 1);
-        stack.push(u);
-        if let Some(neighbors) = adj.get(u) {
-            for &v in neighbors {
-                match color.get(v).copied().unwrap_or(0) {
-                    1 => {
-                        if let Some(pos) = stack.iter().position(|&x| x == v) {
-                            let mut path: Vec<&str> = stack[pos..].to_vec();
-                            path.push(v);
-                            cycles.push(path.join(" -> "));
-                        }
-                    }
-                    0 => dfs_cycle(v, adj, color, stack, cycles),
-                    _ => {}
-                }
-            }
-        }
-        stack.pop();
-        color.insert(u, 2);
-    }
-    let mut nodes: Vec<&str> = adj.keys().copied().collect();
-    nodes.sort_unstable();
-    let mut stack = Vec::new();
-    for n in nodes {
-        if color.get(n).copied().unwrap_or(0) == 0 {
-            dfs_cycle(n, &adj, &mut color, &mut stack, &mut cycles);
-        }
-    }
+    // 3. TOML-aware manifest analysis (from working tree when `--working-tree`, else `HEAD`).
+    let analysis = analyze_cargo_manifests(repo_root, opts.working_tree)?;
 
-    // 3. Hard gate B: zero `test-support` in non-dev `[dependencies]` of any Cargo.toml.
-    let mut test_support_leaks: Vec<String> = Vec::new();
-    let mut cargo_files: Vec<std::path::PathBuf> = Vec::new();
-    let root_cargo = repo_root.join("Cargo.toml");
-    if root_cargo.is_file() {
-        cargo_files.push(root_cargo);
-    }
-    if let Ok(entries) = std::fs::read_dir(repo_root.join("crates")) {
-        for entry in entries.flatten() {
-            let c = entry.path().join("Cargo.toml");
-            if c.is_file() {
-                cargo_files.push(c);
-            }
-        }
-    }
-    for cargo in cargo_files {
-        let dir_name = cargo
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if dir_name.contains("test-support") {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&cargo) {
-            let mut section = "";
-            for (idx, line) in text.lines().enumerate() {
-                let s = line.trim();
-                if s.starts_with('[') && s.ends_with(']') {
-                    section = s;
-                } else if section == "[dependencies]" && s.contains("test-support") {
-                    let rel = cargo
-                        .strip_prefix(repo_root)
-                        .unwrap_or(&cargo)
-                        .display()
-                        .to_string();
-                    test_support_leaks.push(format!("{rel}:{}", idx + 1));
-                }
-            }
-        }
-    }
+    // 4. Hard gate A: zero directed non-dev crate-level cycles.
+    let cycles = detect_directed_cycles(&analysis.non_dev_edges);
 
-    // 4. Soft Co-Change Advisory (omens): untouched files u ∉ Δ with co_commits >= min_weight.
+    // 5. Hard gate B: TOML-aware non-dev `test-support` leaks.
+    let test_support_leaks = analysis.test_support_leaks.clone();
+
+    // 6. Hard gate C: optional declarative Ward DAG purity & forbidden source patterns.
+    let ward_violations: Vec<WardViolation> = match ward_config.as_ref() {
+        Some(cfg) => evaluate_wards(repo_root, opts.working_tree, cfg, &analysis)?,
+        None => Vec::new(),
+    };
+    let ward_violations_json: Vec<Value> = ward_violations.iter().map(WardViolation::to_json).collect();
+
+    // 7. Policy / oracle laundering signal (Threat 3).
+    let extra_policy_files: &[String] = ward_config
+        .as_ref()
+        .map(|cfg| cfg.policy_files.as_slice())
+        .unwrap_or(&[]);
+    let policy_files_touched =
+        classify_policy_files(&touched, &wards_rel_paths, extra_policy_files);
+
+    // 8. Soft Co-Change Advisory (omens): untouched files u ∉ Δ with co_commits >= min_weight.
     let mut scores: HashMap<&str, u32> = HashMap::new();
     let mut drivers: HashMap<&str, Vec<(&str, u32)>> = HashMap::new();
     for (a, b, w) in &atlas.file_co_changes {
@@ -380,11 +332,17 @@ pub fn digest_check_diff_json(
         })
         .collect();
 
-    let ok = cycles.is_empty() && test_support_leaks.is_empty();
+    let ok = cycles.is_empty() && test_support_leaks.is_empty() && ward_violations.is_empty();
+    let wards_file_json = opts
+        .wards_path
+        .map(|p| json!(p.to_string_lossy()))
+        .unwrap_or(Value::Null);
     let out = json!({
         "format": "scry-check-diff/1",
         "repo": atlas.name,
         "base": base_ref,
+        "working_tree": opts.working_tree,
+        "wards_file": wards_file_json,
         "commits_indexed": atlas.frames.len(),
         "touched_files": touched.len(),
         "min_weight": min_weight,
@@ -392,10 +350,132 @@ pub fn digest_check_diff_json(
         "hard_gates": {
             "crate_cycles": cycles,
             "non_dev_test_support_leaks": test_support_leaks,
+            "ward_violations": ward_violations_json,
         },
+        "policy_files_touched": policy_files_touched,
         "omens": omens,
     });
     Ok((out, ok))
+}
+
+fn collect_touched_files(
+    repo_root: &Path,
+    base_ref: &str,
+    working_tree: bool,
+) -> Result<HashSet<String>, String> {
+    let diff_spec = format!("{base_ref}...HEAD");
+    let mut touched = run_git_file_list(
+        repo_root,
+        &["diff", "--no-renames", "--name-only", "-z", &diff_spec],
+    )?;
+    if working_tree {
+        touched.extend(run_git_file_list(
+            repo_root,
+            &["diff", "--cached", "--no-renames", "--name-only", "-z"],
+        )?);
+        touched.extend(run_git_file_list(
+            repo_root,
+            &["diff", "--no-renames", "--name-only", "-z"],
+        )?);
+        touched.extend(run_git_file_list(
+            repo_root,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        )?);
+    }
+    Ok(touched)
+}
+
+fn run_git_file_list(repo_root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run git {}: {e}", args.join(" ")))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|chunk| !chunk.is_empty())
+        .map(|chunk| normalize_rel_path(&String::from_utf8_lossy(chunk)))
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+/// Detect directed cycles iteratively with canonical rotation deduplication.
+pub fn detect_directed_cycles(edges: &[(String, String)]) -> Vec<String> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (u, v) in edges {
+        adj.entry(u.as_str()).or_default().push(v.as_str());
+    }
+    for list in adj.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+
+    let mut nodes: Vec<&str> = adj.keys().copied().collect();
+    nodes.sort_unstable();
+
+    let mut color: HashMap<&str, u8> = HashMap::new();
+    let mut cycles_set: BTreeSet<String> = BTreeSet::new();
+    let mut path_stack: Vec<&str> = Vec::new();
+    let mut frames: Vec<(&str, usize)> = Vec::new();
+
+    for start in nodes {
+        if color.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        color.insert(start, 1);
+        path_stack.push(start);
+        frames.push((start, 0));
+
+        while let Some((u, next_idx)) = frames.last_mut() {
+            let u = *u;
+            let idx = *next_idx;
+            let neighbor = adj.get(u).and_then(|list| list.get(idx)).copied();
+            if let Some(v) = neighbor {
+                *next_idx += 1;
+                match color.get(v).copied().unwrap_or(0) {
+                    1 => {
+                        if let Some(pos) = path_stack.iter().position(|&x| x == v) {
+                            let cycle_slice = &path_stack[pos..];
+                            if let Some((min_pos, _)) = cycle_slice
+                                .iter()
+                                .enumerate()
+                                .min_by(|(_, a), (_, b)| a.cmp(b))
+                            {
+                                let mut canonical: Vec<&str> =
+                                    Vec::with_capacity(cycle_slice.len() + 1);
+                                canonical.extend_from_slice(&cycle_slice[min_pos..]);
+                                canonical.extend_from_slice(&cycle_slice[..min_pos]);
+                                canonical.push(cycle_slice[min_pos]);
+                                cycles_set.insert(canonical.join(" -> "));
+                            }
+                        }
+                    }
+                    0 => {
+                        color.insert(v, 1);
+                        path_stack.push(v);
+                        frames.push((v, 0));
+                    }
+                    _ => {}
+                }
+            } else {
+                frames.pop();
+                path_stack.pop();
+                color.insert(u, 2);
+            }
+        }
+    }
+
+    cycles_set.into_iter().collect()
 }
 
 /// Render `scry dom check-diff` as pretty JSON plus `(json_str, ok)`.
@@ -404,7 +484,17 @@ pub fn digest_check_diff_pretty(
     base_ref: &str,
     min_weight: u32,
 ) -> Result<(String, bool), String> {
-    let (v, ok) = digest_check_diff_json(atlas, base_ref, min_weight)?;
+    digest_check_diff_with_options_pretty(atlas, base_ref, min_weight, &CheckDiffOptions::default())
+}
+
+/// Render `scry dom check-diff` with explicit [`CheckDiffOptions`] as pretty JSON plus `(json_str, ok)`.
+pub fn digest_check_diff_with_options_pretty(
+    atlas: &RepoAtlas,
+    base_ref: &str,
+    min_weight: u32,
+    opts: &CheckDiffOptions<'_>,
+) -> Result<(String, bool), String> {
+    let (v, ok) = digest_check_diff_with_options_json(atlas, base_ref, min_weight, opts)?;
     let s = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
     Ok((s, ok))
 }

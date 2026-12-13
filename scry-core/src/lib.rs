@@ -21,16 +21,18 @@ pub mod space;
 pub mod taint;
 pub mod telemetry;
 pub mod voronoi;
+pub mod wards;
 pub mod watch;
 
 pub use boundary::{layout_rail_temporally_stable, segments_intersect, BoundaryState, RailLabel, RailSide};
 pub use chassis::{build_meta_chassis, classify_stratum, ControlStratum, EpochBay};
 pub use color::{edge_hex, keycap_patina_colors, oklch_to_hex, KeycapColors, PaletteHue};
 pub use digest::{
-    digest_check_diff_json, digest_check_diff_pretty, digest_petition_brief_json,
+    digest_check_diff_json, digest_check_diff_pretty, digest_check_diff_with_options_json,
+    digest_check_diff_with_options_pretty, digest_petition_brief_json,
     digest_petition_brief_pretty, digest_repo_file_json, digest_repo_file_pretty,
     digest_repo_focused_json, digest_repo_json, digest_repo_pretty, digest_trace_json,
-    digest_trace_pretty, digest_trace_with_baseline_json,
+    digest_trace_pretty, digest_trace_with_baseline_json, CheckDiffOptions,
 };
 pub use federated::{
     normalize_canonical_path, normalize_repo_key, FederatedAtlas, NyxAgentLock, TerritoryCollision,
