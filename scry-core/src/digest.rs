@@ -645,3 +645,16 @@ pub fn digest_trace_pretty(
     serde_json::to_string_pretty(&digest_trace_with_baseline_json(proof, phase_field, baseline))
         .unwrap_or_else(|_| "{}".into())
 }
+
+/// Compile a headless Petition Governance Cockpit DOM JSON card from raw `petition-brief/1` JSON.
+pub fn digest_petition_brief_json(raw: &str) -> Result<Value, String> {
+    let brief = crate::petition::parse_petition_brief_json(raw).map_err(|e| e.to_string())?;
+    let state = crate::petition::PetitionCockpitState::new(brief);
+    Ok(crate::petition::render_petition_card_dom(&state))
+}
+
+/// Pretty-printed headless Petition Governance Cockpit DOM JSON card from raw `petition-brief/1`.
+pub fn digest_petition_brief_pretty(raw: &str) -> Result<String, String> {
+    let v = digest_petition_brief_json(raw)?;
+    Ok(serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into()))
+}

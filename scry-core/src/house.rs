@@ -17,14 +17,16 @@ use crate::voronoi::{path_uid, polygon_area_centroid, solve_voronoi_level, Power
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+type HouseCellsCache = HashMap<(String, usize, u64), Arc<Vec<VoronoiCell>>>;
+type HouseBlueprintCache = HashMap<(String, u64), Arc<HouseBlueprint>>;
+
 /// Process-wide cache of solved LOD 2 room Voronoi polygons so 60 FPS orbiting
 /// performs zero iterative Voronoi solves.
 pub fn cached_house_cells(
     bp: &HouseBlueprint,
     room_inset: &[[f64; 2]],
 ) -> Arc<Vec<VoronoiCell>> {
-    static CELLS: OnceLock<Mutex<HashMap<(String, usize, u64), Arc<Vec<VoronoiCell>>>>> =
-        OnceLock::new();
+    static CELLS: OnceLock<Mutex<HouseCellsCache>> = OnceLock::new();
     let mut ph: u64 = 0xcbf2_9ce4_8422_2325;
     for &[x, z] in room_inset {
         ph ^= (x.to_bits() >> 12) ^ (z.to_bits() >> 12);
@@ -51,7 +53,7 @@ pub fn cached_house_cells(
 /// Process-wide cache of parsed `HouseBlueprint`s keyed by `(full_path, byte_len)`
 /// so 60 FPS camera orbiting does zero disk I/O and zero re-parsing.
 pub fn cached_rust_house(full_path: &std::path::Path, rel_path: &str) -> Option<Arc<HouseBlueprint>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Arc<HouseBlueprint>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HouseBlueprintCache>> = OnceLock::new();
     let meta = std::fs::metadata(full_path).ok()?;
     let key = (full_path.display().to_string(), meta.len());
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -837,7 +839,7 @@ pub fn parse_rust_house(rel_path: &str, src: &str) -> HouseBlueprint {
         })
         .map(|r| (r.id, (r.fan_in + 1) * (r.branches + 1) + r.loc / 10))
         .collect();
-    god_candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    god_candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
     let god_rooms: Vec<usize> = god_candidates.into_iter().take(5).map(|(id, _)| id).collect();
 
     // Untested pub doors: `pub fn` whose name never appears in any Test Annex body.

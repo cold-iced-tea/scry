@@ -1,8 +1,13 @@
 use crate::paint::{render_scene, Fonts};
 use gpui::{prelude::*, *};
 use scry_core::{
-    compute_repo_blast_radius, hit_scene, layout_repo_fly, layout_repo_vitrification,
-    BoundaryState, Ink, OrbitCamera, RepoAtlas, RepoFlyFrame, Scene, Target,
+    build_horizon_telemetry_strip, compute_repo_blast_radius, compute_sbfl_scores, hit_scene,
+    layout_repo_fly, layout_repo_vitrification, project_claims_onto_voronoi, project_taint_ribbons,
+    AdvisoryStatus, BoundaryState, HorizonTelemetryStrip, IndexedDependencyGraph, Ink,
+    LeylineClaim, MutationKind, NodeSpectrum, OrbitCamera, PetitionBrief, PetitionCockpitState,
+    PoisonPillReport, RepoAtlas, RepoFlyFrame, SbflMetric, Scene, TaintPath, Target,
+    VoronoiClaimProjection, ADVISORY_ONLY_BADGE, HORIZON_RAIL_HEIGHT_PX, MAX_TAINT_RIBBONS,
+    UNVERIFIED_BADGE,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -41,6 +46,17 @@ pub struct RepoView {
     pub selected_file: Option<usize>,
     /// Active Pre-Flight Blast-Radius epicenter crate (`Alt-Click` or `X`).
     pub blast_source: Option<usize>,
+    /// Counterfactual poison-pill mutation kind (`InterfaceMutation` vs `BodyOnlyMutation`).
+    pub mutation_kind: MutationKind,
+    /// Ingested `leyline` claims projected onto Voronoi lots/rooms via logarithmic zoom.
+    pub leyline_claims: Vec<LeylineClaim>,
+    /// Bounded CPG taint paths projected over Voronoi terrain.
+    pub taint_paths: Vec<TaintPath>,
+    /// Optional 8 px SBFL runtime telemetry strip rendered in the horizon rail.
+    pub telemetry_strip: Option<HorizonTelemetryStrip>,
+    /// Optional `petition-brief/1` Governance Cockpit card with isolated Permit/Deny hooks.
+    pub petition_cockpit: Option<PetitionCockpitState>,
+    indexed_graph: IndexedDependencyGraph,
     pub reduced_motion: bool,
     pub terrain_mode: bool,
     /// Smooth `0.0` (Voronoi Terrain) <-> `1.0` (3D Spectral Mapper Cloud) morph factor.
@@ -80,6 +96,7 @@ impl RepoView {
             dist: 2450.0,
             ..OrbitCamera::default()
         };
+        let indexed_graph = IndexedDependencyGraph::from_atlas(&atlas, commit_idx);
         let view = Self {
             atlas,
             commit_idx,
@@ -89,6 +106,12 @@ impl RepoView {
             focused: None,
             selected_file: None,
             blast_source: None,
+            mutation_kind: MutationKind::InterfaceMutation,
+            leyline_claims: Vec::new(),
+            taint_paths: Vec::new(),
+            telemetry_strip: None,
+            petition_cockpit: None,
+            indexed_graph,
             reduced_motion,
             terrain_mode: true,
             mode_morph: 0.0,
@@ -109,6 +132,51 @@ impl RepoView {
             view.start_loop(cx);
         }
         view
+    }
+
+    #[allow(dead_code)]
+    pub fn set_leyline_claims(&mut self, claims: Vec<LeylineClaim>) {
+        self.leyline_claims = claims;
+    }
+
+    pub fn project_active_claims(&self) -> VoronoiClaimProjection {
+        project_claims_onto_voronoi(&self.atlas, &self.leyline_claims, self.camera.dist)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_taint_paths(&mut self, paths: Vec<TaintPath>) {
+        self.taint_paths = paths;
+    }
+
+    #[allow(dead_code)]
+    pub fn set_sbfl_spectra(
+        &mut self,
+        spectra: &[NodeSpectrum],
+        metric: SbflMetric,
+        latencies_ms: &HashMap<String, f64>,
+    ) {
+        let scores = compute_sbfl_scores(spectra, metric);
+        self.telemetry_strip = Some(build_horizon_telemetry_strip(&scores, latencies_ms, 24));
+    }
+
+    #[allow(dead_code)]
+    pub fn set_petition_brief(&mut self, brief: PetitionBrief) {
+        self.petition_cockpit = Some(PetitionCockpitState::new(brief));
+    }
+
+    pub fn toggle_mutation_kind(&mut self) {
+        self.mutation_kind = match self.mutation_kind {
+            MutationKind::InterfaceMutation => MutationKind::BodyOnlyMutation,
+            MutationKind::BodyOnlyMutation => MutationKind::InterfaceMutation,
+        };
+    }
+
+    pub fn simulate_active_poison_pill(&self) -> Option<PoisonPillReport> {
+        let src = self.blast_source.or(self.selected)?;
+        Some(
+            self.indexed_graph
+                .simulate_poison_pill(src, self.mutation_kind),
+        )
     }
 
     fn nearest_module_dist(&self) -> f32 {
@@ -527,6 +595,37 @@ impl RepoView {
             );
         }
 
+        if let Some(strip) = &self.telemetry_strip {
+            let mut sbfl_row = div()
+                .h(px(HORIZON_RAIL_HEIGHT_PX + 2.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(118.0))
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(9.0))
+                        .text_color(rgb(Ink::Rubric.hex()))
+                        .child(format!("SBFL {:.2}", strip.max_suspiciousness)),
+                );
+            let mut bars = div()
+                .flex_1()
+                .h(px(strip.height_px))
+                .flex()
+                .gap(px(1.0));
+            for cell in &strip.cells {
+                bars = bars.child(
+                    div()
+                        .flex_1()
+                        .h(px(cell.height_px))
+                        .bg(rgb(cell.ink.hex())),
+                );
+            }
+            sbfl_row = sbfl_row.child(bars);
+            rail = rail.child(sbfl_row);
+        }
+
         rail.into_any_element()
     }
 
@@ -863,7 +962,265 @@ impl RepoView {
             col = col.child(deps_box);
         }
 
-        // 3. Active 4D Commit + Axis legend
+        // 3. Petition Governance Cockpit (`petition-brief/1` Advisory Card)
+        if let Some(cockpit) = &self.petition_cockpit {
+            let b = &cockpit.brief;
+            let l0 = &b.layer0;
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pb_4()
+                .border_b_1()
+                .border_color(rgb(Ink::Rule.hex()))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(2.0))
+                                .rounded_sm()
+                                .bg(rgb(Ink::Rubric.hex()))
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(Ink::Paper.hex()))
+                                .child(ADVISORY_ONLY_BADGE),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(Ink::Apricot.hex()))
+                                .child(format!("STATE: {}", cockpit.decision().as_str())),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(Ink::Ink.hex()))
+                        .child(format!(
+                            "{} · {} ({} -> {})",
+                            l0.petition_id, l0.action, l0.ritual, l0.target_binding
+                        )),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(10.0))
+                        .text_color(rgb(Ink::Dim.hex()))
+                        .child(format!(
+                            "reagent={} · redactions={} · claims={} · blast={} · taint={}",
+                            l0.reagent,
+                            l0.redaction_count,
+                            l0.leyline_claims.len(),
+                            l0.blast_radius.direct_static.len(),
+                            l0.taint_paths.len()
+                        )),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(Ink::Paper.hex()))
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(10.0))
+                        .text_color(rgb(Ink::Ink2.hex()))
+                        .child(l0.payload_preview.clone()),
+                );
+
+            match (b.advisory_status, &b.layer1) {
+                (AdvisoryStatus::Unavailable, _) | (_, None) => {
+                    card = card.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(Ink::Paper.hex()))
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::ApricotBright.hex()))
+                            .child("advisory unavailable"),
+                    );
+                }
+                (status, Some(l1)) => {
+                    if status == AdvisoryStatus::Partial {
+                        card = card.child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(Ink::ApricotBright.hex()))
+                                .child("advisory partial"),
+                        );
+                    }
+                    card = card
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(12.0))
+                                .text_color(rgb(Ink::Ink.hex()))
+                                .child(l1.plain_primer.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(9.0))
+                                .text_color(rgb(Ink::Faint.hex()))
+                                .child(format!(
+                                    "advocate={} · skeptic={}",
+                                    l1.advocate_family, l1.skeptic_family
+                                )),
+                        );
+                    for p in &l1.pros {
+                        let col = if p.needs_unverified_badge() {
+                            Ink::ApricotBright
+                        } else {
+                            Ink::Ink2
+                        };
+                        card = card.child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(col.hex()))
+                                .child(format!("+ {}", p.rendered_label())),
+                        );
+                    }
+                    for c in &l1.cons {
+                        let col = if c.needs_unverified_badge() {
+                            Ink::Rubric
+                        } else {
+                            Ink::Ink2
+                        };
+                        card = card.child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(col.hex()))
+                                .child(format!("- {}", c.rendered_label())),
+                        );
+                    }
+                    for q in &l1.open_questions {
+                        card = card.child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(10.0))
+                                .text_color(rgb(Ink::Violet.hex()))
+                                .child(format!("? {q}")),
+                        );
+                    }
+                }
+            }
+
+            // Isolated Permit / Deny operator hooks (never driven by Layer 1 text).
+            card = card.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        div()
+                            .id("petition-permit-btn")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(Ink::Paper.hex()))
+                            .border_1()
+                            .border_color(rgb(Ink::Ink2.hex()))
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::Ink.hex()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(c) = &mut this.petition_cockpit {
+                                    c.operator_permit();
+                                    cx.notify();
+                                }
+                            }))
+                            .child("PERMIT"),
+                    )
+                    .child(
+                        div()
+                            .id("petition-deny-btn")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(Ink::Paper.hex()))
+                            .border_1()
+                            .border_color(rgb(Ink::Rubric.hex()))
+                            .font_family(fonts.mono.clone())
+                            .text_size(px(10.0))
+                            .text_color(rgb(Ink::Rubric.hex()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(c) = &mut this.petition_cockpit {
+                                    c.operator_deny();
+                                    cx.notify();
+                                }
+                            }))
+                            .child("DENY"),
+                    ),
+            );
+            let _ = UNVERIFIED_BADGE;
+            col = col.child(card);
+        }
+
+        // 4. Active Poison-Pill, Leyline Claims & Bounded Taint Ribbons summary
+        if let Some(pp) = self
+            .blast_source
+            .and_then(|_| self.simulate_active_poison_pill())
+        {
+            col = col.child(
+                div()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(rgb(Ink::Rule.hex()))
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(10.0))
+                    .text_color(rgb(Ink::Apricot.hex()))
+                    .child(format!(
+                        "POISON PILL ({}) · cutoff={} · direct={} · trans={} · {} ns",
+                        pp.mutation.as_str(),
+                        pp.early_cutoff,
+                        pp.direct_static.len(),
+                        pp.transitive_static.len(),
+                        pp.elapsed_ns
+                    )),
+            );
+        }
+        if !self.leyline_claims.is_empty() || !self.taint_paths.is_empty() {
+            let claims_proj = self.project_active_claims();
+            let taint_overlay =
+                project_taint_ribbons(&self.atlas, &self.taint_paths, MAX_TAINT_RIBBONS);
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(rgb(Ink::Rule.hex()))
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(10.0))
+                    .text_color(rgb(Ink::Dim.hex()))
+                    .child(format!(
+                        "LEYLINE LOD {} · {} claims ({} attention)",
+                        claims_proj.zoom_lod_tier,
+                        claims_proj.total_claims,
+                        claims_proj.attention_lots
+                    ))
+                    .child(format!(
+                        "TAINT RIBBONS · {} rendered ({} unguarded)",
+                        taint_overlay.ribbons.len(),
+                        taint_overlay.unguarded_count
+                    )),
+            );
+        }
+
+        // 5. Active 4D Commit + Axis legend
         col = col.child(
             div()
                 .flex()
@@ -919,7 +1276,7 @@ impl Render for RepoView {
             commit_idx: self.commit_idx,
             focused: self
                 .focused
-                .or_else(|| if self.camera.dist < 1150.0 { self.selected } else { None }),
+                .or(if self.camera.dist < 1150.0 { self.selected } else { None }),
             camera_moving,
             scan: self.scan_progress(),
             blast_source: self.blast_source,
@@ -999,6 +1356,10 @@ impl Render for RepoView {
                             };
                             cx.notify();
                         }
+                    }
+                    "k" => {
+                        this.toggle_mutation_kind();
+                        cx.notify();
                     }
                     "r" => {
                         this.focused = None;
