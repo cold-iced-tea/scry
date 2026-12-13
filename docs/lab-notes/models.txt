@@ -1,0 +1,16 @@
+live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947 granite3.3:2b raw 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947 granite3.3:2b tail 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947 granite3.3:2b compact 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-07bd1f170855240f9e162bf54ea494a8bc1c73d8cbd1365d7fccbeb7d2504947 granite3.3:2b focused 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf mistral:7b raw 2 {"retry": 0, "taint": 0, "deadlock": 2, "lease": 0}
+live-6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf mistral:7b tail 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf mistral:7b compact 12 {"retry": 1, "taint": 5, "deadlock": 6, "lease": 0}
+live-6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf mistral:7b focused 1 {"retry": 0, "taint": 0, "deadlock": 1, "lease": 0}
+live-78fad5d182a7c33065e153a5f8ba210754207ba9d91973f57dffa7f487363753 phi4-mini:3.8b raw 4 {"retry": 0, "taint": 0, "deadlock": 4, "lease": 0}
+live-78fad5d182a7c33065e153a5f8ba210754207ba9d91973f57dffa7f487363753 phi4-mini:3.8b tail 4 {"retry": 0, "taint": 0, "deadlock": 4, "lease": 0}
+live-78fad5d182a7c33065e153a5f8ba210754207ba9d91973f57dffa7f487363753 phi4-mini:3.8b compact 8 {"retry": 0, "taint": 0, "deadlock": 8, "lease": 0}
+live-78fad5d182a7c33065e153a5f8ba210754207ba9d91973f57dffa7f487363753 phi4-mini:3.8b focused 6 {"retry": 4, "taint": 0, "deadlock": 2, "lease": 0}
+live-dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364 qwen2.5-coder:7b raw 4 {"retry": 0, "taint": 0, "deadlock": 4, "lease": 0}
+live-dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364 qwen2.5-coder:7b tail 2 {"retry": 0, "taint": 0, "deadlock": 2, "lease": 0}
+live-dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364 qwen2.5-coder:7b compact 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
+live-dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364 qwen2.5-coder:7b focused 0 {"retry": 0, "taint": 0, "deadlock": 0, "lease": 0}
