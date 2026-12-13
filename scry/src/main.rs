@@ -6,14 +6,15 @@ use paint::{render_scene, Fonts};
 use repo_view::RepoView;
 use scry_core::{
     compute_beta1_persistence, compute_phase_field, demo_constellation_ensemble,
-    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs, digest_check_diff_pretty,
+    demo_euclid_ai_search, demo_euclid_human_proof, diff_proofs,
+    digest_check_diff_with_options_pretty,
     digest_petition_brief_pretty, digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty,
     generate_erdos_ensemble, generate_erdos_szekeres_human_baseline,
     generate_erdos_szekeres_search, generate_raft_ensemble, generate_raft_jitter_baseline,
     generate_raft_livelock, generate_siege_active, generate_siege_baseline,
     generate_siege_ensemble, hit_scene, index_git_repo, layout_proof_compare,
     layout_proof_with_clay, parse_lean_search_json, parse_lean_source, BoundaryState, Camera,
-    CounterfactualState, FoldMode, Frame, IndexedDependencyGraph, Ink, LiveWatcher, MutationKind,
+    CheckDiffOptions, CounterfactualState, FoldMode, Frame, IndexedDependencyGraph, Ink, LiveWatcher, MutationKind,
     NodeKind, PersistenceLoop, PhaseField, ProofDiff, ProofStrand, Scene, SiegeConfig, SpineClay,
     Target, WatchConfig,
 };
@@ -27,7 +28,7 @@ const FONT_IM_FELL_SC: &[u8] = include_bytes!("../../assets/fonts/IMFellEnglishS
 const FONT_JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 const VERSION: &str = concat!("scry ", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
+const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
 
 const HELP_MAIN: &str = concat!(
     "scry ",
@@ -82,7 +83,7 @@ USAGE:
 SUBCOMMANDS:
     repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE]
         Emit repository or focused file Floorplan DOM digest
-    check-diff [PATH] [--base REF] [--commits N] [--min-weight W]
+    check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE]
         Verify crate cycles, non-dev test-support leaks, and co-change omens
     petition <FILE>
         Validate and render a canonical `petition-brief/1` advisory card
@@ -188,6 +189,8 @@ enum CliMode {
         base: String,
         commits: usize,
         min_weight: u32,
+        working_tree: bool,
+        wards: Option<String>,
     },
     DigestPetition(String),
     DigestPoisonPill {
@@ -366,6 +369,8 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                     let mut base = "origin/master".to_string();
                     let mut commits = 300usize;
                     let mut min_weight = 8u32;
+                    let mut working_tree = false;
+                    let mut wards: Option<String> = None;
                     let mut i = 0;
                     while i < tail.len() {
                         if tail[i] == "--base" {
@@ -386,6 +391,15 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                             };
                             min_weight = val.max(1);
                             i += 2;
+                        } else if tail[i] == "--working-tree" {
+                            working_tree = true;
+                            i += 1;
+                        } else if tail[i] == "--wards" {
+                            let Some(val) = tail.get(i + 1) else {
+                                return Err(USAGE.to_string());
+                            };
+                            wards = Some(val.clone());
+                            i += 2;
                         } else if tail[i].starts_with('-') {
                             return Err(USAGE.to_string());
                         } else {
@@ -398,6 +412,8 @@ fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                         base,
                         commits,
                         min_weight,
+                        working_tree,
+                        wards,
                     })
                 }
                 "petition" => match tail {
@@ -1876,9 +1892,15 @@ fn run_headless_digest(mode: &CliMode) -> Result<(String, bool), String> {
             base,
             commits,
             min_weight,
+            working_tree,
+            wards,
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
-            digest_check_diff_pretty(&atlas, base, *min_weight)
+            let opts = CheckDiffOptions {
+                working_tree: *working_tree,
+                wards_path: wards.as_deref().map(Path::new),
+            };
+            digest_check_diff_with_options_pretty(&atlas, base, *min_weight, &opts)
         }
         CliMode::DigestPetition(file) => {
             let raw = std::fs::read_to_string(file)
@@ -2186,7 +2208,29 @@ mod tests {
                 path: "/tmp/r".into(),
                 base: "origin/master".into(),
                 commits: 300,
-                min_weight: 6
+                min_weight: 6,
+                working_tree: false,
+                wards: None,
+            })
+        );
+        assert_eq!(
+            parse_cli(&[
+                "dom".into(),
+                "check-diff".into(),
+                ".".into(),
+                "--base".into(),
+                "main".into(),
+                "--working-tree".into(),
+                "--wards".into(),
+                ".scry-wards.toml".into(),
+            ]),
+            Ok(CliMode::CheckDiff {
+                path: ".".into(),
+                base: "main".into(),
+                commits: 300,
+                min_weight: 8,
+                working_tree: true,
+                wards: Some(".scry-wards.toml".into()),
             })
         );
         assert_eq!(

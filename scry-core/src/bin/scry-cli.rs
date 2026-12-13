@@ -3,20 +3,21 @@
 //! Runs on headless Linux CI and agent daemons with `DISPLAY` and `WAYLAND_DISPLAY` unset.
 
 use scry_core::{
-    compute_phase_field, demo_euclid_ai_search, demo_euclid_human_proof, digest_check_diff_pretty,
+    compute_phase_field, demo_euclid_ai_search, demo_euclid_human_proof,
+    digest_check_diff_with_options_pretty,
     digest_petition_brief_pretty, digest_repo_file_pretty, digest_repo_pretty, digest_trace_pretty,
     generate_erdos_ensemble, generate_erdos_szekeres_human_baseline,
     generate_erdos_szekeres_search, generate_raft_ensemble, generate_raft_jitter_baseline,
     generate_raft_livelock, generate_siege_active, generate_siege_baseline,
     generate_siege_ensemble, index_git_repo, parse_lean_search_json, parse_lean_source,
     parse_scry_trace_json, IndexedDependencyGraph, LiveWatcher, MutationKind, ProofStrand,
-    SiegeConfig, WatchConfig,
+    SiegeConfig, WatchConfig, CheckDiffOptions,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
 const VERSION: &str = concat!("scry-cli ", env!("CARGO_PKG_VERSION"), " (headless)");
-const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | watch [--threshold F] [--sock PATH]]";
+const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | watch [--threshold F] [--sock PATH]]";
 
 const HELP_MAIN: &str = concat!(
     "scry-cli ",
@@ -65,7 +66,7 @@ USAGE:
 SUBCOMMANDS:
     repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE]
         Emit repository or focused file Floorplan DOM digest
-    check-diff [PATH] [--base REF] [--commits N] [--min-weight W]
+    check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE]
         Verify crate cycles, non-dev test-support leaks, and co-change omens
     petition <FILE>
         Validate and render a canonical `petition-brief/1` advisory card
@@ -314,6 +315,8 @@ fn dispatch(args: &[String]) -> Result<(String, bool), String> {
                     let mut base = "origin/master".to_string();
                     let mut commits = 300usize;
                     let mut min_weight = 8u32;
+                    let mut working_tree = false;
+                    let mut wards: Option<String> = None;
                     let mut i = 0;
                     while i < tail.len() {
                         if tail[i] == "--base" {
@@ -333,6 +336,12 @@ fn dispatch(args: &[String]) -> Result<(String, bool), String> {
                                 .ok_or_else(|| USAGE.to_string())?
                                 .max(1);
                             i += 2;
+                        } else if tail[i] == "--working-tree" {
+                            working_tree = true;
+                            i += 1;
+                        } else if tail[i] == "--wards" {
+                            wards = Some(tail.get(i + 1).ok_or_else(|| USAGE.to_string())?.clone());
+                            i += 2;
                         } else if tail[i].starts_with('-') {
                             return Err(USAGE.to_string());
                         } else {
@@ -341,7 +350,11 @@ fn dispatch(args: &[String]) -> Result<(String, bool), String> {
                         }
                     }
                     let atlas = index_git_repo(Path::new(&path), commits)?;
-                    digest_check_diff_pretty(&atlas, &base, min_weight)
+                    let opts = CheckDiffOptions {
+                        working_tree,
+                        wards_path: wards.as_deref().map(Path::new),
+                    };
+                    digest_check_diff_with_options_pretty(&atlas, &base, min_weight, &opts)
                 }
                 "petition" => match tail {
                     [file] if !file.starts_with('-') => {
