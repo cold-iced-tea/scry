@@ -68,15 +68,7 @@ impl BoundaryState {
 }
 
 pub fn segments_intersect(a1: [f32; 2], b1: [f32; 2], a2: [f32; 2], b2: [f32; 2]) -> bool {
-    if !a1[0].is_finite()
-        || !a1[1].is_finite()
-        || !b1[0].is_finite()
-        || !b1[1].is_finite()
-        || !a2[0].is_finite()
-        || !a2[1].is_finite()
-        || !b2[0].is_finite()
-        || !b2[1].is_finite()
-    {
+    if [a1, b1, a2, b2].iter().flatten().any(|v| !v.is_finite()) {
         return false;
     }
     let cross = |o: [f32; 2], p: [f32; 2], q: [f32; 2]| -> f64 {

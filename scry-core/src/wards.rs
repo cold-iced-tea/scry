@@ -1938,16 +1938,14 @@ pub fn classify_policy_files(
     wards_rel_paths: &[String],
     extra_policy_files: &[String],
 ) -> Vec<String> {
-    let norm_wards: HashSet<String> = wards_rel_paths
-        .iter()
-        .map(|p| normalize_rel_path(p))
-        .filter(|p| !p.is_empty())
-        .collect();
-    let norm_extras: HashSet<String> = extra_policy_files
-        .iter()
-        .map(|p| normalize_rel_path(p))
-        .filter(|p| !p.is_empty())
-        .collect();
+    let norm_set = |paths: &[String]| -> HashSet<String> {
+        paths
+            .iter()
+            .map(|p| normalize_rel_path(p))
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    let (norm_wards, norm_extras) = (norm_set(wards_rel_paths), norm_set(extra_policy_files));
 
     let mut policy: BTreeSet<String> = BTreeSet::new();
     for file in touched {

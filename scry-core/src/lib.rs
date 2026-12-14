@@ -5,6 +5,7 @@ pub mod cloister;
 pub mod color;
 pub mod digest;
 pub mod divination;
+pub mod egraph;
 pub mod fault_lines;
 pub mod federated;
 pub mod flight_recorder;
@@ -14,6 +15,7 @@ pub mod lapse;
 pub mod lean;
 pub mod lean_search;
 pub mod leyline_claims;
+pub mod mdl;
 pub mod persistence;
 pub mod petition;
 pub mod phase;
@@ -65,6 +67,12 @@ pub use divination::{
     DEFAULT_PIERCE_MAX_NODES, MAX_ALLOWED_DEPTH, MAX_ALLOWED_NODES, SCRY_FATHOM_FORMAT,
     SCRY_PIERCE_FORMAT,
 };
+pub use egraph::{
+    apert_atom, cloister_admission_term, crosses_cloister_atom, prove_equivalent, prove_refinement,
+    vow_clear_atom, ward_admission_term, EClassId, EGraph, EquivalenceProof, RefinementProof,
+    SaturationLimits, SaturationReport, SaturationStatus, VowNode, VowTerm,
+    MAX_SEMANTIC_ATOMS_CEILING, MAX_TERM_DEPTH,
+};
 pub use fault_lines::{
     append_fault_lines_to_orbit_scene, append_fault_lines_to_scene, build_fault_line_overlay,
     digest_fault_lines_json, digest_fault_lines_pretty, parse_leyline_strain_json,
@@ -78,6 +86,10 @@ pub use federated::{
 pub use flight_recorder::{
     compare_rcore_traces, compute_revisit_orbital_rings, FlightRecorderReport, QueryFrontierEvent,
     RCoreComparison, RevisitOrbitalRing, MAX_ORBITAL_RINGS, MAX_TRACKED_SYMBOLS,
+};
+pub use mdl::{
+    evaluate_vitrification, exception_bits, log2_binom, raw_data_bits, rissanen_int_bits,
+    MdlConfig, MdlVerdict, OverfitReason, RuleSpec, VitrificationEvidence,
 };
 pub use leyline_claims::{
     ingest_leyline_claims_json, log_zoom_lod, project_claims_onto_voronoi, LeylineClaim,
