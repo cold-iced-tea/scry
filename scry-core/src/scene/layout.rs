@@ -1,3 +1,7 @@
+use super::{
+    CounterfactualEffect, CounterfactualState, Drawing, FoldMode, Font, Frame, Ink, LinkStyle,
+    Node, NodeKind, Outpost, ProofDiff, ProofStrand, Scene, SceneItem, SpineClay, Target,
+};
 use crate::boundary::{layout_rail_temporally_stable, BoundaryState, RailLabel};
 use crate::chassis::{build_meta_chassis, ControlStratum};
 use crate::color::{edge_hex, keycap_patina_colors, PaletteHue};
@@ -5,727 +9,6 @@ use crate::graph_math::{fixed_length_particle, holten_bundle_points};
 use crate::phase::PhaseField;
 use crate::space::{project, project_polyline_clipped, Camera, LOOK_Y, PLAIN_Y};
 use std::collections::{HashMap, HashSet};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ink {
-    Paper,
-    Panel,
-    Rule,
-    Ink,
-    Ink2,
-    Dim,
-    Mute,
-    Faint,
-    Violet,
-    VioletDeep,
-    Apricot,
-    ApricotBright,
-    Rubric,
-}
-
-impl Ink {
-    pub const fn hex(self) -> u32 {
-        match self {
-            Self::Paper => 0x090b09,
-            Self::Panel => 0x0f130e,
-            Self::Rule => 0x333b2a,
-            Self::Ink => 0xd6dfbc,
-            Self::Ink2 => 0xc3cba9,
-            Self::Dim => 0xa0ac8b,
-            Self::Mute => 0x7d876b,
-            Self::Faint => 0x5d6650,
-            Self::Violet => 0xb39cc5,
-            Self::VioletDeep => 0x3a3346,
-            Self::Apricot => 0xd8a478,
-            Self::ApricotBright => 0xffb885,
-            Self::Rubric => 0xf49686,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Font {
-    Display,
-    SmallCaps,
-    Mono,
-}
-
-#[derive(Debug, Clone)]
-pub enum Drawing {
-    Path {
-        points: Vec<[f32; 2]>,
-        ink: Ink,
-        alpha: f32,
-        width: f32,
-        dash: Option<[f32; 2]>,
-    },
-    HexPath {
-        points: Vec<[f32; 2]>,
-        hex: u32,
-        alpha: f32,
-        width: f32,
-        dash: Option<[f32; 2]>,
-    },
-    /// Filled 2D polygon with optional crisp border stroke (used for 2.5D Voronoi basalt prisms).
-    Poly {
-        points: Vec<[f32; 2]>,
-        fill_hex: u32,
-        fill_alpha: f32,
-        stroke_hex: Option<u32>,
-        stroke_alpha: f32,
-        stroke_width: f32,
-    },
-    Dot {
-        at: [f32; 2],
-        radius: f32,
-        ink: Ink,
-    },
-    /// Opaque filled character-cell keycap (OKLCH patina shield + 1px border + dual-polarity glyph).
-    Keycap {
-        at: [f32; 2],
-        size: [f32; 2],
-        plate_hex: u32,
-        border_hex: u32,
-        fg_hex: u32,
-        glyph: String,
-        font_size: f32,
-    },
-    Text {
-        at: [f32; 2],
-        text: String,
-        ink: Ink,
-        font: Font,
-        size: f32,
-        centered: bool,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeKind {
-    Root,
-    /// Routine mechanical tactic / deterministic step (tucked into hydrophobic core).
-    Auto,
-    /// Creative mathematical leap / `have` / model judgement (surface-exposed violet).
-    Leap,
-    /// Case split / induction / branch (`⑂`).
-    Split,
-    /// Bundled mechanical tactics (`×N`).
-    Bundle,
-    /// Subgoal / lemma side-strand.
-    Subgoal,
-    /// Unproven `sorry` / open goal knot (`◇` apricot hollow).
-    Hole,
-    /// Final QED / conclusion tip (`∎`).
-    Qed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FoldMode {
-    Auto,
-    Folded,
-    Extended,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Node(usize),
-    Outpost(usize),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Node {
-    pub id: usize,
-    pub step_num: u64,
-    pub kind: NodeKind,
-    pub title: String,
-    pub tactic: String,
-    pub goal_state: String,
-    pub detail: String,
-    pub weight: u64,
-    pub dead_end: bool,
-    pub open_hole: bool,
-    pub bundle_count: Option<u32>,
-    pub side_of: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outpost {
-    pub id: usize,
-    pub name: String,
-    pub library: String,
-    pub shared_theorems: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tether {
-    pub node_id: usize,
-    pub outpost_id: usize,
-    pub dead_end: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkStyle {
-    Supports,
-    Opposes,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Link {
-    pub from: usize,
-    pub to: usize,
-    pub style: LinkStyle,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProofStrand {
-    pub theorem: String,
-    pub statement: String,
-    pub source_label: String,
-    pub status: String,
-    pub nodes: Vec<Node>,
-    pub outposts: Vec<Outpost>,
-    pub tethers: Vec<Tether>,
-    pub links: Vec<Link>,
-    pub notice: Option<String>,
-    pub demo: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProofDiff {
-    pub baseline_label: String,
-    pub node_delta: i64,
-    pub dead_end_delta: i64,
-    pub first_divergence: Option<(usize, usize, String)>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SceneItem {
-    pub target: Option<Target>,
-    pub depth: f32,
-    pub alpha: f32,
-    pub centre: [f32; 2],
-    pub hit_radius: f32,
-    pub drawings: Vec<Drawing>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Scene {
-    pub items: Vec<SceneItem>,
-}
-
-/// Counterfactual effect on a node when one or more outposts/nodes are poisoned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CounterfactualEffect {
-    Unaffected,
-    Poisoned,
-    Collapsed,
-    Resurrected,
-    /// Cycle participant promoted from `UNDECIDED -> IN`, or an open `Hold` shattered into `Qed`!
-    Resolved,
-}
-
-/// Interactive Poison-Pill counterfactual state (`Alt-Click` or `X` on any outpost/node).
-#[derive(Debug, Clone, Default)]
-pub struct CounterfactualState {
-    pub poisoned_outposts: HashSet<usize>,
-    pub poisoned_nodes: HashSet<usize>,
-}
-
-/// Result of `<50 µs` Dung grounded-extension + support re-evaluation.
-#[derive(Debug, Clone, Default)]
-pub struct CounterfactualReport {
-    pub node_effects: HashMap<usize, CounterfactualEffect>,
-    pub bridge_links: HashSet<(usize, usize)>,
-    pub shattered_holds: HashSet<usize>,
-    pub poisoned_count: usize,
-    pub collapsed_count: usize,
-    pub resurrected_count: usize,
-    pub resolved_count: usize,
-}
-
-impl CounterfactualState {
-    pub fn is_active(&self) -> bool {
-        !self.poisoned_outposts.is_empty() || !self.poisoned_nodes.is_empty()
-    }
-
-    pub fn toggle_target(&mut self, target: Target) {
-        match target {
-            Target::Outpost(id) => {
-                if !self.poisoned_outposts.remove(&id) {
-                    self.poisoned_outposts.insert(id);
-                }
-            }
-            Target::Node(id) => {
-                if !self.poisoned_nodes.remove(&id) {
-                    self.poisoned_nodes.insert(id);
-                }
-            }
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.poisoned_outposts.clear();
-        self.poisoned_nodes.clear();
-    }
-
-    /// Evaluate the Dung grounded extension & support circuit before and after poison injection.
-    pub fn evaluate(&self, proof: &ProofStrand) -> CounterfactualReport {
-        if !self.is_active() {
-            return CounterfactualReport::default();
-        }
-        // 1. Directly poisoned nodes (explicitly poisoned OR live node tethered to poisoned outpost).
-        let mut poisoned: HashSet<usize> = self.poisoned_nodes.clone();
-        for t in &proof.tethers {
-            if self.poisoned_outposts.contains(&t.outpost_id) && !t.dead_end {
-                poisoned.insert(t.node_id);
-            }
-        }
-
-        // 2. Build incoming `Opposes` and `Supports` maps.
-        let mut attackers: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut participants: HashSet<usize> = HashSet::new();
-        for l in &proof.links {
-            if l.style == LinkStyle::Opposes {
-                attackers.entry(l.to).or_default().push(l.from);
-                participants.insert(l.from);
-                participants.insert(l.to);
-            }
-        }
-
-        // Helper: solve Dung grounded extension `(in_set, out_set)` given a disabled set.
-        let solve_grounded = |disabled: &HashSet<usize>| -> (HashSet<usize>, HashSet<usize>) {
-            let mut in_set: HashSet<usize> = HashSet::new();
-            let mut out_set: HashSet<usize> = HashSet::new();
-            for &id in &participants {
-                if disabled.contains(&id) {
-                    out_set.insert(id);
-                }
-            }
-            loop {
-                let mut changed = false;
-                for &id in &participants {
-                    if in_set.contains(&id) || out_set.contains(&id) {
-                        continue;
-                    }
-                    let atks = attackers.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-                    if atks.iter().all(|a| out_set.contains(a)) {
-                        in_set.insert(id);
-                        changed = true;
-                    } else if atks.iter().any(|a| in_set.contains(a)) {
-                        out_set.insert(id);
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-            }
-            (in_set, out_set)
-        };
-
-        let empty = HashSet::new();
-        let (base_in, base_out) = solve_grounded(&empty);
-        let (now_in, now_out) = solve_grounded(&poisoned);
-
-        let mut node_effects: HashMap<usize, CounterfactualEffect> = HashMap::new();
-        for &id in &poisoned {
-            node_effects.insert(id, CounterfactualEffect::Poisoned);
-        }
-        for &id in &participants {
-            if poisoned.contains(&id) {
-                continue;
-            }
-            let was_undecided = !base_in.contains(&id) && !base_out.contains(&id);
-            if was_undecided && now_in.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Resolved);
-            } else if was_undecided && now_out.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Collapsed);
-            } else if base_out.contains(&id) && now_in.contains(&id) {
-                node_effects.insert(id, CounterfactualEffect::Resurrected);
-            } else if base_in.contains(&id) && (now_out.contains(&id) || !now_in.contains(&id)) {
-                node_effects.insert(id, CounterfactualEffect::Collapsed);
-            }
-        }
-
-        // 2b. Paradox Shatter check: if an open `Hold` gate depended on previously-UNDECIDED
-        //     cycle participants and every one of them is now decided (with >=1 `IN` winner),
-        //     the chiral rotor shatters and the `Hold` resolves into a live `✦ Qed` state!
-        let mut shattered_holds: HashSet<usize> = HashSet::new();
-        for n in &proof.nodes {
-            if !n.open_hole || poisoned.contains(&n.id) {
-                continue;
-            }
-            let mut cycle_parents: Vec<usize> = proof
-                .links
-                .iter()
-                .filter(|l| l.style == LinkStyle::Supports && l.to == n.id)
-                .map(|l| l.from)
-                .filter(|p| participants.contains(p) && !base_in.contains(p) && !base_out.contains(p))
-                .collect();
-            // Fallback: if the Hold wasn't explicitly linked via `Supports` from each cycle vertex,
-            // check if any previously-UNDECIDED cycle participant shares an outpost with this Hold.
-            if cycle_parents.is_empty() {
-                let hold_ops: HashSet<usize> = proof
-                    .tethers
-                    .iter()
-                    .filter(|t| t.node_id == n.id)
-                    .map(|t| t.outpost_id)
-                    .collect();
-                cycle_parents = participants
-                    .iter()
-                    .copied()
-                    .filter(|p| !base_in.contains(p) && !base_out.contains(p))
-                    .filter(|p| {
-                        proof
-                            .tethers
-                            .iter()
-                            .any(|t| t.node_id == *p && hold_ops.contains(&t.outpost_id))
-                    })
-                    .collect();
-            }
-            if !cycle_parents.is_empty()
-                && cycle_parents
-                    .iter()
-                    .all(|p| now_in.contains(p) || now_out.contains(p))
-                && cycle_parents.iter().any(|p| now_in.contains(p))
-            {
-                shattered_holds.insert(n.id);
-                node_effects.insert(n.id, CounterfactualEffect::Resolved);
-            }
-        }
-
-        // 3. Propagate lost `Supports` edges (skipping shattered Holds that resolved to `Qed`!).
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for l in &proof.links {
-                if l.style != LinkStyle::Supports {
-                    continue;
-                }
-                if shattered_holds.contains(&l.to) {
-                    continue;
-                }
-                let src_bad = matches!(
-                    node_effects.get(&l.from),
-                    Some(CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed)
-                );
-                if src_bad && !node_effects.contains_key(&l.to) {
-                    node_effects.insert(l.to, CounterfactualEffect::Collapsed);
-                    changed = true;
-                }
-            }
-        }
-
-        // 4. Identify load-bearing bridge links that transmitted the shockwave.
-        let mut bridge_links: HashSet<(usize, usize)> = HashSet::new();
-        for l in &proof.links {
-            if node_effects.contains_key(&l.from) || node_effects.contains_key(&l.to) {
-                bridge_links.insert((l.from, l.to));
-            }
-        }
-
-        let poisoned_count = node_effects
-            .values()
-            .filter(|&&e| e == CounterfactualEffect::Poisoned)
-            .count();
-        let collapsed_count = node_effects
-            .values()
-            .filter(|&&e| e == CounterfactualEffect::Collapsed)
-            .count();
-        let resurrected_count = node_effects
-            .values()
-            .filter(|&&e| e == CounterfactualEffect::Resurrected)
-            .count();
-        let resolved_count = node_effects
-            .values()
-            .filter(|&&e| e == CounterfactualEffect::Resolved)
-            .count();
-
-        CounterfactualReport {
-            node_effects,
-            bridge_links,
-            shattered_holds,
-            poisoned_count,
-            collapsed_count,
-            resurrected_count,
-            resolved_count,
-        }
-    }
-}
-/// Grabbing any vertebra tugs it in camera-plane 3D space while neighbors follow
-/// with a smooth Gaussian falloff and underdamped elastic jelly spring physics.
-#[derive(Debug, Clone, Default)]
-pub struct SpineClay {
-    pub target_offsets: HashMap<usize, [f32; 3]>,
-    pub current_offsets: HashMap<usize, [f32; 3]>,
-    velocities: HashMap<usize, [f32; 3]>,
-}
-
-impl SpineClay {
-    pub fn offset(&self, id: usize) -> [f32; 3] {
-        self.current_offsets.get(&id).copied().unwrap_or([0.0, 0.0, 0.0])
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.target_offsets.is_empty() && self.current_offsets.is_empty()
-    }
-
-    /// Tug a single node (`grabbed_id`) by `world_delta`, bending neighboring spine
-    /// vertebrae and attached side-strands with a Gaussian clay falloff.
-    pub fn sculpt_tug(&mut self, proof: &ProofStrand, grabbed_id: usize, world_delta: [f32; 3]) {
-        if !world_delta[0].is_finite() || !world_delta[1].is_finite() || !world_delta[2].is_finite() {
-            return;
-        }
-        let Some(grabbed) = proof.nodes.iter().find(|n| n.id == grabbed_id) else {
-            return;
-        };
-        let main_ids: Vec<usize> = proof
-            .nodes
-            .iter()
-            .filter(|n| n.side_of.is_none())
-            .map(|n| n.id)
-            .collect();
-
-        const MAX_CLAY_OFFSET: f32 = 4_000.0;
-        let add_delta = |map: &mut HashMap<usize, [f32; 3]>, id: usize, w: f32| {
-            let e = map.entry(id).or_insert([0.0, 0.0, 0.0]);
-            for axis in 0..3 {
-                let step = world_delta[axis] * w;
-                if !step.is_finite() {
-                    e[axis] = world_delta[axis].signum() * MAX_CLAY_OFFSET;
-                } else {
-                    let next = e[axis] + step;
-                    e[axis] = if next.is_finite() {
-                        next.clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET)
-                    } else {
-                        next.signum() * MAX_CLAY_OFFSET
-                    };
-                }
-            }
-        };
-
-        if let Some(parent_id) = grabbed.side_of {
-            // Pulling a limb/side-strand moves it 100% and gently curves its parent vertebra!
-            add_delta(&mut self.target_offsets, grabbed_id, 1.0);
-            if let Some(p_pos) = main_ids.iter().position(|&id| id == parent_id) {
-                for (i, &mid) in main_ids.iter().enumerate() {
-                    let dist = (i as f32 - p_pos as f32).abs();
-                    if dist <= 2.0 {
-                        let w = 0.34 * (-((dist / 1.4).powi(2))).exp();
-                        add_delta(&mut self.target_offsets, mid, w);
-                    }
-                }
-            }
-        } else if let Some(g_pos) = main_ids.iter().position(|&id| id == grabbed_id) {
-            // Pulling a spine vertebra bends ±5 neighbors like warm clay (sigma = 2.2 hops)
-            // and carries attached side-strands along at 72% weight.
-            let sigma = 2.2_f32;
-            let mut moved_parents: HashMap<usize, f32> = HashMap::new();
-            for (i, &mid) in main_ids.iter().enumerate() {
-                let dist = (i as f32 - g_pos as f32).abs();
-                if dist <= 5.0 {
-                    let w = (-((dist / sigma).powi(2))).exp();
-                    add_delta(&mut self.target_offsets, mid, w);
-                    moved_parents.insert(mid, w);
-                }
-            }
-            for node in &proof.nodes {
-                if let Some(pid) = node.side_of {
-                    if let Some(&pw) = moved_parents.get(&pid) {
-                        add_delta(&mut self.target_offsets, node.id, pw * 0.72);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Advance underdamped elastic jelly springs (`dt` in seconds).
-    /// Returns `true` while any node is still wobbling/settling.
-    pub fn step_jelly(&mut self, dt: f32) -> bool {
-        let dt = if dt.is_finite() {
-            dt.clamp(0.001, 0.04)
-        } else {
-            0.016
-        };
-        let stiffness = 145.0_f32;
-        let damping = 14.2_f32; // ζ ≈ 0.59: soft tactile jelly bounce!
-
-        let mut all_ids: Vec<usize> = self.target_offsets.keys().copied().collect();
-        for &id in self.current_offsets.keys() {
-            if !all_ids.contains(&id) {
-                all_ids.push(id);
-            }
-        }
-        const MAX_CLAY_OFFSET: f32 = 4_000.0;
-        let mut active = false;
-        let mut to_prune = Vec::new();
-        for id in all_ids {
-            let raw_tgt = self.target_offsets.get(&id).copied().unwrap_or([0.0; 3]);
-            let tgt = [
-                if raw_tgt[0].is_finite() { raw_tgt[0].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
-                if raw_tgt[1].is_finite() { raw_tgt[1].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
-                if raw_tgt[2].is_finite() { raw_tgt[2].clamp(-MAX_CLAY_OFFSET, MAX_CLAY_OFFSET) } else { 0.0 },
-            ];
-            if let Some(entry) = self.target_offsets.get_mut(&id) {
-                *entry = tgt;
-            }
-            let cur = self.current_offsets.entry(id).or_insert([0.0; 3]);
-            let vel = self.velocities.entry(id).or_insert([0.0; 3]);
-            let mut energy = 0.0_f32;
-            let mut finite = true;
-            for axis in 0..3 {
-                if !cur[axis].is_finite() {
-                    cur[axis] = tgt[axis];
-                }
-                if !vel[axis].is_finite() {
-                    vel[axis] = 0.0;
-                }
-                let disp = tgt[axis] - cur[axis];
-                let acc = disp * stiffness - vel[axis] * damping;
-                let next_vel = vel[axis] + acc * dt;
-                let next_cur = cur[axis] + next_vel * dt;
-                if !disp.is_finite() || !acc.is_finite() || !next_vel.is_finite() || !next_cur.is_finite() {
-                    cur[axis] = tgt[axis];
-                    vel[axis] = 0.0;
-                    finite = false;
-                } else {
-                    vel[axis] = next_vel;
-                    cur[axis] = next_cur.clamp(-MAX_CLAY_OFFSET * 2.0, MAX_CLAY_OFFSET * 2.0);
-                    energy += disp.abs() + vel[axis].abs();
-                }
-            }
-            if finite && energy.is_finite() && energy > 0.25 {
-                active = true;
-            } else {
-                *cur = tgt;
-                *vel = [0.0; 3];
-                if tgt == [0.0; 3] {
-                    to_prune.push(id);
-                }
-            }
-        }
-        for id in to_prune {
-            self.current_offsets.remove(&id);
-            self.velocities.remove(&id);
-            self.target_offsets.remove(&id);
-        }
-        active
-    }
-
-    /// Snap target clay back to zero so the spine springs smoothly back to its rest pose.
-    pub fn reset(&mut self) {
-        self.target_offsets.clear();
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Frame {
-    pub w: f32,
-    pub h: f32,
-    pub t: f32,
-    pub reduced_motion: bool,
-    pub fold: FoldMode,
-    /// 4D time cursor: only reveal nodes with index `<= time_cursor` (`None` = full proof).
-    pub time_cursor: Option<usize>,
-    /// Domain unfold: unfold ±4 nodes around this node into an open front arc.
-    pub focus_domain: Option<usize>,
-    /// Scan pulse `0.0..=1.0` lighting leaps, holes, and dead ends.
-    pub scan: Option<f32>,
-}
-
-impl ProofStrand {
-    pub fn is_flagged(node: &Node) -> bool {
-        node.dead_end || node.open_hole || node.kind == NodeKind::Leap
-    }
-
-    pub fn next_dead_end_or_tip(&self, from: Option<usize>) -> Option<usize> {
-        let start = from
-            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
-            .unwrap_or(0);
-        self.nodes
-            .iter()
-            .skip(start)
-            .find(|n| n.dead_end)
-            .or_else(|| self.nodes.iter().find(|n| n.dead_end))
-            .or_else(|| self.nodes.last())
-            .map(|n| n.id)
-    }
-
-    pub fn next_hole(&self, from: Option<usize>) -> Option<usize> {
-        let start = from
-            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
-            .unwrap_or(0);
-        self.nodes
-            .iter()
-            .skip(start)
-            .find(|n| n.open_hole || n.kind == NodeKind::Hole)
-            .or_else(|| {
-                self.nodes
-                    .iter()
-                    .find(|n| n.open_hole || n.kind == NodeKind::Hole)
-            })
-            .map(|n| n.id)
-    }
-
-    pub fn next_leap(&self, from: Option<usize>) -> Option<usize> {
-        let start = from
-            .and_then(|fid| self.nodes.iter().position(|n| n.id == fid).map(|p| p + 1))
-            .unwrap_or(0);
-        self.nodes
-            .iter()
-            .skip(start)
-            .find(|n| n.kind == NodeKind::Leap)
-            .or_else(|| self.nodes.iter().find(|n| n.kind == NodeKind::Leap))
-            .map(|n| n.id)
-    }
-}
-
-pub fn diff_proofs(primary: &ProofStrand, baseline: &ProofStrand) -> ProofDiff {
-    let p_dead = primary.nodes.iter().filter(|n| n.dead_end).count() as i64;
-    let b_dead = baseline.nodes.iter().filter(|n| n.dead_end).count() as i64;
-    let n = primary.nodes.len().min(baseline.nodes.len());
-    let mut first_divergence = None;
-    for i in 0..n {
-        let a = &primary.nodes[i];
-        let b = &baseline.nodes[i];
-        if a.tactic != b.tactic
-            || a.dead_end != b.dead_end
-            || a.open_hole != b.open_hole
-            || a.kind != b.kind
-            || a.title != b.title
-            || a.detail != b.detail
-            || a.goal_state != b.goal_state
-        {
-            first_divergence = Some((a.id, b.id, format!("`{}` vs `{}`", a.title, b.title)));
-            break;
-        }
-    }
-    if first_divergence.is_none() && primary.nodes.len() != baseline.nodes.len() {
-        let p_id = primary
-            .nodes
-            .get(n)
-            .or_else(|| primary.nodes.last())
-            .map(|nd| nd.id)
-            .unwrap_or(0);
-        let b_id = baseline
-            .nodes
-            .get(n)
-            .or_else(|| baseline.nodes.last())
-            .map(|nd| nd.id)
-            .unwrap_or(0);
-        first_divergence = Some((
-            p_id,
-            b_id,
-            format!("{} steps vs {}", primary.nodes.len(), baseline.nodes.len()),
-        ));
-    }
-    ProofDiff {
-        baseline_label: baseline.source_label.clone(),
-        node_delta: primary.nodes.len() as i64 - baseline.nodes.len() as i64,
-        dead_end_delta: p_dead - b_dead,
-        first_divergence,
-    }
-}
 
 fn node_hue(node: &Node) -> PaletteHue {
     if node.dead_end {
@@ -786,7 +69,20 @@ fn node_glyph(node: &Node) -> &'static str {
 }
 
 pub fn layout_proof(proof: &ProofStrand, camera: &Camera, frame: &Frame) -> Scene {
-    layout_shifted(proof, camera, frame, [0.0, 0.0, 0.0], 1.0, true, true, None, None, None, None, None)
+    layout_shifted(
+        proof,
+        camera,
+        frame,
+        [0.0, 0.0, 0.0],
+        1.0,
+        true,
+        true,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -941,7 +237,10 @@ fn layout_shifted(
         w: safe_w,
         h: safe_h,
         t: safe_t,
-        scan: frame.scan.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0)),
+        scan: frame
+            .scan
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.0, 1.0)),
         ..*frame
     };
     let frame = &safe_frame;
@@ -953,7 +252,8 @@ fn layout_shifted(
     let cf_active = counterfactual.is_some_and(CounterfactualState::is_active);
     let mut items = Vec::new();
     let node_by_id: HashMap<usize, &Node> = proof.nodes.iter().map(|n| (n.id, n)).collect();
-    let outpost_by_id: HashMap<usize, &Outpost> = proof.outposts.iter().map(|o| (o.id, o)).collect();
+    let outpost_by_id: HashMap<usize, &Outpost> =
+        proof.outposts.iter().map(|o| (o.id, o)).collect();
     let cutoff = frame
         .time_cursor
         .unwrap_or_else(|| proof.nodes.iter().map(|n| n.id).max().unwrap_or(0));
@@ -1028,7 +328,12 @@ fn layout_shifted(
                     let mut ring = Vec::with_capacity(21);
                     for i in 0..=20 {
                         let a = std::f32::consts::TAU * (i as f32 / 20.0);
-                        let p = project(camera, [wx + r * a.cos(), PLAIN_Y, wz + r * a.sin()], frame.w, frame.h);
+                        let p = project(
+                            camera,
+                            [wx + r * a.cos(), PLAIN_Y, wz + r * a.sin()],
+                            frame.w,
+                            frame.h,
+                        );
                         ring.push([p.x, p.y]);
                     }
                     field_drawings.push(Drawing::HexPath {
@@ -1043,10 +348,15 @@ fn layout_shifted(
 
             // Limit-Cycle Curl Vortices (Hold / 3-cycle paradoxes): concentric chiral floor arcs!
             for &([vx, vz], mag) in &pf.vortices {
-                let spin = if frame.reduced_motion { 0.0 } else { frame.t * 0.35 };
+                let spin = if frame.reduced_motion {
+                    0.0
+                } else {
+                    frame.t * 0.35
+                };
                 for (ri, &r) in [110.0_f32, 185.0, 260.0].iter().enumerate() {
                     for arc_i in 0..3 {
-                        let base_a = spin + arc_i as f32 * (std::f32::consts::TAU / 3.0) + ri as f32 * 0.4;
+                        let base_a =
+                            spin + arc_i as f32 * (std::f32::consts::TAU / 3.0) + ri as f32 * 0.4;
                         let mut arc = Vec::with_capacity(10);
                         for s in 0..=8 {
                             let a = base_a + (s as f32 / 8.0) * 1.25;
@@ -1125,7 +435,10 @@ fn layout_shifted(
 
     let focus_range: Option<(usize, usize)> = frame.focus_domain.and_then(|fid| {
         let pos = main_ids.iter().position(|&id| id == fid)?;
-        Some((pos.saturating_sub(4), (pos + 4).min(n_main.saturating_sub(1))))
+        Some((
+            pos.saturating_sub(4),
+            (pos + 4).min(n_main.saturating_sub(1)),
+        ))
     });
 
     // 1. Position nodes:
@@ -1151,7 +464,13 @@ fn layout_shifted(
                 let sy = stratum.world_y() + shift[1];
                 let arc3d: Vec<[f32; 3]> = bays
                     .iter()
-                    .map(|b| [b.center_x - b.normal[0] * 190.0, sy, b.center_z - b.normal[1] * 190.0])
+                    .map(|b| {
+                        [
+                            b.center_x - b.normal[0] * 190.0,
+                            sy,
+                            b.center_z - b.normal[1] * 190.0,
+                        ]
+                    })
                     .collect();
                 let (strips, _) = project_polyline_clipped(camera, &arc3d, frame.w, frame.h);
                 for pts in &strips {
@@ -1206,7 +525,11 @@ fn layout_shifted(
                 chassis_guides.push(Drawing::Text {
                     at: [lbl_p.x, lbl_p.y],
                     text: bay.label.clone(),
-                    ink: if bay.is_settled { Ink::Faint } else { Ink::Apricot },
+                    ink: if bay.is_settled {
+                        Ink::Faint
+                    } else {
+                        Ink::Apricot
+                    },
                     font: Font::Mono,
                     size: 9.5,
                     centered: true,
@@ -1262,14 +585,20 @@ fn layout_shifted(
                     (0.5 - u) * 880.0,
                 ]
             };
-            positions.insert(node_id, [raw[0] + shift[0], raw[1] + shift[1], raw[2] + shift[2]]);
+            positions.insert(
+                node_id,
+                [raw[0] + shift[0], raw[1] + shift[1], raw[2] + shift[2]],
+            );
         }
 
         // 1b. Side-strands (subgoals & dead-end exploratory branches).
         let mut side_counts: HashMap<usize, usize> = HashMap::new();
         for node in &visible_nodes {
             if let Some(parent_id) = node.side_of {
-                let pp = positions.get(&parent_id).copied().unwrap_or([0.0, LOOK_Y, 0.0]);
+                let pp = positions
+                    .get(&parent_id)
+                    .copied()
+                    .unwrap_or([0.0, LOOK_Y, 0.0]);
                 let k = side_counts.entry(parent_id).or_insert(0);
                 let sign = if (*k).is_multiple_of(2) { 1.0 } else { -1.0 };
                 let step = (*k / 2 + 1) as f32;
@@ -1379,7 +708,11 @@ fn layout_shifted(
                 },
                 base_hub[2],
             ];
-            let r = if ring.len() >= 3 { 225.0_f32 } else { 150.0_f32 };
+            let r = if ring.len() >= 3 {
+                225.0_f32
+            } else {
+                150.0_f32
+            };
             let k = ring.len() as f32;
             for (i, &cid) in ring.iter().enumerate() {
                 let ang = std::f32::consts::TAU * (i as f32 / k) - std::f32::consts::FRAC_PI_2;
@@ -1465,7 +798,11 @@ fn layout_shifted(
         let (Some(&pa), Some(&pb)) = (positions.get(&a.id), positions.get(&b.id)) else {
             continue;
         };
-        let seg_focus = if in_focus(a.id) && in_focus(b.id) { 1.0 } else { 0.18 };
+        let seg_focus = if in_focus(a.id) && in_focus(b.id) {
+            1.0
+        } else {
+            0.18
+        };
         let seg_alpha = (if frame.scan.is_some() {
             if ProofStrand::is_flagged(a) || ProofStrand::is_flagged(b) {
                 0.95
@@ -1594,7 +931,11 @@ fn layout_shifted(
             if node.dead_end {
                 for &dy in &[-10.0_f32, 0.0, 10.0] {
                     drawings.push(Drawing::Path {
-                        points: vec![[p_a.x, p_a.y], [p_m.x, p_m.y + dy], [p_b.x, p_b.y + dy * 1.4]],
+                        points: vec![
+                            [p_a.x, p_a.y],
+                            [p_m.x, p_m.y + dy],
+                            [p_b.x, p_b.y + dy * 1.4],
+                        ],
                         ink: Ink::Rubric,
                         alpha: 0.85,
                         width: 1.3,
@@ -1666,10 +1007,14 @@ fn layout_shifted(
             .unwrap_or(CounterfactualEffect::Unaffected);
         let shattered_arc = cf_active
             && link.style == LinkStyle::Opposes
-            && matches!(from_eff, CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed);
+            && matches!(
+                from_eff,
+                CounterfactualEffect::Poisoned | CounterfactualEffect::Collapsed
+            );
         let winning_arc = cf_active
             && from_eff == CounterfactualEffect::Resolved
-            && (to_eff == CounterfactualEffect::Collapsed || to_eff == CounterfactualEffect::Resolved);
+            && (to_eff == CounterfactualEffect::Collapsed
+                || to_eff == CounterfactualEffect::Resolved);
         let hex = if winning_arc {
             0x4be39a // Emerald winning resolution / defeat arc!
         } else if shattered_arc {
@@ -1819,19 +1164,29 @@ fn layout_shifted(
         .into_iter()
         .map(|(k, (s, c))| {
             let inv = 1.0 / c.max(1) as f32;
-            (k, [s[0] * inv, (s[1] * inv + 190.0).max(PLAIN_Y + 220.0), s[2] * inv])
+            (
+                k,
+                [
+                    s[0] * inv,
+                    (s[1] * inv + 190.0).max(PLAIN_Y + 220.0),
+                    s[2] * inv,
+                ],
+            )
         })
         .collect();
 
     for tether in &proof.tethers {
-        let (Some(&pa), Some(&pb)) = (positions.get(&tether.node_id), outpost_pos.get(&tether.outpost_id)) else {
+        let (Some(&pa), Some(&pb)) = (
+            positions.get(&tether.node_id),
+            outpost_pos.get(&tether.outpost_id),
+        ) else {
             continue;
         };
         let Some(&outpost) = outpost_by_id.get(&tether.outpost_id) else {
             continue;
         };
-        let is_poisoned_outpost = counterfactual
-            .is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
+        let is_poisoned_outpost =
+            counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&tether.outpost_id));
         let in_loop = focused_loop.is_some_and(|lp| lp.contains(&tether.node_id));
         let near_frontier = cutoff.saturating_sub(tether.node_id) <= 6;
         let is_active_tether = is_poisoned_outpost
@@ -1844,10 +1199,11 @@ fn layout_shifted(
         // drop vertically inside the node's own bay, glide along the floor bus to the
         // compartment hub, and land cleanly on the pad — zero mid-air diagonal spiderweb!
         let y_bus = PLAIN_Y + 75.0;
-        let hub = comp_hubs
-            .get(outpost.library.as_str())
-            .copied()
-            .unwrap_or([(pa[0] + pb[0]) * 0.5, y_bus, (pa[2] + pb[2]) * 0.5]);
+        let hub = comp_hubs.get(outpost.library.as_str()).copied().unwrap_or([
+            (pa[0] + pb[0]) * 0.5,
+            y_bus,
+            (pa[2] + pb[2]) * 0.5,
+        ]);
         let drop_pt = [pa[0], y_bus, pa[2]];
         let bus_hub = [hub[0], y_bus, hub[2]];
         let curve3d = holten_bundle_points(&[pa, drop_pt, bus_hub, pb], 0.88, 10);
@@ -1883,7 +1239,11 @@ fn layout_shifted(
                 },
                 alpha: 0.85,
                 width: if is_active_tether { 1.35 } else { 0.95 },
-                dash: if tether.dead_end { Some([4.0, 4.0]) } else { None },
+                dash: if tether.dead_end {
+                    Some([4.0, 4.0])
+                } else {
+                    None
+                },
             });
         }
         let primary = &strips[0];
@@ -1967,8 +1327,8 @@ fn layout_shifted(
             .to_ascii_uppercase();
         let proj = project(camera, pos, frame.w, frame.h);
         let floor = project(camera, [pos[0], PLAIN_Y, pos[2]], frame.w, frame.h);
-        let is_poisoned_outpost = counterfactual
-            .is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
+        let is_poisoned_outpost =
+            counterfactual.is_some_and(|c| c.poisoned_outposts.contains(&outpost.id));
         let is_quarantine = is_poisoned_outpost
             || outpost.library.eq_ignore_ascii_case("quarantine")
             || outpost.name.to_ascii_lowercase().contains("taint");
@@ -2019,11 +1379,19 @@ fn layout_shifted(
                 },
                 alpha: if is_quarantine { 0.85 } else { 0.40 },
                 width: if is_quarantine { 1.6 } else { 0.8 },
-                dash: if is_quarantine { Some([6.0, 4.0]) } else { None },
+                dash: if is_quarantine {
+                    Some([6.0, 4.0])
+                } else {
+                    None
+                },
             },
             Drawing::Path {
                 points: vec![[proj.x, proj.y], [floor.x, floor.y]],
-                ink: if is_quarantine { Ink::Rubric } else { Ink::Faint },
+                ink: if is_quarantine {
+                    Ink::Rubric
+                } else {
+                    Ink::Faint
+                },
                 alpha: if is_quarantine { 0.72 } else { 0.45 },
                 width: 1.0,
                 dash: Some([2.0, 4.0]),
@@ -2125,7 +1493,10 @@ fn layout_shifted(
         } else {
             1.0
         };
-        let mut kc = keycap_patina_colors(hue, (node_patina(node, is_frontier) * cool).clamp(0.18, 1.0));
+        let mut kc = keycap_patina_colors(
+            hue,
+            (node_patina(node, is_frontier) * cool).clamp(0.18, 1.0),
+        );
         if in_focused_loop && cf_eff == CounterfactualEffect::Unaffected {
             // Focused β₁ persistence loop lights up in high-contrast orchid/white!
             kc.plate_hex = 0xca85eb;
@@ -2176,7 +1547,12 @@ fn layout_shifted(
             } else {
                 23.0
             };
-            (side, side, world_glyph.to_string(), if node.open_hole { 15.0 } else { 13.0 })
+            (
+                side,
+                side,
+                world_glyph.to_string(),
+                if node.open_hole { 15.0 } else { 13.0 },
+            )
         } else {
             let tag = format!("{world_glyph} {}", node.title);
             let short = if tag.len() > 28 {
@@ -2336,20 +1712,4 @@ fn layout_shifted(
 
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     Scene { items }
-}
-
-pub fn hit_scene(scene: &Scene, x: f32, y: f32) -> Option<Target> {
-    scene
-        .items
-        .iter()
-        .rev()
-        .filter_map(|item| {
-            let target = item.target?;
-            if item.hit_radius <= 0.0 {
-                return None;
-            }
-            let dist = (item.centre[0] - x).hypot(item.centre[1] - y);
-            (dist <= item.hit_radius).then_some(target)
-        })
-        .next()
 }
