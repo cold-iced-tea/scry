@@ -13,12 +13,14 @@
 //! Manifest post-images come from new-file hunks, or from `--root` plus the hunks (the root
 //! may be the pre- or post-change checkout). Without them the manifest is `unknown`.
 
-use super::context::ContextRoot;
-use super::contract::{CheckReport, Finding};
+use super::context::{ContextRoot, ReadOutcome};
+use super::contract::{CheckReport, Finding, FindingSink};
 use super::diff::{
     apply_forward, matches_post_image, parse_unified_diff, Deadline, FileDiff, LineKind, Limits,
+    Transfer,
 };
-use super::verify::is_gate_file;
+use super::git_check::cross_check;
+use super::verify::{all_binary_assets, is_gate_file, transfer_post_image};
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
 use crate::wards::{
@@ -88,7 +90,7 @@ fn post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<String>
     }
 }
 
-fn ward_dep_findings(cfg: &WardConfig, analysis: &ManifestAnalysis, out: &mut Vec<Finding>) {
+fn ward_dep_findings(cfg: &WardConfig, analysis: &ManifestAnalysis, out: &mut FindingSink) {
     for rule in &cfg.wards {
         let touched = analysis
             .all_mods
@@ -149,27 +151,56 @@ fn in_scope(path: &str, scope: &str, extensions: &[String]) -> bool {
     ext.is_some_and(|e| extensions.iter().any(|a| a == e))
 }
 
-fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut Vec<Finding>) {
+/// Does `rule` apply to this section? Yes when any name the section mentions is in its scope.
+fn rule_applies(file: &FileDiff, scope: &str, extensions: &[String]) -> bool {
+    file.all_names()
+        .iter()
+        .any(|n| in_scope(&normalize_rel_path(n), scope, extensions))
+}
+
+/// A copy, or a rename whose two ends fall differently under some `[[forbidden_pattern]]`
+/// scope: content the hunks do not show lands inside a scope.
+fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
+    match file.transfer {
+        None => false,
+        Some(Transfer::Copy) => !cfg.forbidden_patterns.is_empty(),
+        Some(Transfer::Rename) => {
+            let (Some(from), Some(to)) = (file.names.from.as_deref(), file.names.to.as_deref())
+            else {
+                return true;
+            };
+            let (from, to) = (normalize_rel_path(from), normalize_rel_path(to));
+            cfg.forbidden_patterns.iter().any(|r| {
+                in_scope(&from, &r.scope, &r.extensions) != in_scope(&to, &r.scope, &r.extensions)
+            })
+        }
+    }
+}
+
+fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink) {
     if cfg.forbidden_patterns.is_empty() || file.symlink || file.is_deleted() {
         return;
     }
     let path = normalize_rel_path(file.path());
-    let is_rust = path.to_ascii_lowercase().ends_with(".rs");
+    let names = file.all_names();
+    let any_rust = names.iter().any(|n| n.to_ascii_lowercase().ends_with(".rs"));
+    let any_other = names.iter().any(|n| !n.to_ascii_lowercase().ends_with(".rs"));
     for rule in &cfg.forbidden_patterns {
-        if !in_scope(&path, &rule.scope, &rule.extensions) {
+        if !rule_applies(file, &rule.scope, &rule.extensions) {
             continue;
         }
         for line in file.added_lines() {
             for seg in line.text.split('\r') {
                 let stripped = strip_rust_like_comments(seg);
-                let hit = if is_rust {
+                let rust_hit = any_rust && {
                     let canon = canonicalize_rust_code(&stripped);
                     !canon.is_empty() && statement_matches_pattern(&canon, rule)
-                } else {
+                };
+                let plain_hit = any_other && {
                     let norm = collapse_ascii_ws(&stripped);
                     !norm.is_empty() && line_matches_pattern(&norm, rule)
                 };
-                if hit {
+                if rust_hit || plain_hit {
                     out.push(Finding::hazard(
                         &path,
                         line.new_no,
@@ -200,16 +231,35 @@ pub fn gate_diff(
             ))
         }
     };
-    let mut out: Vec<Finding> = Vec::new();
+    let mut out = FindingSink::new();
+    for a in &parsed.stray {
+        out.push(Finding::abstain("", a.line(), a.rule(), a.message()));
+    }
 
-    // Policy: explicit file (errors are usage errors) or the root's default file.
+    // Policy: explicit file (errors are usage errors) or the root's default file. A root policy
+    // that does not exist means no policy; one that exists but is refused (symlink, special
+    // file, oversized, unreadable) is an abstention, never "no policy".
     let (wards_text, wards_rel): (Option<String>, Option<&str>) = match wards {
         WardsSource::Explicit(t) => (Some(t.clone()), None),
-        WardsSource::FromRoot => (
-            root.as_deref_mut()
-                .and_then(|r| r.read(crate::cloister::DEFAULT_WARDS_FILENAME)),
-            Some(crate::cloister::DEFAULT_WARDS_FILENAME),
-        ),
+        WardsSource::FromRoot => {
+            let text = match root.as_deref_mut() {
+                None => None,
+                Some(r) => match r.read_checked(crate::cloister::DEFAULT_WARDS_FILENAME) {
+                    ReadOutcome::Text(t) => Some(t),
+                    ReadOutcome::Absent => None,
+                    ReadOutcome::Refused => {
+                        out.push(Finding::abstain(
+                            crate::cloister::DEFAULT_WARDS_FILENAME,
+                            0,
+                            "wards_unreadable",
+                            "the checkout's wards policy exists but cannot be read; policy gates not judged",
+                        ));
+                        None
+                    }
+                },
+            };
+            (text, Some(crate::cloister::DEFAULT_WARDS_FILENAME))
+        }
     };
     let mut ward_cfg: Option<WardConfig> = None;
     let mut cloister_cfg = None;
@@ -249,17 +299,20 @@ pub fn gate_diff(
             ));
         }
         let path = normalize_rel_path(file.path());
-        for p in [file.old_path.as_deref(), file.new_path.as_deref()].into_iter().flatten() {
+        for p in file.all_names() {
             let n = normalize_rel_path(p);
             if !n.is_empty() {
                 touched.insert(n);
             }
         }
-        let gated = is_manifest(&path)
-            || path.ends_with(crate::cloister::DEFAULT_WARDS_FILENAME)
-            || is_gate_file(file);
+        let gated = file.all_names().iter().any(|n| {
+            let n = normalize_rel_path(n);
+            is_manifest(&n) || n.ends_with(crate::cloister::DEFAULT_WARDS_FILENAME)
+        }) || is_gate_file(file);
+        // A binary patch is unjudgeable on anything but a binary asset (the contract).
+        let assets_only = all_binary_assets(file);
         for a in &file.anomalies {
-            if a.is_structural() || gated {
+            if a.is_structural() || gated || !assets_only {
                 out.push(Finding::abstain(&path, a.line(), a.rule(), a.message()));
             }
         }
@@ -272,7 +325,19 @@ pub fn gate_diff(
             ));
         }
         if let Some(cfg) = &ward_cfg {
-            forbidden_pattern_findings(cfg, file, &mut out);
+            if transfer_needs_scan(cfg, file) && !file.symlink {
+                match transfer_post_image(file, root.as_deref_mut()) {
+                    Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),
+                    None => out.push(Finding::abstain(
+                        &path,
+                        0,
+                        "copy_rename_unscanned",
+                        "copy or rename into a forbidden_pattern scope: the target's content needs --root to scan",
+                    )),
+                }
+            } else {
+                forbidden_pattern_findings(cfg, file, &mut out);
+            }
         }
         if is_manifest(&path) && !file.is_deleted() && !file.symlink {
             match post_image(file, root.as_deref_mut()) {
@@ -387,5 +452,6 @@ pub fn gate_diff(
         ));
     }
 
-    Ok(CheckReport::new(GATE_DIFF_CHECKER, out))
+    out.extend(cross_check(diff_text, &parsed, limits.git, &deadline));
+    Ok(out.into_report(GATE_DIFF_CHECKER))
 }

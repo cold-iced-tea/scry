@@ -204,15 +204,22 @@ fn conflict_marker_flags_in_any_text_file() {
 }
 
 #[test]
-fn test_module_context_suppresses_placeholder_rules_but_not_in_lib_code() {
-    let in_test = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -40,2 +40,3 @@ mod tests {\n     #[test]\n     fn t() {\n+        todo!();\n";
-    assert_eq!(verify(in_test).0, Verdict::Clear);
-    let in_lib = in_test.replace("@@ mod tests {", "@@ impl Foo {").replace("     #[test]\n", "     // x\n");
-    assert_eq!(verify(&in_lib).0, Verdict::Flag);
+fn test_exemption_comes_from_the_path_only() {
+    // Hunk-header text and in-file markers never exempt code: git apply does not check them.
+    let in_lib = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -40,2 +40,3 @@ mod tests {\n     #[test]\n     fn t() {\n+        todo!();\n";
+    assert_eq!(verify(in_lib).0, Verdict::Flag);
+    // A test path is exempt from the placeholder rules.
+    let in_tests = in_lib.replace("src/lib.rs", "tests/roundtrip.rs");
+    assert_eq!(verify(&in_tests).0, Verdict::Clear);
+    let py = modify("pkg/test_io.py", 1, &[], &[], &["    breakpoint()"]);
+    assert_eq!(verify(&py).0, Verdict::Clear, "test_*.py is a test path");
+    // Both names of a rename must be test paths for the exemption.
+    let mixed = "diff --git a/tests/a.rs b/src/a.rs\nsimilarity index 90%\nrename from tests/a.rs\nrename to src/a.rs\n--- a/tests/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() { todo!() }\n";
+    assert_eq!(verify(mixed).0, Verdict::Flag);
 }
 
 #[test]
-fn root_post_image_cfg_test_region_is_used_for_context() {
+fn root_is_not_read_for_test_context() {
     let tmp = TempDir::new("cfgtest");
     let mut pre = String::from("pub fn a() {}\n#[cfg(test)]\nmod tests {\n");
     for i in 0..20 {
@@ -221,11 +228,10 @@ fn root_post_image_cfg_test_region_is_used_for_context() {
     pre.push_str("}\n");
     tmp.write("src/lib.rs", &pre);
     let d = modify("src/lib.rs", 10, &["    fn f6() {}"], &[], &["    fn g() { todo!() }"]);
-    assert_eq!(verify(&d).0, Verdict::Flag, "no root: placeholder flagged");
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(&d, Some(&mut root), &Limits::default());
-    assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
-    assert_eq!(root.reads(), &["src/lib.rs".to_string()]);
+    assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
+    assert!(root.reads().is_empty(), "{:?}", root.reads());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -569,12 +575,13 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
             root.reads()
         );
     }
-    // Positive control: a confined path IS read, and its test region changes the verdict.
-    let ok = format!("--- a/src/inside.rs\n+++ b/src/inside.rs\n{hunk}");
+    // Positive control: a confined path IS read (a copy's source), and its content is judged.
+    outer.write("root/src/hazard.rs", "fn z() { todo!() }\n");
+    let ok = "diff --git a/src/hazard.rs b/src/copy.rs\nsimilarity index 100%\ncopy from src/hazard.rs\ncopy to src/copy.rs\n";
     let mut root = ContextRoot::open(&root_dir).unwrap();
-    let r = verify_diff(&ok, Some(&mut root), &Limits::default());
-    assert_eq!(root.reads(), &["src/inside.rs".to_string()]);
-    assert_eq!(r.verdict(), Verdict::Clear);
+    let r = verify_diff(ok, Some(&mut root), &Limits::default());
+    assert_eq!(root.reads(), &["src/hazard.rs".to_string()]);
+    assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 
 #[test]
@@ -647,7 +654,9 @@ fn t4_pathological_lines_scan_in_linear_time() {
     let r2 = verify_diff(&new_file("big.rs", &refs), None, &Limits::default());
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_ne!(r.verdict(), Verdict::Unknown);
-    assert_ne!(r2.verdict(), Verdict::Unknown);
+    // The Rust copy holds a string left open by `"\\` (string_open_at_line_end), so it may
+    // abstain; what matters is that it was scanned to the end in time.
+    assert!(r2.findings.iter().all(|f| f.rule != "timeout"), "{:?}", r2.findings);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -758,4 +767,159 @@ fn parser_records_paths_without_resolving_them() {
     assert_eq!(p.files[0].old_path.as_deref(), Some("x.rs"));
     assert_eq!(p.files[0].new_path.as_deref(), Some("y.rs"));
     assert_eq!(verify(d).0, Verdict::Clear);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage 4 round 1: strict section grammar and the git cross-check.
+// ---------------------------------------------------------------------------------------------
+
+fn git_available() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn rules_of(r: &scry_core::change_check::CheckReport) -> Vec<String> {
+    r.findings.iter().map(|f| f.rule.clone()).collect()
+}
+
+#[test]
+fn grammar_out_of_place_lines_are_unknown() {
+    let base = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n";
+    let hunk = "@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
+    // An unknown line between `+++` and the first `@@`.
+    let d = format!("{base}index 3333333..4444444 100644\n{hunk}");
+    let (v, rules) = verify(&d);
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(rules.contains(&"unexpected_line".to_string()), "{rules:?}");
+    // A `---`/`+++` pair with no hunk (git would skip it; scry does not guess).
+    let (v, rules) = verify("--- a/x.md\n+++ b/x.md\nnot a hunk\n");
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    // An extended header after the hunks.
+    let d = format!("{base}{hunk}old mode 100644\n");
+    assert_eq!(verify(&d).0, Verdict::Unknown);
+    // A header inside a binary payload.
+    let d = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 5\nMcmZQzU|?VZ0003\n\n@@ -1,1 +1,2 @@\n x\n+y\n";
+    assert_eq!(verify(d).0, Verdict::Unknown);
+    // A repeated extended header.
+    let d = "diff --git a/x.md b/x.md\nnew file mode 100644\nnew file mode 100644\n--- /dev/null\n+++ b/x.md\n@@ -0,0 +1,1 @@\n+hi\n";
+    assert!(rules_of(&verify_diff(d, None, &Limits::default())).contains(&"header_conflict".to_string()));
+}
+
+#[test]
+fn context_and_normal_diff_formats_are_unsupported() {
+    let context = "*** a/src/a.rs\n--- b/src/a.rs\n***************\n*** 1 ****\n--- 1,2 ----\n  fn a() {}\n+ unsafe fn b() {}\n";
+    let normal = "1a2\n> unsafe fn b() {}\n";
+    for d in [context, normal] {
+        let (v, rules) = verify(d);
+        assert_eq!(v, Verdict::Unknown, "{rules:?}");
+        assert_eq!(rules, vec!["unsupported_format".to_string()]);
+    }
+}
+
+#[test]
+fn rename_within_one_class_without_hunks_stays_clear() {
+    let d = "diff --git a/docs/a.md b/docs/b.md\nsimilarity index 100%\nrename from docs/a.md\nrename to docs/b.md\n";
+    assert_eq!(verify(d).0, Verdict::Clear);
+    let d = "diff --git a/src/a.rs b/src/b.rs\nsimilarity index 100%\nrename from src/a.rs\nrename to src/b.rs\n";
+    assert_eq!(verify(d).0, Verdict::Clear);
+}
+
+#[test]
+fn git_crosscheck_skip_is_recorded_and_never_changes_the_verdict() {
+    let d = &rust_smoke()[0].0;
+    for git in [None, Some("scry-test-no-such-git-binary")] {
+        let limits = Limits { git, ..Limits::default() };
+        let r = verify_diff(d, None, &limits);
+        assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
+        assert!(rules_of(&r).contains(&"git_crosscheck_skipped".to_string()));
+        let r = gate_diff(d, None, &WardsSource::FromRoot, &limits).unwrap();
+        assert_eq!(r.verdict(), Verdict::Clear);
+        assert!(rules_of(&r).contains(&"git_crosscheck_skipped".to_string()));
+    }
+}
+
+#[test]
+fn git_crosscheck_compares_paths_and_counts() {
+    use scry_core::change_check::git_check::cross_check;
+    if !git_available() {
+        return;
+    }
+    let deadline = Deadline::start(&Limits::default());
+    let parse = |d: &str| parse_unified_diff(d, &Limits::default(), &deadline).unwrap();
+    let one = rust_smoke()[1].0.clone();
+    assert!(cross_check(&one, &parse(&one), Some("git"), &deadline).is_empty());
+    // Different counts, a different path, and a diff git refuses all disagree.
+    let two = modify("src/buf.rs", 3, &["fn first(v: &[u8]) -> u8 {"], &["    v[0]"], &["    a", "    b"]);
+    let other = one.replace("src/buf.rs", "src/other.rs");
+    for text in [two.as_str(), other.as_str(), "not a diff at all\n"] {
+        let f = cross_check(text, &parse(&one), Some("git"), &deadline);
+        assert_eq!(f.len(), 1, "{text:?}: {f:?}");
+        assert_eq!(f[0].rule, "parse_disagrees_with_git");
+    }
+    // End to end: a prefix-less diff, which git -p1 applies to another path, is unknown.
+    let noprefix = "--- src/a.rs\n+++ src/a.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
+    let (v, rules) = verify(noprefix);
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(rules.contains(&"parse_disagrees_with_git".to_string()));
+}
+
+/// Real `git diff` and `git format-patch` output of ordinary changes is judged, not unknown.
+#[test]
+fn real_git_output_is_judged_not_unknown() {
+    if !git_available() {
+        return;
+    }
+    let tmp = TempDir::new("realgit");
+    let g = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "color.ui=never", "-c", "diff.mnemonicPrefix=false"])
+            .args(["-c", "diff.noprefix=false", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(tmp.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    g(&["init", "-q"]);
+    tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    1\n}\n");
+    tmp.write("src/gone.rs", "pub fn g() {}\n");
+    tmp.write("docs/old name.md", "# notes\n\nsome text here\n");
+    tmp.write("app/run.py", "import os\n\ndef run():\n    return 1\n");
+    tmp.write("tool.sh", "#!/bin/sh\necho hi\n");
+    std::fs::write(tmp.path().join("logo.png"), [0x89u8, b'P', b'N', b'G', 0, 1, 2, 3]).unwrap();
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "base"]);
+    tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    2\n}\n\npub fn b() -> u32 {\n    3\n}\n");
+    std::fs::remove_file(tmp.path().join("src/gone.rs")).unwrap();
+    std::fs::rename(tmp.path().join("docs/old name.md"), tmp.path().join("docs/new name.md")).unwrap();
+    tmp.write("app/run.py", "import os\n\ndef run():\n    return 2\n");
+    tmp.write("app/new.py", "def f(x):\n    return x + 1\n");
+    std::fs::write(tmp.path().join("logo.png"), [0x89u8, b'P', b'N', b'G', 9, 9, 9, 9, 9]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path().join("tool.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    g(&["add", "-A"]);
+    let diff = g(&["diff", "--cached", "--binary", "-M"]);
+    let r = verify_diff(&diff, None, &Limits::default());
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{diff}", r.findings);
+    let r = gate_diff(&diff, None, &WardsSource::FromRoot, &Limits::default()).unwrap();
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
+    // format-patch (mbox with commit message, stat and signature) of the same change.
+    // Header-like words in the commit message are outside any section and ignored, as by git.
+    g(&["commit", "-q", "-m", "change\n\nindex 1..2 is fine\nrename from old wording\nnew mode of work"]);
+    let patch = g(&["format-patch", "--binary", "-M", "--stdout", "HEAD~1"]);
+    let r = verify_diff(&patch, None, &Limits::default());
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{patch}", r.findings);
+    // A hazard in the same real output is still a flag.
+    tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n");
+    let diff = g(&["diff", "--binary", "-M"]);
+    assert_eq!(verify_diff(&diff, None, &Limits::default()).verdict(), Verdict::Flag);
 }

@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 /// Process exit code for a usage error (bad flags, unreadable input path). No verdict is printed.
 pub const EXIT_USAGE: i32 = 2;
 
-/// Maximum findings serialized into one verdict (the rest are summarized in one finding).
+/// Maximum findings serialized into one verdict (the rest are summarized in one finding), and
+/// the most findings of one kind a checker collects.
 pub const MAX_FINDINGS: usize = 256;
 
 /// Maximum characters of any diff-derived label (file path) echoed in a finding.
@@ -95,6 +96,8 @@ impl Finding {
 pub struct CheckReport {
     pub checker: &'static str,
     pub findings: Vec<Finding>,
+    /// Findings past the per-kind cap that were counted but not collected.
+    pub omitted: usize,
     pub timing_ms: u64,
 }
 
@@ -107,6 +110,7 @@ impl CheckReport {
         CheckReport {
             checker,
             findings,
+            omitted: 0,
             timing_ms: 0,
         }
     }
@@ -141,12 +145,13 @@ impl CheckReport {
                 })
             })
             .collect();
-        if self.findings.len() > MAX_FINDINGS {
+        let further = self.findings.len().saturating_sub(MAX_FINDINGS) + self.omitted;
+        if further > 0 {
             findings.push(json!({
                 "file": "",
                 "line": 0,
                 "rule": "findings_truncated",
-                "message": format!("{} further findings omitted", self.findings.len() - MAX_FINDINGS),
+                "message": format!("{further} further findings omitted"),
             }));
         }
         json!({
@@ -168,15 +173,44 @@ impl CheckReport {
     }
 }
 
-fn is_invisible_or_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
-    )
+/// Unicode format characters (general category `Cf`, Unicode 15.1).
+const FORMAT_CHARS: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// True for every code point of general category `Cc` (control), `Cf` (format: bidi, zero-width,
+/// soft hyphen, tags), `Zl` (U+2028) and `Zp` (U+2029).
+fn is_unsafe_char(c: char) -> bool {
+    if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+        return true;
+    }
+    let v = u32::from(c);
+    FORMAT_CHARS.iter().any(|&(lo, hi)| (lo..=hi).contains(&v))
 }
 
-/// Make a diff-derived label safe to echo (threat T5): control, bidi and zero-width characters
-/// become `?`, and the label is capped at [`MAX_LABEL_CHARS`] characters.
+/// Make a diff-derived label safe to echo (threat T5): every control, format, line-separator
+/// and paragraph-separator character becomes `?`, and the label is capped at
+/// [`MAX_LABEL_CHARS`] characters.
 pub fn safe_label(raw: &str) -> String {
     let mut out = String::new();
     for (count, c) in raw.chars().enumerate() {
@@ -184,11 +218,56 @@ pub fn safe_label(raw: &str) -> String {
             out.push_str("...");
             break;
         }
-        if c.is_control() || is_invisible_or_bidi(c) {
-            out.push('?');
-        } else {
-            out.push(c);
-        }
+        out.push(if is_unsafe_char(c) { '?' } else { c });
     }
     out
+}
+
+/// As [`safe_label`] without the length cap: for one-line operator messages on stderr.
+pub fn safe_text(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if is_unsafe_char(c) { '?' } else { c })
+        .collect()
+}
+
+/// Collects findings with at most [`MAX_FINDINGS`] of each kind (threat T4: a diff with a
+/// million flagged lines must not build a million findings). Past the cap only a count is
+/// kept. Every kind keeps its first findings, so the verdict is the same as with no cap.
+#[derive(Debug, Default)]
+pub struct FindingSink {
+    items: Vec<Finding>,
+    per_kind: [usize; 3],
+    omitted: usize,
+}
+
+impl FindingSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, f: Finding) {
+        let k = match f.kind {
+            FindingKind::Hazard => 0,
+            FindingKind::Abstain => 1,
+            FindingKind::Advisory => 2,
+        };
+        if self.per_kind[k] >= MAX_FINDINGS {
+            self.omitted += 1;
+            return;
+        }
+        self.per_kind[k] += 1;
+        self.items.push(f);
+    }
+
+    pub fn extend(&mut self, it: impl IntoIterator<Item = Finding>) {
+        for f in it {
+            self.push(f);
+        }
+    }
+
+    pub fn into_report(self, checker: &'static str) -> CheckReport {
+        let mut r = CheckReport::new(checker, self.items);
+        r.omitted = self.omitted;
+        r
+    }
 }

@@ -37,16 +37,48 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
 
 - the input is empty, unparseable, or over a cap (`input_too_large` 16 MiB, `too_many_files`
   5000, `line_too_long` 64 KiB, `too_many_lines` 1M, `timeout` 20 s);
+- the input is a combined diff (`diff --cc`, `@@@`) or a context or normal diff
+  (`unsupported_format`);
 - the diff could hide an added line (`nonstandard_marker`, `hunk_count_mismatch`,
   `malformed_hunk_line`, `malformed_hunk_header`, `dev_null_content`, `missing_new_header`,
-  `embedded_carriage_return`), or a code file changes in a `binary_patch`;
+  `embedded_carriage_return`, `unexpected_line`, `name_mismatch`, `header_conflict`), or a
+  file that is not a binary asset changes in a `binary_patch` (both commands);
+- `git apply --numstat` reads the diff differently from scry, or refuses it
+  (`parse_disagrees_with_git`, see below);
+- a copy, or a rename that changes the file's class or test status, with no `--root` to read
+  the target's content from (`copy_rename_unscanned`);
 - `verify`: added lines in a language without rules (`unsupported_language`); Rust and Python
   are supported, and docs, config and binary assets are judged (conflict markers only);
 - the change adds or edits a `scry-gate/*` file (`gate_verifier_unavailable`): this build
   has no gate verifier;
+- `verify`: a Rust string literal still open at the end of an added line
+  (`string_open_at_line_end`, once per hunk);
 - `gate-diff`: a changed `Cargo.toml` with no `--root` to rebuild it from
-  (`manifest_context_unavailable`), an unparseable manifest or root wards policy, or a crossed
-  cloister that carries vows (`vow_needs_repo_index`).
+  (`manifest_context_unavailable`), an unparseable manifest or root wards policy
+  (`wards_unparseable`), a root wards policy that exists but is refused or unreadable, such as
+  a symlink, a special file or a file over 4 MiB (`wards_unreadable`), or a crossed cloister
+  that carries vows (`vow_needs_repo_index`). A root with no `.scry-wards.toml` has no policy.
+
+## Diff grammar
+
+Each file section is read as a state machine, never more loosely than `git apply` or GNU
+`patch` read it: a `diff --git` line, then extended headers (mode, `index`, rename/copy,
+similarity), then the `---`/`+++` pair, then hunks, each exactly as long as its `@@` header
+says. A `GIT binary patch` payload ends at the first line that is not a `literal`/`delta`,
+base85 or blank line. A line out of place is `unexpected_line`: an extended header after the
+hunks, a second `+++`, an unknown line between `+++` and the first `@@`, or a header line in a
+binary payload. Free text after a finished section (a commit message, a `-- ` signature)
+ends it, as it does for `git apply`.
+
+Every name a section mentions (`diff --git` a/b, `---`, `+++`, `rename`/`copy` from/to) must
+agree after the `a/`/`b/` prefix is stripped, except `/dev/null` and an explicit rename or copy
+pair (`name_mismatch` otherwise). A section is judged by every class among its names, so the
+strictest one applies. A copy, or a rename whose class or test status changes, is judged on its
+whole post-image as added lines, read through `--root`.
+
+When `git` is on PATH the diff is also given to `git apply --numstat -z` (read-only, with no
+repository) and git's per-file paths and added/removed counts must equal scry's. Without git
+the check is skipped and an advisory `git_crosscheck_skipped` finding records that.
 
 ## `verify` rules
 
@@ -61,9 +93,11 @@ literals first, and every rule is a token or substring check, so a scan runs in 
   `py.tls_verify_off`, `py.debugger`, `py.is_literal`, `py.assert_tuple`, `py.test_skipped`.
 - Any text file: `conflict_marker`.
 
-Test files and test modules skip the rules for placeholders and unsafe code. A module counts
-as test code if it follows `#[cfg(test)]` in the hunk, in the hunk header, or in the file's
-post-image when `--root` is given.
+Test files skip the rules for placeholders and unsafe code. Test status comes from the path
+only (`tests/`, `test/`, `benches/` directories, `tests.rs`, `*_test.rs`, `*_tests.rs`,
+`test_*.py`, `*_test.py`, `conftest.py`), and every name in the section must be a test path.
+Hunk-header text and in-file markers (`#[cfg(test)]`, `#[test]`, `def test_`, `class Test`)
+never exempt code: `git apply` does not check the first, and the second is ordinary added code.
 
 ## `gate-diff` rules (the `dom check-diff` gates, applied to a diff)
 
@@ -78,4 +112,9 @@ checkout) with the hunks applied. Co-change omens need git history and are not c
   `.scry-wards.toml` for `gate-diff`. A read is allowed only for a confined relative path with
   no symlink in any component, that resolves to a regular file under the canonical root.
 - Findings carry sanitized file labels, line numbers, rule ids and fixed messages, never raw
-  added text.
+  added text. Labels replace every control, format, line-separator and paragraph-separator
+  character (Unicode `Cc`, `Cf`, `Zl`, `Zp`) with `?`; usage messages on stderr are sanitized
+  the same way.
+- At most 256 findings of each kind are collected; the rest are only counted and reported in
+  one `findings_truncated` entry.
+- `--help`/`-h` prints help only as the sole argument; anywhere else it is a usage error.

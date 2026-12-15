@@ -1,12 +1,13 @@
 //! `scry verify --diff`: built-in hazard rules over the added lines of a change.
 
-use super::context::ContextRoot;
-use super::contract::{CheckReport, Finding};
+use super::context::{ContextRoot, ReadOutcome};
+use super::contract::{CheckReport, Finding, FindingSink};
 use super::diff::{
     apply_forward, matches_post_image, parse_unified_diff, split_text_lines, Deadline, FileDiff,
-    LineKind, Limits, ParsedDiff,
+    Hunk, HunkLine, LineKind, Limits, ParsedDiff, Transfer,
 };
-use super::lexer::{code_of_line, squash_ws, Lang, LexState};
+use super::git_check::cross_check;
+use super::lexer::{code_of_line, Lang, LexState};
 use super::rules::{conflict_marker, scan_code_line, RuleHit};
 
 pub const VERIFY_CHECKER: &str = "scry-verify";
@@ -64,7 +65,9 @@ pub fn classify_path(path: &str) -> FileClass {
     }
 }
 
-/// Test files, where panicking placeholders and debug helpers are acceptable.
+/// Test files, where panicking placeholders and debug helpers are acceptable. The exemption comes
+/// from the path alone: never from hunk-header text or markers inside the file, which a diff can
+/// forge or which `git apply` does not check.
 pub fn is_test_path(path: &str, lang: Lang) -> bool {
     let comps: Vec<&str> = path.split('/').collect();
     let base = comps.last().copied().unwrap_or("");
@@ -84,69 +87,122 @@ pub fn is_test_path(path: &str, lang: Lang) -> bool {
 
 /// A gate file (`scry-gate/*` JSON) added or changed by the diff.
 pub fn is_gate_file(file: &FileDiff) -> bool {
-    let p = file.path().to_ascii_lowercase();
-    if p.ends_with(".scry") || p.ends_with(".scry-gate.json") {
+    let named = file.all_names().iter().any(|n| {
+        let p = n.to_ascii_lowercase();
+        p.ends_with(".scry") || p.ends_with(".scry-gate.json")
+    });
+    named || file.added_lines().any(|l| l.text.contains("scry-gate/"))
+}
+
+/// The classes of every name in a section (`diff --git`, `---`, `+++`, rename/copy), without
+/// repeats. A scanner applies all of them, so the strictest class always applies.
+pub fn section_classes(file: &FileDiff) -> Vec<FileClass> {
+    if file.symlink {
+        return vec![FileClass::Inert];
+    }
+    let mut v: Vec<FileClass> = Vec::new();
+    for n in file.all_names() {
+        let c = classify_path(n);
+        if !v.contains(&c) {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// True when every name in the section is a binary asset.
+pub fn all_binary_assets(file: &FileDiff) -> bool {
+    section_classes(file)
+        .iter()
+        .all(|c| *c == FileClass::BinaryAsset)
+}
+
+/// A test file only if every name in the section is a test path.
+fn section_is_test_path(file: &FileDiff, lang: Lang) -> bool {
+    file.all_names().iter().all(|n| is_test_path(n, lang))
+}
+
+/// Whether a copy or rename brings content that the hunks alone do not show into a place
+/// judged more strictly than its source: always for a copy; for a rename, when the class or
+/// the test status of the two ends differs.
+fn transfer_needs_scan(file: &FileDiff) -> bool {
+    let Some(t) = file.transfer else {
+        return false;
+    };
+    if t == Transfer::Copy {
         return true;
     }
-    file.added_lines().any(|l| l.text.contains("scry-gate/"))
-}
-
-fn section_is_test(section: &str, lang: Lang) -> bool {
-    match lang {
-        Lang::Rust => {
-            section.contains("mod tests")
-                || section.contains("mod test ")
-                || section.contains("#[cfg(test)]")
-                || section.contains("#[test]")
-        }
-        Lang::Python => {
-            let s = squash_ws(section);
-            s.starts_with("classTest") || s.starts_with("deftest_") || s.starts_with("asyncdeftest_")
-        }
-    }
-}
-
-/// First line (1-based) of a top-level `#[cfg(test)]` in the post-image, if any.
-fn post_image_test_start(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<usize> {
-    if file.is_new() || file.symlink {
-        return None;
-    }
-    let root = root?;
-    let old = file.old_path.as_deref()?;
-    let text = root.read(old)?;
-    let post = match apply_forward(&text, file) {
-        Some(p) => p,
-        None if matches_post_image(&text, file) => text,
-        None => return None,
+    let (Some(from), Some(to)) = (file.names.from.as_deref(), file.names.to.as_deref()) else {
+        return true;
     };
-    split_text_lines(&post)
-        .iter()
-        .position(|l| l.trim() == "#[cfg(test)]")
-        .map(|i| i + 1)
+    let (cf, ct) = (classify_path(from), classify_path(to));
+    if cf != ct {
+        return true;
+    }
+    match ct {
+        FileClass::Code(lang) => is_test_path(from, lang) != is_test_path(to, lang),
+        _ => false,
+    }
 }
 
-fn push_hits(out: &mut Vec<Finding>, file: &str, line: usize, hits: &[RuleHit]) {
+/// The whole post-image of a copy or rename target as one all-added hunk, read through the
+/// confined root: the target itself when the root is the post-change checkout, else the
+/// source with the hunks applied. `None` when it cannot be read.
+pub fn transfer_post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<FileDiff> {
+    let root = root?;
+    let from = file.names.from.as_deref()?;
+    let to = file.names.to.as_deref()?;
+    let post = match root.read_checked(to) {
+        ReadOutcome::Text(t) if matches_post_image(&t, file) && !file.hunks.is_empty() => t,
+        _ => match root.read_checked(from) {
+            ReadOutcome::Text(t) => apply_forward(&t, file)?,
+            ReadOutcome::Absent | ReadOutcome::Refused => return None,
+        },
+    };
+    let lines: Vec<HunkLine> = split_text_lines(&post)
+        .iter()
+        .enumerate()
+        .map(|(i, l)| HunkLine {
+            kind: LineKind::Added,
+            text: (*l).to_string(),
+            new_no: i + 1,
+            old_no: 0,
+        })
+        .collect();
+    let mut out = file.clone();
+    out.anomalies.clear();
+    out.hunks = vec![Hunk {
+        old_start: 0,
+        old_len: 0,
+        new_start: 1,
+        new_len: lines.len(),
+        section: String::new(),
+        lines,
+    }];
+    Some(out)
+}
+
+fn push_hits(out: &mut FindingSink, file: &str, line: usize, hits: &[RuleHit]) {
     for h in hits {
         out.push(Finding::hazard(file, line, h.rule, h.message));
     }
 }
 
-/// Scan one code file's added lines. Returns `Err(())` on timeout.
+/// Scan one code file's added lines with one language's rules (conflict markers are scanned
+/// once per file by [`scan_text_file`]). Returns `Err(())` on timeout.
 fn scan_code_file(
     file: &FileDiff,
     lang: Lang,
-    root: Option<&mut ContextRoot>,
     deadline: &Deadline,
-    out: &mut Vec<Finding>,
+    out: &mut FindingSink,
 ) -> Result<(), ()> {
     let path = file.path();
-    let test_file = is_test_path(path, lang);
-    let post_test_start = post_image_test_start(file, root);
+    let in_test = section_is_test_path(file, lang);
     let mut hits: Vec<RuleHit> = Vec::new();
     let mut seen = 0usize;
     for hunk in &file.hunks {
         let mut state = LexState::default();
-        let mut in_test_ctx = test_file || section_is_test(&hunk.section, lang);
+        let mut open_string_reported = false;
         for line in &hunk.lines {
             if line.kind == LineKind::Removed {
                 continue;
@@ -158,34 +214,34 @@ fn scan_code_file(
             // Threat T6: a bare CR inside a line splits it visually; scan every segment.
             for seg in line.text.split('\r') {
                 let code = code_of_line(lang, seg, &mut state);
-                if lang == Lang::Rust && (code.contains("#[cfg(test)]") || code.contains("#[test]"))
-                {
-                    in_test_ctx = true;
-                }
-                if lang == Lang::Python {
-                    let sq = squash_ws(&code);
-                    if sq.starts_with("deftest_") || sq.starts_with("classTest") {
-                        in_test_ctx = true;
-                    }
-                }
                 if line.kind != LineKind::Added {
                     continue;
                 }
                 hits.clear();
-                if let Some(h) = conflict_marker(seg) {
-                    hits.push(h);
-                }
-                let in_test =
-                    in_test_ctx || post_test_start.is_some_and(|t| line.new_no > t);
                 scan_code_line(lang, &code, in_test, &mut hits);
                 push_hits(out, path, line.new_no, &hits);
+            }
+            // A normal Rust string still open after an added line: the lexer reads what follows
+            // as string body, and a misjudged escape there would hide code.
+            if line.kind == LineKind::Added
+                && lang == Lang::Rust
+                && state.in_rust_normal_string()
+                && !open_string_reported
+            {
+                open_string_reported = true;
+                out.push(Finding::abstain(
+                    path,
+                    line.new_no,
+                    "string_open_at_line_end",
+                    "a string literal is still open at the end of an added line; hunk not fully judged",
+                ));
             }
         }
     }
     Ok(())
 }
 
-fn scan_text_file(file: &FileDiff, out: &mut Vec<Finding>) {
+fn scan_text_file(file: &FileDiff, out: &mut FindingSink) {
     for line in file.added_lines() {
         for seg in line.text.split('\r') {
             if let Some(h) = conflict_marker(seg) {
@@ -195,30 +251,36 @@ fn scan_text_file(file: &FileDiff, out: &mut Vec<Finding>) {
     }
 }
 
+fn timeout() -> Finding {
+    Finding::abstain(
+        "",
+        0,
+        "timeout",
+        "time budget exhausted before the diff was fully scanned",
+    )
+}
+
 /// Judge a parsed diff with the built-in hazard rules.
 pub fn verify_parsed(
     parsed: &ParsedDiff,
     mut root: Option<&mut ContextRoot>,
     deadline: &Deadline,
-) -> Vec<Finding> {
-    let mut out: Vec<Finding> = Vec::new();
+) -> FindingSink {
+    let mut out = FindingSink::new();
+    for a in &parsed.stray {
+        out.push(Finding::abstain("", a.line(), a.rule(), a.message()));
+    }
     for file in &parsed.files {
         if deadline.expired() {
-            return vec![Finding::abstain(
-                "",
-                0,
-                "timeout",
-                "time budget exhausted before the diff was fully scanned",
-            )];
+            let mut t = FindingSink::new();
+            t.push(timeout());
+            return t;
         }
         let path = file.path();
-        let class = if file.symlink {
-            FileClass::Inert
-        } else {
-            classify_path(path)
-        };
+        let classes = section_classes(file);
+        let assets_only = classes.iter().all(|c| *c == FileClass::BinaryAsset);
         for a in &file.anomalies {
-            if a.is_structural() || class != FileClass::BinaryAsset {
+            if a.is_structural() || !assets_only {
                 out.push(Finding::abstain(path, a.line(), a.rule(), a.message()));
             }
         }
@@ -230,29 +292,49 @@ pub fn verify_parsed(
                 "change adds or edits a scry-gate file and this build has no gate verifier",
             ));
         }
-        match class {
-            FileClass::Code(lang) => {
-                if scan_code_file(file, lang, root.as_deref_mut(), deadline, &mut out).is_err() {
-                    return vec![Finding::abstain(
-                        "",
-                        0,
-                        "timeout",
-                        "time budget exhausted before the diff was fully scanned",
-                    )];
+        // A copy, or a rename into a stricter class: the whole post-image counts as added.
+        let expanded;
+        let file = if transfer_needs_scan(file) && !file.symlink {
+            match transfer_post_image(file, root.as_deref_mut()) {
+                Some(f) => {
+                    expanded = f;
+                    &expanded
                 }
-            }
-            FileClass::Inert | FileClass::BinaryAsset => scan_text_file(file, &mut out),
-            FileClass::Unsupported => {
-                scan_text_file(file, &mut out);
-                if file.has_additions() {
+                None => {
                     out.push(Finding::abstain(
                         path,
                         0,
-                        "unsupported_language",
-                        "added lines in a language scry has no hazard rules for",
+                        "copy_rename_unscanned",
+                        "copy or class-changing rename: the target's content needs --root to scan",
                     ));
+                    file
                 }
             }
+        } else {
+            file
+        };
+        scan_text_file(file, &mut out);
+        let mut unsupported = false;
+        for class in &classes {
+            match class {
+                FileClass::Code(lang) => {
+                    if scan_code_file(file, *lang, deadline, &mut out).is_err() {
+                        let mut t = FindingSink::new();
+                        t.push(timeout());
+                        return t;
+                    }
+                }
+                FileClass::Inert | FileClass::BinaryAsset => {}
+                FileClass::Unsupported => unsupported = true,
+            }
+        }
+        if unsupported && file.has_additions() {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "unsupported_language",
+                "added lines in a language scry has no hazard rules for",
+            ));
         }
     }
     out
@@ -261,9 +343,15 @@ pub fn verify_parsed(
 /// `scry verify --diff`: parse and judge `diff_text`.
 pub fn verify_diff(diff_text: &str, root: Option<&mut ContextRoot>, limits: &Limits) -> CheckReport {
     let deadline = Deadline::start(limits);
-    let findings = match parse_unified_diff(diff_text, limits, &deadline) {
-        Ok(parsed) => verify_parsed(&parsed, root, &deadline),
-        Err(abort) => vec![Finding::abstain("", abort.line(), abort.rule(), abort.message())],
-    };
-    CheckReport::new(VERIFY_CHECKER, findings)
+    match parse_unified_diff(diff_text, limits, &deadline) {
+        Ok(parsed) => {
+            let mut sink = verify_parsed(&parsed, root, &deadline);
+            sink.extend(cross_check(diff_text, &parsed, limits.git, &deadline));
+            sink.into_report(VERIFY_CHECKER)
+        }
+        Err(abort) => CheckReport::new(
+            VERIFY_CHECKER,
+            vec![Finding::abstain("", abort.line(), abort.rule(), abort.message())],
+        ),
+    }
 }

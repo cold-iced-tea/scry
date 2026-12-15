@@ -65,30 +65,60 @@ impl ContextRoot {
     /// Read a file the diff names. `None` for any unsafe, missing, special, symlinked, or
     /// oversized path — the caller then treats context as unavailable.
     pub fn read(&mut self, diff_path: &str) -> Option<String> {
-        let rel = safe_rel_path(diff_path)?;
+        match self.read_checked(diff_path) {
+            ReadOutcome::Text(t) => Some(t),
+            ReadOutcome::Absent | ReadOutcome::Refused => None,
+        }
+    }
+
+    /// As [`ContextRoot::read`], telling a file that does not exist apart from one that exists
+    /// but was refused (symlink, special file, oversized, unreadable, unsafe path).
+    pub fn read_checked(&mut self, diff_path: &str) -> ReadOutcome {
+        let Some(rel) = safe_rel_path(diff_path) else {
+            return ReadOutcome::Refused;
+        };
         let mut cur = self.canon_root.clone();
         let comps: Vec<&str> = rel.split('/').collect();
         for (i, comp) in comps.iter().enumerate() {
             cur.push(comp);
-            let meta = std::fs::symlink_metadata(&cur).ok()?;
+            let meta = match std::fs::symlink_metadata(&cur) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadOutcome::Absent,
+                Err(_) => return ReadOutcome::Refused,
+            };
             if meta.file_type().is_symlink() {
-                return None;
+                return ReadOutcome::Refused;
             }
             let last = i + 1 == comps.len();
             if last && !meta.is_file() {
-                return None;
+                return ReadOutcome::Refused;
             }
             if !last && !meta.is_dir() {
-                return None;
+                return ReadOutcome::Refused;
             }
         }
-        let canon = std::fs::canonicalize(&cur).ok()?;
+        let Ok(canon) = std::fs::canonicalize(&cur) else {
+            return ReadOutcome::Refused;
+        };
         if !canon.starts_with(&self.canon_root) {
-            return None;
+            return ReadOutcome::Refused;
         }
-        let text =
-            crate::cloister::read_bounded_regular_file(&canon, MAX_CONTEXT_FILE_BYTES).ok()?;
-        self.reads.push(rel);
-        Some(text)
+        match crate::cloister::read_bounded_regular_file(&canon, MAX_CONTEXT_FILE_BYTES) {
+            Ok(text) => {
+                self.reads.push(rel);
+                ReadOutcome::Text(text)
+            }
+            Err(_) => ReadOutcome::Refused,
+        }
     }
+}
+
+/// Outcome of one confined read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOutcome {
+    Text(String),
+    /// No such file under the root.
+    Absent,
+    /// The file exists (or the path is unsafe) but was not read.
+    Refused,
 }

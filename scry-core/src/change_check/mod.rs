@@ -14,12 +14,16 @@ pub mod contract;
 pub mod diff;
 pub mod entry;
 pub mod gate_diff;
+pub mod git_check;
 pub mod lexer;
 pub mod rules;
 pub mod verify;
 
-pub use context::{safe_rel_path, ContextRoot};
-pub use contract::{safe_label, CheckReport, Finding, FindingKind, Verdict, EXIT_USAGE};
+pub use context::{safe_rel_path, ContextRoot, ReadOutcome};
+pub use contract::{
+    safe_label, safe_text, CheckReport, Finding, FindingKind, FindingSink, Verdict, EXIT_USAGE,
+    MAX_FINDINGS,
+};
 pub use diff::{parse_unified_diff, Abort, Anomaly, Deadline, Limits, ParsedDiff};
 pub use entry::{run_change_check_cli, CliOutput, CHANGE_CHECK_COMMANDS};
 pub use gate_diff::{gate_diff, WardsSource, GATE_DIFF_CHECKER};

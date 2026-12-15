@@ -5,7 +5,7 @@
 //! on stderr, and exits 2. Logs go to stderr and never contain diff text.
 
 use super::context::ContextRoot;
-use super::contract::{CheckReport, Finding, EXIT_USAGE};
+use super::contract::{safe_label, safe_text, CheckReport, Finding, EXIT_USAGE};
 use super::diff::Limits;
 use super::gate_diff::{gate_diff, WardsSource, GATE_DIFF_CHECKER};
 use super::verify::{verify_diff, VERIFY_CHECKER};
@@ -72,16 +72,18 @@ fn read_diff_input(path: &str, max: usize) -> Result<Input, String> {
             .read_to_end(&mut buf)
             .map_err(|e| format!("failed to read diff from stdin: {e}"))?;
     } else {
-        let meta = std::fs::metadata(path).map_err(|e| format!("cannot read --diff `{path}`: {e}"))?;
+        let shown = safe_label(path);
+        let meta =
+            std::fs::metadata(path).map_err(|e| format!("cannot read --diff `{shown}`: {e}"))?;
         if !meta.is_file() {
-            return Err(format!("--diff `{path}` is not a regular file"));
+            return Err(format!("--diff `{shown}` is not a regular file"));
         }
         if meta.len() > max as u64 {
             return Ok(Input::TooLarge);
         }
         std::fs::File::open(path)
             .and_then(|f| f.take(limit).read_to_end(&mut buf))
-            .map_err(|e| format!("cannot read --diff `{path}`: {e}"))?;
+            .map_err(|e| format!("cannot read --diff `{shown}`: {e}"))?;
     }
     if buf.len() > max {
         return Ok(Input::TooLarge);
@@ -92,7 +94,8 @@ fn read_diff_input(path: &str, max: usize) -> Result<Input, String> {
 fn usage(cmd: &str, msg: &str) -> CliOutput {
     CliOutput {
         stdout: String::new(),
-        stderr: format!("scry {cmd}: {msg}"),
+        // Values echoed here come from argv and the filesystem: sanitize the whole line.
+        stderr: safe_text(&format!("scry {cmd}: {msg}")),
         exit_code: EXIT_USAGE,
     }
 }
@@ -124,7 +127,10 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
         "gate-diff" => HELP_GATE_DIFF,
         _ => return usage(cmd, "unknown change-check command"),
     };
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    let is_help = |a: &String| a == "--help" || a == "-h";
+    // Help only as the sole argument. Anywhere else it is a usage error, never a silent exit 0
+    // that a caller reading only the exit code would take for `clear`.
+    if args.len() == 1 && is_help(&args[0]) {
         return CliOutput {
             stdout: help.to_string(),
             stderr: String::new(),
@@ -144,7 +150,7 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
             "--wards" if cmd == "gate-diff" => &mut wards,
             _ => return usage(cmd, &format!("unexpected argument `{}`; see --help", crate::change_check::safe_label(flag))),
         };
-        let Some(v) = value else {
+        let Some(v) = value.filter(|v| *v != "--help" && *v != "-h") else {
             return usage(cmd, &format!("{flag} needs a value"));
         };
         if slot.is_some() {

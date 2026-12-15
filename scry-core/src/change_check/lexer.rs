@@ -23,6 +23,44 @@ enum StrKind {
     RustRaw(usize),
     /// Python triple-quoted string with the given quote byte.
     PyTriple(u8),
+    /// Python single-quoted string continued past a line ending in an unescaped backslash.
+    PySingle(u8),
+}
+
+impl LexState {
+    /// True when a normal (escape-processing) Rust string is still open: the next line's text
+    /// is read as string body, so an escape the lexer misjudged would hide code.
+    pub fn in_rust_normal_string(&self) -> bool {
+        self.in_str == Some(StrKind::RustNormal)
+    }
+}
+
+/// Outcome of scanning a single-quoted Python string body.
+enum PyScan {
+    /// Closed; the index just past the closing quote.
+    Closed(usize),
+    /// The line ends in an unescaped backslash: the string continues on the next line.
+    Continued,
+    /// No closing quote and no continuation: a lexer error.
+    Unterminated,
+}
+
+fn py_scan_single(b: &[u8], from: usize, q: u8) -> PyScan {
+    let mut j = from;
+    while j < b.len() {
+        if b[j] == b'\\' {
+            if j + 1 == b.len() {
+                return PyScan::Continued;
+            }
+            j += 2;
+            continue;
+        }
+        if b[j] == q {
+            return PyScan::Closed(j + 1);
+        }
+        j += 1;
+    }
+    PyScan::Unterminated
 }
 
 fn is_ident(b: u8) -> bool {
@@ -90,9 +128,13 @@ fn rust_line(line: &str, st: &mut LexState) -> String {
             continue;
         }
         let prev_ident = i > 0 && is_ident(b[i - 1]);
-        // Raw strings: r"..", r#".."#, br#".."#
-        if !prev_ident && (c == b'r' || (c == b'b' && b.get(i + 1) == Some(&b'r'))) {
-            let mut j = if c == b'b' { i + 2 } else { i + 1 };
+        // Raw strings: r"..", r#".."#, br#".."#, cr#".."# (byte and C-string raw literals).
+        // `b".."` and `c".."` are normal strings: the prefix is copied as code and the quote
+        // opens a normal string below.
+        if !prev_ident
+            && (c == b'r' || (matches!(c, b'b' | b'c') && b.get(i + 1) == Some(&b'r')))
+        {
+            let mut j = if c == b'r' { i + 1 } else { i + 2 };
             let mut hashes = 0usize;
             while b.get(j) == Some(&b'#') {
                 hashes += 1;
@@ -147,6 +189,22 @@ fn python_line(line: &str, st: &mut LexState) -> String {
     let b = line.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
+    // A single-quoted string continued from the previous line.
+    if let Some(StrKind::PySingle(q)) = st.in_str {
+        match py_scan_single(b, 0, q) {
+            PyScan::Closed(end) => {
+                st.in_str = None;
+                out.push(b'"');
+                i = end;
+            }
+            PyScan::Continued => {
+                out.push(b'"');
+                return String::from_utf8_lossy(&out).into_owned();
+            }
+            // Unterminated without a continuation: a lexer error. Scan the line as code.
+            PyScan::Unterminated => st.in_str = None,
+        }
+    }
     while i < b.len() {
         if let Some(StrKind::PyTriple(q)) = st.in_str {
             if b[i] == b'\\' {
@@ -173,16 +231,19 @@ fn python_line(line: &str, st: &mut LexState) -> String {
                 i += 3;
                 continue;
             }
-            // Single-line string: skip to the matching unescaped quote (or end of line).
-            let mut j = i + 1;
-            while j < b.len() && b[j] != c {
-                if b[j] == b'\\' {
-                    j += 1;
+            match py_scan_single(b, i + 1, c) {
+                PyScan::Closed(end) => {
+                    out.extend_from_slice(b"\"\"");
+                    i = end;
                 }
-                j += 1;
+                PyScan::Continued => {
+                    st.in_str = Some(StrKind::PySingle(c));
+                    out.push(b'"');
+                    i = b.len();
+                }
+                // A lexer error: drop the quote and scan the rest of the line as code.
+                PyScan::Unterminated => i += 1,
             }
-            out.extend_from_slice(b"\"\"");
-            i = j + 1;
             continue;
         }
         out.push(c);
