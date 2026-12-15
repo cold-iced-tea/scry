@@ -42,7 +42,7 @@ fn typed_expiry() {
         cf.toggle_target(Target::Outpost(0));
         assert_eq!(cf.evaluate(&p).resurrected_count, usize::from(!latched));
         let expired = g.pins[0].drive(&[], true);
-        assert_eq!(g.evaluate(&[expired]).yes == 0, latched);
+        assert_eq!(g.evaluate(&[expired]).unwrap().yes == 0, latched);
         raw["outposts"][0]["heartbeat"] = json!(false);
         let p = parse_scry_trace_json("lease", &raw.to_string()).unwrap();
         assert_eq!(

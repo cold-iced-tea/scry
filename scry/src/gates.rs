@@ -36,7 +36,15 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         }
         ["verify", file] | ["verify", file, "--exhaustive"] => {
             let g = load(file)?;
-            let r = ste::verify(&g, if args.len() == 3 { 4096 } else { 0 })?;
+            let requested_exhaustive = args.len() == 3;
+            let r = ste::verify(&g, if requested_exhaustive { 4096 } else { 0 })?;
+            let fell_back_to_symbolic = requested_exhaustive && r.symbolic;
+            if fell_back_to_symbolic {
+                eprintln!(
+                    "note: --exhaustive exceeded sweep budget ({} sweeps); fell back to symbolic decision-diagram counting",
+                    r.sweeps
+                );
+            }
             Ok(json!({
              "gate_hash":g.gate_hash,
              "worlds":number(r.counts.iter().sum()),
@@ -44,6 +52,9 @@ pub fn run(args: &[String]) -> Result<Value, String> {
              "counts":r.counts.map(number),
              "sweeps":r.sweeps,
              "symbolic":r.symbolic,
+             "mode": if r.symbolic { "symbolic" } else { "exhaustive" },
+             "requested_exhaustive": requested_exhaustive,
+             "fell_back_to_symbolic": fell_back_to_symbolic,
              "redundant_pins":g.redundant()?,
              "unlatched_hazards":g.hazards(),
              "conflict_reachable":r.counts[3]!=0}))
