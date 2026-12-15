@@ -3,11 +3,13 @@
 mod scan;
 
 pub use scan::classify_policy_files;
+pub(crate) use scan::{
+    canonicalize_rust_code, collapse_ascii_ws, crate_matches, format_pattern_label,
+    line_matches_pattern, statement_matches_pattern, strip_rust_like_comments,
+};
 use scan::{
-    canonicalize_rust_code, collapse_ascii_ws, collapse_glob_braces, collect_scope_files_fs,
-    collect_scope_files_head, crate_matches, format_pattern_label, line_matches_pattern,
-    split_rust_statements, statement_matches_pattern, strip_rust_like_comments, walk_dir_safe,
-    DirId,
+    collapse_glob_braces, collect_scope_files_fs, collect_scope_files_head, split_rust_statements,
+    walk_dir_safe, DirId,
 };
 
 use serde_json::{json, Value};
