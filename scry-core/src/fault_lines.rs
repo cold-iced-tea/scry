@@ -17,13 +17,105 @@ use crate::scene::{Drawing, Font, Ink, Scene, SceneItem};
 use crate::space::{project_polyline_clipped, project_target, Camera, OrbitCamera, PLAIN_Y};
 use crate::voronoi::path_uid;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 pub const LEYLINE_STRAIN_FORMAT: &str = "leyline-strain/1";
 pub const SCRY_FAULT_LINES_FORMAT: &str = "scry-fault-lines/1";
 
 /// Hard upper bound on rendered/emitted fault-lines to prevent rendering/DOM DoS (P4-T4).
 pub const MAX_FAULT_LINES: usize = 64;
+
+/// Maximum byte length of a trimmed `@aspect` line passed to `marain::decode_aspect_line` (T3).
+/// Any longer string bypasses the decoder and falls back to [`AspectKey::Raw`].
+pub const MAX_ASPECT_DECODE_BYTES: usize = marain::limits::MAX_ASPECT_COMPACT_BYTES;
+
+/// Semantic grouping key for an `@aspect` digest string.
+///
+/// Valid v0.3 or Marain-1 `@aspect` lines decode to [`AspectKey::Decoded`] and compare
+/// by full `AspectDigest` value equality (`sigils`, `taint`, `motifs`, `truncated`).
+/// Unparseable or over-cap strings fall back to [`AspectKey::Raw`] (trimmed).
+/// A `Decoded` key never equals a `Raw` key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AspectKey {
+    Decoded(marain::AspectDigest),
+    Raw(String),
+}
+
+impl Hash for AspectKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Decoded(d) => {
+                let marain::AspectDigest {
+                    sigils,
+                    taint,
+                    motifs,
+                    truncated,
+                } = d;
+                sigils.hash(state);
+                taint.hash(state);
+                motifs.hash(state);
+                truncated.hash(state);
+            }
+            Self::Raw(s) => s.hash(state),
+        }
+    }
+}
+
+impl PartialOrd for AspectKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AspectKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Decoded(a), Self::Decoded(b)) => {
+                let marain::AspectDigest {
+                    sigils: a_sigils,
+                    taint: a_taint,
+                    motifs: a_motifs,
+                    truncated: a_truncated,
+                } = a;
+                let marain::AspectDigest {
+                    sigils: b_sigils,
+                    taint: b_taint,
+                    motifs: b_motifs,
+                    truncated: b_truncated,
+                } = b;
+                a_sigils
+                    .cmp(b_sigils)
+                    .then_with(|| a_taint.cmp(b_taint))
+                    .then_with(|| a_motifs.cmp(b_motifs))
+                    .then_with(|| a_truncated.cmp(b_truncated))
+            }
+            (Self::Decoded(_), Self::Raw(_)) => Ordering::Less,
+            (Self::Raw(_), Self::Decoded(_)) => Ordering::Greater,
+            (Self::Raw(a), Self::Raw(b)) => a.cmp(b),
+        }
+    }
+}
+
+/// Decode an `@aspect` digest string into a value-comparable [`AspectKey`].
+///
+/// - Trims leading/trailing whitespace.
+/// - Caps input length at [`MAX_ASPECT_DECODE_BYTES`] before invoking the decoder (T3);
+///   over-cap strings fall back to [`AspectKey::Raw`].
+/// - Accepts both v0.3 and Marain-1 `@aspect` lines via [`marain::decode_aspect_line`] (T4).
+/// - Falls back to [`AspectKey::Raw`] when decoding fails (T2); decoded and raw keys
+///   never compare equal.
+pub fn aspect_key(s: &str) -> AspectKey {
+    let trimmed = s.trim();
+    if trimmed.len() <= MAX_ASPECT_DECODE_BYTES {
+        if let Ok(digest) = marain::decode_aspect_line(trimmed) {
+            return AspectKey::Decoded(digest);
+        }
+    }
+    AspectKey::Raw(trimmed.to_string())
+}
 
 /// Amber fracture color for rising-strain precursor `fault`-lines (distinct from broken `glamour`).
 pub const AMBER_FAULT_HEX: u32 = 0xf59e0b;
@@ -478,8 +570,10 @@ pub fn parse_leyline_strain_json(raw: &str) -> Result<Vec<StrainRecord>, String>
 
 /// Build a deterministic, capped `FaultLineOverlay` (`cap.min(MAX_FAULT_LINES)`).
 ///
+/// Groups records by [`aspect_key`] so the same change surface written in v0.3 and
+/// Marain-1 forms merges into one fault line while preserving the stored display string.
 /// Sorts deterministically by severity priority descending, rising trend first,
-/// strain descending, then module & aspect digest ascending before truncating.
+/// strain descending, then module & aspect key ascending before truncating.
 pub fn build_fault_line_overlay(
     records: &[StrainRecord],
     atlas: Option<&RepoAtlas>,
@@ -502,31 +596,116 @@ pub fn build_fault_line_overlay(
             0.0
         }
     };
-    let mut ranked: Vec<&StrainRecord> = records.iter().collect();
-    ranked.sort_by(|a, b| {
+
+    struct GroupedRecord<'a> {
+        key: AspectKey,
+        representative: &'a StrainRecord,
+        strain: f64,
+        trend: StrainTrend,
+        severity: SeverityKind,
+        file: Option<String>,
+        symbol: Option<String>,
+        tremors: Vec<TremorSummary>,
+    }
+
+    let mut group_index: HashMap<AspectKey, usize> = HashMap::with_capacity(records.len());
+    let mut grouped: Vec<GroupedRecord<'_>> = Vec::with_capacity(records.len());
+
+    for rec in records {
+        let key = aspect_key(&rec.aspect_digest);
+        let rec_strain = sanitize_strain(rec.strain);
+        if let Some(&idx) = group_index.get(&key) {
+            let grp = &mut grouped[idx];
+            let rep_strain = sanitize_strain(grp.representative.strain);
+            let rec_beats_rep = rec
+                .severity
+                .sort_priority()
+                .cmp(&grp.representative.severity.sort_priority())
+                .then_with(|| {
+                    rec.trend
+                        .sort_priority()
+                        .cmp(&grp.representative.trend.sort_priority())
+                })
+                .then_with(|| rec_strain.total_cmp(&rep_strain))
+                .is_gt();
+            if rec_beats_rep {
+                grp.representative = rec;
+                if rec.file.is_some() {
+                    grp.file = rec.file.clone();
+                }
+                if rec.symbol.is_some() {
+                    grp.symbol = rec.symbol.clone();
+                }
+            } else {
+                if grp.file.is_none() && rec.file.is_some() {
+                    grp.file = rec.file.clone();
+                }
+                if grp.symbol.is_none() && rec.symbol.is_some() {
+                    grp.symbol = rec.symbol.clone();
+                }
+            }
+            if rec.severity.sort_priority() > grp.severity.sort_priority() {
+                grp.severity = rec.severity;
+            }
+            if rec.trend.sort_priority() > grp.trend.sort_priority() {
+                grp.trend = rec.trend;
+            }
+            if rec_strain > grp.strain {
+                grp.strain = rec_strain;
+            }
+            for t in &rec.tremors {
+                if let Some(existing) = grp
+                    .tremors
+                    .iter_mut()
+                    .find(|e| e.kind == t.kind && e.summary == t.summary)
+                {
+                    existing.count = existing.count.saturating_add(t.count);
+                } else {
+                    grp.tremors.push(t.clone());
+                }
+            }
+        } else {
+            let idx = grouped.len();
+            group_index.insert(key.clone(), idx);
+            grouped.push(GroupedRecord {
+                key,
+                representative: rec,
+                strain: rec_strain,
+                trend: rec.trend,
+                severity: rec.severity,
+                file: rec.file.clone(),
+                symbol: rec.symbol.clone(),
+                tremors: rec.tremors.clone(),
+            });
+        }
+    }
+
+    grouped.sort_by(|a, b| {
         b.severity
             .sort_priority()
             .cmp(&a.severity.sort_priority())
             .then_with(|| b.trend.sort_priority().cmp(&a.trend.sort_priority()))
-            .then_with(|| sanitize_strain(b.strain).total_cmp(&sanitize_strain(a.strain)))
-            .then_with(|| a.module.cmp(&b.module))
-            .then_with(|| a.aspect_digest.cmp(&b.aspect_digest))
+            .then_with(|| b.strain.total_cmp(&a.strain))
+            .then_with(|| a.representative.module.cmp(&b.representative.module))
+            .then_with(|| a.key.cmp(&b.key))
     });
 
-    let total_input_records = ranked.len();
-    let capped = total_input_records > cap_limit;
-    let rising_fault_count = ranked
+    let total_input_records = records.len();
+    let total_grouped = grouped.len();
+    let capped = total_grouped > cap_limit;
+    let rising_fault_count = grouped
         .iter()
         .filter(|r| r.severity == SeverityKind::FaultPrecursor && r.trend == StrainTrend::Rising)
         .count();
-    let glamour_broken_count = ranked
+    let glamour_broken_count = grouped
         .iter()
         .filter(|r| r.severity == SeverityKind::GlamourBroken)
         .count();
 
-    let mut fault_lines = Vec::with_capacity(total_input_records.min(cap_limit));
-    for (idx, rec) in ranked.into_iter().take(cap_limit).enumerate() {
-        let strain = sanitize_strain(rec.strain);
+    let mut fault_lines = Vec::with_capacity(total_grouped.min(cap_limit));
+    for (idx, grp) in grouped.into_iter().take(cap_limit).enumerate() {
+        let strain = grp.strain;
+        let rec = grp.representative;
         let uid = path_uid(&rec.module);
         // Jagged amber fracture line across the lot's Dark Basalt surface.
         let span = 38.0 + (strain as f32) * 52.0;
@@ -567,19 +746,19 @@ pub fn build_fault_line_overlay(
             id: format!("fault-{:02}-{}", idx + 1, rec.module),
             aspect_digest: rec.aspect_digest.clone(),
             module: rec.module.clone(),
-            file: rec.file.clone(),
-            symbol: rec.symbol.clone(),
+            file: grp.file,
+            symbol: grp.symbol,
             strain,
-            trend: rec.trend,
-            severity: rec.severity,
-            color_hex: rec.severity.color_hex(),
-            ink: rec.severity.ink(),
-            tremors: rec.tremors.clone(),
+            trend: grp.trend,
+            severity: grp.severity,
+            color_hex: grp.severity.color_hex(),
+            ink: grp.severity.ink(),
+            tremors: grp.tremors,
             points_3d,
         });
     }
 
-    let truncated_count = total_input_records.saturating_sub(fault_lines.len());
+    let truncated_count = total_grouped.saturating_sub(fault_lines.len());
 
     FaultLineOverlay {
         format: SCRY_FAULT_LINES_FORMAT.to_string(),

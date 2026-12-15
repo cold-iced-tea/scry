@@ -2904,6 +2904,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "marain"
+version = "0.3.0"
+source = "git+https://github.com/cold-iced-tea/marain.git?rev=81a8148c9ca3241cf2a745a57c664bb1586d303e#81a8148c9ca3241cf2a745a57c664bb1586d303e"
+
+[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4416,6 +4421,7 @@ dependencies = [
 name = "scry-core"
 version = "0.1.0"
 dependencies = [
+ "marain",
  "serde_json",
  "toml 0.8.23",
 ]
