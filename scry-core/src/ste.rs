@@ -25,12 +25,7 @@ fn run(g: &Gate, cap: usize, binary: bool) -> Result<Report, String> {
         symbolic: false,
     };
     if cap > 0 {
-        let root_pins: Vec<_> = g
-            .pins
-            .iter()
-            .map(|p| if !binary && p.conflict { CONFLICT } else { GAP })
-            .collect();
-        let root = g.evaluate(&root_pins)?;
+        let root = g.evaluate(&vec![GAP; n])?;
         r.sweeps = 1;
         if root.yes != 0 || root.no != 0 {
             r.counts[usize::from(root.no != 0)] = radix.pow(n as u32);

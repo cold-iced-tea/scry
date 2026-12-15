@@ -232,6 +232,9 @@ pub struct TraceIdentity {
     /// `tactic` and `goal_state` hold producer labels (node kind, truth value) and not state
     /// text, so only `title` describes what a step did. Set for `scry-trace/1` input.
     pub label_fields: bool,
+    /// Canonical SHA-256 hex digest of the source `scry-trace/1` JSON (compact, recursively
+    /// key-sorted) when parsed via `parse_scry_trace_json`.
+    pub source_trace_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

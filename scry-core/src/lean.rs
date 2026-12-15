@@ -269,7 +269,10 @@ pub fn parse_scry_trace_json(source_label: &str, raw: &str) -> Result<ProofStran
         .to_string();
     let statement = v["statement"].as_str().unwrap_or("").to_string();
 
-    let mut identity = crate::scene::TraceIdentity::default();
+    let mut identity = crate::scene::TraceIdentity {
+        source_trace_digest: Some(crate::gate::canonical_json_hash(&v)),
+        ..Default::default()
+    };
     let key = |v: &Value| {
         v.as_str()
             .map(str::to_owned)

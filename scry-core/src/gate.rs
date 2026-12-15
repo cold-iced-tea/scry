@@ -86,13 +86,25 @@ pub struct RejectedRef {
     pub node_id: String,
     pub role: String,
 }
+/// Self-described crystallization provenance recorded in `scry-gate/2` artifacts.
+///
+/// NOTE: `gate_hash` is an unkeyed SHA-256 content commitment that provides
+/// integrity (tamper detection) only, NOT authenticity. An untrusted producer
+/// can rewrite statements or provenance and recompute `gate_hash`. To verify
+/// that a `scry-gate/2` artifact faithfully represents a source trace, run
+/// `verify_gate_against_strand` (`scry verify FILE --against TRACE`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrystallizeProvenance {
+    pub source_trace_digest: String,
     pub target_selection: TargetSelection,
     pub target_node_id: String,
     pub rejected_refs_as_false: Vec<RejectedRef>,
 }
+/// Versioned ADF gate artifact (`scry-gate/1` or `scry-gate/2`).
+///
+/// `gate_hash` covers the canonical JSON of the artifact (excluding `gate_hash`)
+/// and gives integrity only, not authenticity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
@@ -269,29 +281,40 @@ impl Gate {
             "scry-gate/2" => self.provenance.is_some(),
             _ => false,
         };
-        if !format_ok
-            || self.target >= self.statements.len()
-            || self.pins.iter().any(|p| p.id.is_empty())
-            || self
-                .pins
-                .iter()
-                .map(|p| &p.id)
-                .collect::<BTreeSet<_>>()
-                .len()
-                != n
-        {
-            return Err("bad gate header, target or duplicate pin".into());
+        if !format_ok {
+            return Err(format!(
+                "bad gate header or provenance mismatch for format {:?}",
+                self.format
+            ));
+        }
+        if self.target >= self.statements.len() {
+            return Err(format!(
+                "invalid gate target {} (statements: {})",
+                self.target,
+                self.statements.len()
+            ));
+        }
+        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+        let mut seen_ids = BTreeSet::new();
+        let mut seen_nfc: BTreeMap<String, &str> = BTreeMap::new();
+        for p in &self.pins {
+            if p.id.is_empty() {
+                return Err("empty pin id".into());
+            }
+            if !seen_ids.insert(p.id.as_str()) {
+                return Err(format!("duplicate pin id: {:?}", p.id));
+            }
+            let norm = nfc.normalize(&p.id).into_owned();
+            if let Some(&prev) = seen_nfc.get(&norm) {
+                return Err(format!(
+                    "pin id collision under NFC normalization: {:?} and {:?}",
+                    prev, p.id
+                ));
+            }
+            seen_nfc.insert(norm, p.id.as_str());
         }
         if let Some(prov) = &self.provenance {
-            if prov.target_node_id.is_empty()
-                || prov.rejected_refs_as_false.iter().any(|r| {
-                    r.statement >= self.statements.len()
-                        || r.node_id.is_empty()
-                        || !matches!(r.role.as_str(), "support" | "attack" | "voter")
-                })
-            {
-                return Err("invalid gate provenance".into());
-            }
+            validate_provenance(prov, &self.statements)?;
         }
         if self
             .statements
@@ -307,12 +330,20 @@ impl Gate {
         }
         Ok(())
     }
+    /// Computes the unkeyed SHA-256 content hash over compact, recursively
+    /// key-sorted JSON without `gate_hash`. This provides integrity only, not
+    /// authenticity; `scry-gate/1` pin IDs are hashed verbatim so existing v1
+    /// artifacts remain readable and hash-stable.
     fn hash(&self) -> String {
         let mut v = serde_json::to_value(self).unwrap();
         v.as_object_mut().unwrap().remove("gate_hash");
-        v.sort_all_objects();
-        sha256(&serde_json::to_vec(&v).unwrap())
+        canonical_json_hash(&v)
     }
+    /// Parses and validates a `scry-gate/1` or `scry-gate/2` artifact.
+    ///
+    /// Note: checking `gate_hash` verifies integrity only, not authenticity.
+    /// Use [`verify_gate_against_strand`] (`scry verify FILE --against TRACE`)
+    /// to verify that a `scry-gate/2` file matches a source trace.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let g: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         g.validate()?;
@@ -802,6 +833,12 @@ pub(crate) fn validate_gate_against_circuit_dd(
     Ok(())
 }
 
+/// Validates that `g` matches `c` at `target_node_id` across all ternary
+/// worlds (exhaustively for `<= 8` pins, via decision diagrams above 8 pins).
+///
+/// Scope: compares only the yes/no rails (permit, deny, and epistemic gap),
+/// NOT the `active_conflict` lane, because `diagnostics::Circuit` has no
+/// conflict lane and conflict pins come solely from `pin_meta`.
 pub(crate) fn validate_gate_against_circuit(
     g: &Gate,
     c: &Circuit,
@@ -815,7 +852,177 @@ pub(crate) fn validate_gate_against_circuit(
     }
 }
 
-pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn count_const_false(f: &Formula) -> usize {
+    match f {
+        Const(false) => 1,
+        Const(true) | Var(_) => 0,
+        Not(x) => count_const_false(x),
+        And(xs) | Or(xs) => xs.iter().map(count_const_false).sum(),
+    }
+}
+
+fn is_voter_false_guard(f: &Formula) -> bool {
+    matches!(
+        f,
+        Or(ys) if ys.len() == 2
+            && matches!(ys[0], Const(false))
+            && matches!(&ys[1], Not(inner) if matches!(inner.as_ref(), Const(false)))
+    )
+}
+
+fn validate_provenance(prov: &CrystallizeProvenance, statements: &[Formula]) -> Result<(), String> {
+    if !is_sha256_hex(&prov.source_trace_digest) {
+        return Err(
+            "invalid gate provenance: source_trace_digest must be 64 lowercase hex chars".into(),
+        );
+    }
+    if prov.target_node_id.is_empty() {
+        return Err("invalid gate provenance: empty target_node_id".into());
+    }
+    let mut per_stmt = vec![[0usize; 3]; statements.len()];
+    for r in &prov.rejected_refs_as_false {
+        if r.statement >= statements.len() || r.node_id.is_empty() {
+            return Err("invalid gate provenance: out-of-range statement or empty node_id".into());
+        }
+        let role_idx = match r.role.as_str() {
+            "support" => 0,
+            "attack" => 1,
+            "voter" => 2,
+            _ => return Err(format!("invalid gate provenance: unknown role {:?}", r.role)),
+        };
+        per_stmt[r.statement][role_idx] += 1;
+    }
+    for (stmt_idx, (stmt, &[prov_sup, prov_att, prov_vot])) in
+        statements.iter().zip(&per_stmt).enumerate()
+    {
+        match stmt {
+            Const(false) => {
+                // Top-level Const(false) represents an absent node, not a rejected ref.
+                if prov_sup != 0 || prov_att != 0 || prov_vot != 0 {
+                    return Err(format!(
+                        "invalid gate provenance: statement {stmt_idx} is absent Const(false) but lists rejected_refs_as_false"
+                    ));
+                }
+            }
+            And(xs) => {
+                let mut sup_false = 0usize;
+                let mut att_false = 0usize;
+                let mut vot_guard_false = 0usize;
+                let mut vot_disj_false = 0usize;
+                for x in xs {
+                    match x {
+                        Const(false) => sup_false += 1,
+                        Not(inner) if matches!(inner.as_ref(), Const(false)) => att_false += 1,
+                        Or(_) if is_voter_false_guard(x) => vot_guard_false += 1,
+                        Or(ys) => {
+                            vot_disj_false += ys
+                                .iter()
+                                .filter(|e| matches!(e, Const(false)))
+                                .count();
+                        }
+                        _ => {}
+                    }
+                }
+                let accounted = sup_false + att_false + 2 * vot_guard_false + vot_disj_false;
+                let total = count_const_false(stmt);
+                if total != accounted
+                    || vot_guard_false != vot_disj_false
+                    || prov_sup != sup_false
+                    || prov_att != att_false
+                    || prov_vot != vot_disj_false
+                {
+                    return Err(format!(
+                        "invalid gate provenance: statement {stmt_idx} Const(false) count mismatch (provenance: support={prov_sup}, attack={prov_att}, voter={prov_vot}; statement: support={sup_false}, attack={att_false}, voter_guard={vot_guard_false}, voter_disj={vot_disj_false}, total={total})"
+                    ));
+                }
+            }
+            _ => {
+                if prov_sup != 0 || prov_att != 0 || prov_vot != 0 || count_const_false(stmt) != 0 {
+                    return Err(format!(
+                        "invalid gate provenance: statement {stmt_idx} Const(false) does not match rejected_refs_as_false"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Computes the canonical SHA-256 hex digest of a JSON value (recursively
+/// key-sorted, compact UTF-8 JSON).
+pub fn canonical_json_hash(v: &serde_json::Value) -> String {
+    let mut c = v.clone();
+    c.sort_all_objects();
+    sha256(&serde_json::to_vec(&c).unwrap())
+}
+
+/// Computes the canonical source-trace digest for a `ProofStrand`.
+///
+/// For traces loaded via `parse_scry_trace_json`, returns the canonical SHA-256
+/// digest of the source JSON document. Otherwise hashes a canonical JSON
+/// projection of the strand's semantic structure.
+pub fn source_trace_digest(p: &ProofStrand) -> String {
+    if let Some(d) = &p.identity.source_trace_digest {
+        return d.clone();
+    }
+    let nodes: Vec<_> = p
+        .nodes
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "id": p.identity.nodes.get(n.id).cloned().unwrap_or_else(|| n.id.to_string()),
+                "kind": format!("{:?}", n.kind),
+                "goal_state": n.goal_state,
+                "dead_end": n.dead_end,
+                "open_hole": n.open_hole,
+            })
+        })
+        .collect();
+    let outposts: Vec<_> = p
+        .outposts
+        .iter()
+        .map(|o| {
+            serde_json::json!({
+                "id": p.identity.outposts.get(o.id).cloned().unwrap_or_else(|| format!("o{}", o.id)),
+                "name": o.name,
+                "library": o.library,
+            })
+        })
+        .collect();
+    let tethers: Vec<_> = p
+        .tethers
+        .iter()
+        .map(|t| serde_json::json!([t.node_id, t.outpost_id, t.dead_end]))
+        .collect();
+    let links: Vec<_> = p
+        .links
+        .iter()
+        .map(|l| serde_json::json!([l.from, l.to, format!("{:?}", l.style)]))
+        .collect();
+    let pin_meta: BTreeMap<String, &serde_json::Value> = p
+        .identity
+        .pin_meta
+        .iter()
+        .map(|(t, v)| (format!("{t:?}"), v))
+        .collect();
+    let doc = serde_json::json!({
+        "nodes": nodes,
+        "outposts": outposts,
+        "tethers": tethers,
+        "links": links,
+        "rejected": p.identity.rejected,
+        "pin_meta": pin_meta,
+    });
+    canonical_json_hash(&doc)
+}
+
+fn crystallize_strand_with_circuit(
+    p: &ProofStrand,
+) -> Result<(Gate, Circuit, Vec<Target>, usize), String> {
     // A leaf reading is an observation. Never bake a transient denial,
     // expiry or opinion into a reusable formula.
     let mut structure = p.clone();
@@ -855,11 +1062,14 @@ pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
         if ns.iter().any(|i| !rejected.contains(i)) {
             let v = add(
                 Target::Outpost(o),
-                p.identity
-                    .outposts
-                    .get(o)
-                    .cloned()
-                    .unwrap_or_else(|| format!("o{o}")),
+                format!(
+                    "outpost:{}",
+                    p.identity
+                        .outposts
+                        .get(o)
+                        .cloned()
+                        .unwrap_or_else(|| format!("o{o}"))
+                ),
             );
             for &j in ns {
                 inputs[j].push(v.clone())
@@ -960,13 +1170,67 @@ pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
         formulas.push(And(xs));
     }
     let provenance = CrystallizeProvenance {
+        source_trace_digest: source_trace_digest(p),
         target_selection,
         target_node_id,
         rejected_refs_as_false,
     };
     let g = Gate::new_v2(pins, formulas, map[&target.id], provenance)?;
     validate_gate_against_circuit(&g, &c, &pin_targets, target.id)?;
-    Ok(g)
+    Ok((g, c, pin_targets, target.id))
+}
+
+pub fn crystallize_strand_to_gate(p: &ProofStrand) -> Result<Gate, String> {
+    Ok(crystallize_strand_with_circuit(p)?.0)
+}
+
+/// Verifies a `scry-gate/2` artifact against its source `ProofStrand`.
+///
+/// Re-crystallizes the trace, checks the canonical source-trace digest, reruns
+/// `validate_gate_against_circuit` on the supplied gate, and fails if the gate
+/// differs from the re-crystallized artifact (including v2->v1 downgrades,
+/// statement edits, pin metadata changes, or rewritten provenance).
+pub fn verify_gate_against_strand(g: &Gate, p: &ProofStrand) -> Result<(), String> {
+    if g.format != "scry-gate/2" {
+        return Err(format!(
+            "cannot verify {:?} gate against trace: expected \"scry-gate/2\"",
+            g.format
+        ));
+    }
+    let got_prov = g
+        .provenance
+        .as_ref()
+        .ok_or("gate is missing crystallization provenance")?;
+    let (expected, circuit, pin_targets, target_node_id) = crystallize_strand_with_circuit(p)?;
+    let expected_prov = expected
+        .provenance
+        .as_ref()
+        .ok_or("re-crystallized gate missing provenance")?;
+    if got_prov.source_trace_digest != expected_prov.source_trace_digest {
+        return Err(format!(
+            "source trace digest mismatch: gate has {}, trace has {}",
+            got_prov.source_trace_digest, expected_prov.source_trace_digest
+        ));
+    }
+    if g.pins.len() != expected.pins.len()
+        || g.pins
+            .iter()
+            .zip(&expected.pins)
+            .any(|(a, b)| a.id != b.id)
+    {
+        return Err("gate pins differ from re-crystallized trace".into());
+    }
+    validate_gate_against_circuit(g, &circuit, &pin_targets, target_node_id)?;
+    if got_prov != expected_prov {
+        return Err("gate provenance differs from re-crystallized trace".into());
+    }
+    if g.gate_hash != expected.gate_hash {
+        return Err(format!(
+            "gate differs from re-crystallized trace (gate_hash {}, expected {})",
+            g.gate_hash, expected.gate_hash
+        ));
+    }
+    Ok(())
 }
 pub fn sha256(bytes: &[u8]) -> String {
     const K: [u32; 64] = [

@@ -953,3 +953,276 @@ fn cut_set_and_permit_fixtures() {
         );
     }
 }
+
+fn rehash_gate_json(doc: &mut serde_json::Value) -> Vec<u8> {
+    let mut for_hash = doc.clone();
+    for_hash.as_object_mut().unwrap().remove("gate_hash");
+    let h = canonical_json_hash(&for_hash);
+    doc["gate_hash"] = serde_json::Value::String(h);
+    serde_json::to_vec(doc).unwrap()
+}
+
+#[test]
+fn m1_source_trace_digest_and_verify_against_strand() {
+    let trace_raw = r#"{"format":"scry-trace/1","nodes":[{"id":"a"},{"id":"q","meta":{"quarantined":true}},{"id":"b"},{"id":"g","kind":"Qed"}],"links":[{"from":"a","to":"g"},{"from":"q","to":"b"},{"from":"b","to":"g","style":"opposes"}]}"#;
+    let trace_reordered = r#"{
+        "links": [
+            {"to": "g", "from": "a"},
+            {"to": "b", "from": "q"},
+            {"style": "opposes", "to": "g", "from": "b"}
+        ],
+        "nodes": [
+            {"id": "a"},
+            {"meta": {"quarantined": true}, "id": "q"},
+            {"id": "b"},
+            {"kind": "Qed", "id": "g"}
+        ],
+        "format": "scry-trace/1"
+    }"#;
+    let p = scry_core::parse_scry_trace_json("t", trace_raw).unwrap();
+    let p_reordered = scry_core::parse_scry_trace_json("t2", trace_reordered).unwrap();
+    let g = crystallize_strand_to_gate(&p).unwrap();
+
+    // Canonical source-trace digest is stored in provenance and invariant to whitespace/key order.
+    let expected_digest =
+        canonical_json_hash(&serde_json::from_str::<serde_json::Value>(trace_raw).unwrap());
+    let prov = g.provenance.as_ref().unwrap();
+    assert_eq!(prov.source_trace_digest, expected_digest);
+    assert_eq!(source_trace_digest(&p_reordered), expected_digest);
+
+    // Unmodified gate verifies against both the original and key-reordered trace.
+    assert!(verify_gate_against_strand(&g, &p).is_ok());
+    assert!(verify_gate_against_strand(&g, &p_reordered).is_ok());
+
+    // Tamper statements[2] -> Const(true) and recompute gate_hash (Bandit Bob's t1 attack).
+    // Gate::parse succeeds (integrity only), but verify_gate_against_strand must reject it.
+    let mut t1_doc = serde_json::to_value(&g).unwrap();
+    t1_doc["statements"][2] = serde_json::json!({"Const": true});
+    let t1_bytes = rehash_gate_json(&mut t1_doc);
+    let t1 = Gate::parse(&t1_bytes).unwrap();
+    let err = verify_gate_against_strand(&t1, &p).unwrap_err();
+    assert!(
+        err.contains("witness world {"),
+        "expected translation validation witness error, got: {err}"
+    );
+
+    // Rewrite provenance.target_node_id (keeping rejected_refs_as_false valid) and rehash:
+    // verify_gate_against_strand must fail.
+    let mut prov_doc = serde_json::to_value(&g).unwrap();
+    prov_doc["provenance"]["target_node_id"] = serde_json::json!("a");
+    let prov_bytes = rehash_gate_json(&mut prov_doc);
+    let prov_tampered = Gate::parse(&prov_bytes).unwrap();
+    assert!(verify_gate_against_strand(&prov_tampered, &p).is_err());
+
+    // Verifying against a modified trace fails with source trace digest mismatch.
+    let other_trace = scry_core::parse_scry_trace_json(
+        "other",
+        r#"{"format":"scry-trace/1","title":"altered","nodes":[{"id":"a"},{"id":"q","meta":{"quarantined":true}},{"id":"b"},{"id":"g","kind":"Qed"}],"links":[{"from":"a","to":"g"},{"from":"q","to":"b"},{"from":"b","to":"g","style":"opposes"}]}"#,
+    )
+    .unwrap();
+    let err = verify_gate_against_strand(&g, &other_trace).unwrap_err();
+    assert!(
+        err.contains("source trace digest mismatch"),
+        "expected digest mismatch error, got: {err}"
+    );
+
+    // Downgrading v2 -> v1 (strip provenance, change format, rehash) fails verify_gate_against_strand.
+    let mut v1_doc = serde_json::to_value(&g).unwrap();
+    v1_doc["format"] = serde_json::json!("scry-gate/1");
+    v1_doc.as_object_mut().unwrap().remove("provenance");
+    let v1_bytes = rehash_gate_json(&mut v1_doc);
+    let v1 = Gate::parse(&v1_bytes).unwrap();
+    let err = verify_gate_against_strand(&v1, &p).unwrap_err();
+    assert!(
+        err.contains("scry-gate/2"),
+        "expected v2 format requirement error, got: {err}"
+    );
+}
+
+#[test]
+fn m1_rewritten_provenance_fails_validate() {
+    let trace_raw = r#"{"format":"scry-trace/1","nodes":[{"id":"a"},{"id":"q","meta":{"quarantined":true}},{"id":"b"},{"id":"g","kind":"Qed"}],"links":[{"from":"a","to":"g"},{"from":"q","to":"b"},{"from":"b","to":"g","style":"opposes"}]}"#;
+    let p = scry_core::parse_scry_trace_json("t", trace_raw).unwrap();
+    let g = crystallize_strand_to_gate(&p).unwrap();
+
+    // 1. Bandit Bob's t7: clearing rejected_refs_as_false while statements[1] still has
+    // And([Const(false)]) must fail validate even after rehashing.
+    let mut t7 = serde_json::to_value(&g).unwrap();
+    t7["provenance"]["target_node_id"] = serde_json::json!("a");
+    t7["provenance"]["rejected_refs_as_false"] = serde_json::json!([]);
+    let err = Gate::parse(&rehash_gate_json(&mut t7)).unwrap_err();
+    assert!(
+        err.contains("Const(false) count mismatch"),
+        "expected Const(false) count mismatch, got: {err}"
+    );
+
+    // 2. Changing rejected_refs_as_false role from "support" to "attack" (rehashed) fails validate.
+    let mut bad_role = serde_json::to_value(&g).unwrap();
+    bad_role["provenance"]["rejected_refs_as_false"][0]["role"] = serde_json::json!("attack");
+    assert!(Gate::parse(&rehash_gate_json(&mut bad_role)).is_err());
+
+    // 3. Duplicating a rejected_refs_as_false entry (2 entries for 1 Const(false)) fails validate.
+    let mut dup_ref = serde_json::to_value(&g).unwrap();
+    let entry = dup_ref["provenance"]["rejected_refs_as_false"][0].clone();
+    dup_ref["provenance"]["rejected_refs_as_false"]
+        .as_array_mut()
+        .unwrap()
+        .push(entry);
+    assert!(Gate::parse(&rehash_gate_json(&mut dup_ref)).is_err());
+
+    // 4. Changing statements[1] from And([Const(false)]) to And([Const(true)]) while keeping
+    // rejected_refs_as_false (rehashed) fails validate.
+    let mut flipped_stmt = serde_json::to_value(&g).unwrap();
+    flipped_stmt["statements"][1] = serde_json::json!({"And": [{"Const": true}]});
+    assert!(Gate::parse(&rehash_gate_json(&mut flipped_stmt)).is_err());
+
+    // 5. Fabricating a rejected_refs_as_false entry on statement 0 (which has no Const(false))
+    // fails validate.
+    let mut fab_ref = serde_json::to_value(&g).unwrap();
+    fab_ref["provenance"]["rejected_refs_as_false"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "statement": 0,
+            "node_id": "phantom",
+            "role": "support"
+        }));
+    assert!(Gate::parse(&rehash_gate_json(&mut fab_ref)).is_err());
+
+    // 6. Invalid source_trace_digest (not 64 lowercase hex) fails validate.
+    let mut bad_digest = serde_json::to_value(&g).unwrap();
+    bad_digest["provenance"]["source_trace_digest"] = serde_json::json!("not-a-sha256");
+    assert!(Gate::parse(&rehash_gate_json(&mut bad_digest)).is_err());
+
+    // 7. A trace combining an absent node (top-level Const(false)) and a rejected support
+    // (And([Const(false)])) must still validate cleanly.
+    let p_combo = scry_core::parse_scry_trace_json(
+        "combo",
+        r#"{"format":"scry-trace/1","nodes":[{"id":"dead","dead_end":true},{"id":"q","meta":{"quarantined":true}},{"id":"b"},{"id":"g","kind":"Qed"}],"links":[{"from":"q","to":"b"},{"from":"b","to":"g","style":"opposes"},{"from":"dead","to":"g","style":"opposes"}]}"#,
+    )
+    .unwrap();
+    let g_combo = crystallize_strand_to_gate(&p_combo).unwrap();
+    assert!(Gate::parse(&serde_json::to_vec(&g_combo).unwrap()).is_ok());
+}
+
+#[test]
+fn l2_v1_with_provenance_and_v2_without_provenance_rejected() {
+    let p = scry_core::parse_scry_trace_json(
+        "l2",
+        r#"{"format":"scry-trace/1","nodes":[{"id":"a"},{"id":"g","kind":"Qed"}],"links":[{"from":"a","to":"g"}]}"#,
+    )
+    .unwrap();
+    let v2 = crystallize_strand_to_gate(&p).unwrap();
+
+    // 1. Negative parse test: v1 header carrying a provenance object (even with valid recomputed
+    // gate_hash) must be rejected.
+    let mut v1_with_prov = serde_json::to_value(&v2).unwrap();
+    v1_with_prov["format"] = serde_json::json!("scry-gate/1");
+    let err = Gate::parse(&rehash_gate_json(&mut v1_with_prov)).unwrap_err();
+    assert!(
+        err.contains("bad gate header"),
+        "expected bad gate header error, got: {err}"
+    );
+
+    // 2. Negative parse test: v2 header omitting provenance (even rehashed) must be rejected.
+    let mut v2_no_prov = serde_json::to_value(&v2).unwrap();
+    v2_no_prov.as_object_mut().unwrap().remove("provenance");
+    assert!(Gate::parse(&rehash_gate_json(&mut v2_no_prov)).is_err());
+
+    // 3. Unknown format version scry-gate/3 must be rejected.
+    let mut v3 = serde_json::to_value(&v2).unwrap();
+    v3["format"] = serde_json::json!("scry-gate/3");
+    assert!(Gate::parse(&rehash_gate_json(&mut v3)).is_err());
+
+    // 4. Unrehashed v2 -> v1 downgrade (format changed and provenance stripped) fails hash check.
+    let mut unrehashed_downgrade = serde_json::to_value(&v2).unwrap();
+    unrehashed_downgrade["format"] = serde_json::json!("scry-gate/1");
+    unrehashed_downgrade
+        .as_object_mut()
+        .unwrap()
+        .remove("provenance");
+    assert!(Gate::parse(&serde_json::to_vec(&unrehashed_downgrade).unwrap()).is_err());
+}
+
+#[test]
+fn l3_outpost_prefix_collisions_nfc_and_v1_compat() {
+    // 1. Outpost named "node:a" no longer collides with node "a" because outposts are prefixed
+    // with "outpost:".
+    let p_no_collision = scry_core::parse_scry_trace_json(
+        "outpost-vs-node",
+        r#"{"format":"scry-trace/1","outposts":[{"id":"node:a"}],"nodes":[{"id":"a"},{"id":"x","tethers":["node:a"]},{"id":"g","kind":"Qed"}],"links":[{"from":"a","to":"g"},{"from":"x","to":"g"}]}"#,
+    )
+    .unwrap();
+    let g_ok = crystallize_strand_to_gate(&p_no_collision).unwrap();
+    let pin_ids: Vec<&str> = g_ok.pins.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(pin_ids, vec!["outpost:node:a", "node:a"]);
+
+    // 2. Standard outpost pin gets "outpost:" prefix.
+    let p_lease = scry_core::parse_scry_trace_json(
+        "lease",
+        r#"{"format":"scry-trace/1","outposts":[{"id":"lease"}],"nodes":[{"id":"x","tethers":["lease"]},{"id":"g","kind":"Qed"}],"links":[{"from":"x","to":"g"}]}"#,
+    )
+    .unwrap();
+    let g_lease = crystallize_strand_to_gate(&p_lease).unwrap();
+    assert_eq!(g_lease.pins[0].id, "outpost:lease");
+
+    // 3. Direct duplicate pin IDs report the colliding ID in the error.
+    let dup_err = Gate::new(
+        vec![Pin::new("dup_pin".into()), Pin::new("dup_pin".into())],
+        vec![Var(0)],
+        0,
+    )
+    .unwrap_err();
+    assert!(
+        dup_err.contains("dup_pin"),
+        "expected colliding pin id in error, got: {dup_err}"
+    );
+
+    // 4. Unicode NFC-equivalent pin IDs (NFC "café" vs NFD "cafe\u{0301}") are rejected
+    // both during crystallization and in Gate::new / Gate::parse.
+    let p_nfc = scry_core::parse_scry_trace_json(
+        "nfc",
+        "{\"format\":\"scry-trace/1\",\"nodes\":[{\"id\":\"caf\\u00e9\"},{\"id\":\"cafe\\u0301\"},{\"id\":\"g\",\"kind\":\"Qed\"}],\"links\":[{\"from\":\"caf\\u00e9\",\"to\":\"g\"},{\"from\":\"cafe\\u0301\",\"to\":\"g\",\"style\":\"opposes\"}]}",
+    )
+    .unwrap();
+    let nfc_err = crystallize_strand_to_gate(&p_nfc).unwrap_err();
+    assert!(
+        nfc_err.contains("NFC") && nfc_err.contains("node:caf"),
+        "expected NFC collision error naming pins, got: {nfc_err}"
+    );
+
+    let p_outpost_nfc = scry_core::parse_scry_trace_json(
+        "outpost-nfc",
+        "{\"format\":\"scry-trace/1\",\"outposts\":[{\"id\":\"caf\\u00e9\"},{\"id\":\"cafe\\u0301\"}],\"nodes\":[{\"id\":\"x\",\"tethers\":[\"caf\\u00e9\"]},{\"id\":\"y\",\"tethers\":[\"cafe\\u0301\"]},{\"id\":\"g\",\"kind\":\"Qed\"}],\"links\":[{\"from\":\"x\",\"to\":\"g\"},{\"from\":\"y\",\"to\":\"g\"}]}",
+    )
+    .unwrap();
+    let out_nfc_err = crystallize_strand_to_gate(&p_outpost_nfc).unwrap_err();
+    assert!(
+        out_nfc_err.contains("NFC") && out_nfc_err.contains("outpost:caf"),
+        "expected outpost NFC collision error, got: {out_nfc_err}"
+    );
+
+    let direct_nfc_err = Gate::new(
+        vec![
+            Pin::new("caf\u{00e9}".into()),
+            Pin::new("cafe\u{0301}".into()),
+        ],
+        vec![And(vec![Var(0), Not(Box::new(Var(1)))])],
+        0,
+    )
+    .unwrap_err();
+    assert!(
+        direct_nfc_err.contains("NFC"),
+        "expected NFC collision error, got: {direct_nfc_err}"
+    );
+
+    // 5. Existing scry-gate/1 files with unprefixed outpost pin IDs remain readable and keep
+    // their exact v1 gate_hash unchanged.
+    let v1_legacy = Gate::new(vec![Pin::new("lease".into())], vec![Var(0)], 0).unwrap();
+    let v1_json = serde_json::to_vec(&v1_legacy).unwrap();
+    let v1_parsed = Gate::parse(&v1_json).unwrap();
+    assert_eq!(v1_parsed.format, "scry-gate/1");
+    assert_eq!(v1_parsed.pins[0].id, "lease");
+    assert_eq!(v1_parsed.gate_hash, v1_legacy.gate_hash);
+    assert!(v1_parsed.provenance.is_none());
+}
