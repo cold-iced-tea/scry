@@ -4,8 +4,15 @@
 //! evaluated on syntax nodes of a complete post-change file, parsed with `tree-sitter` 0.25,
 //! `tree-sitter-rust` 0.24, and `tree-sitter-python` 0.25.
 
+use super::context::ContextRoot;
 use super::contract::{Finding, FindingSink};
 use super::diff::{Deadline, ParsedDiff};
+use super::macros::{
+    extract_string_args_from_node, is_builtin_attribute, is_external_route_attr_key,
+    is_safe_stdlib_macro, outer_attribute_path, resolve_attribute_path, resolve_derive_path,
+    resolve_macro_invocation, string_arg_resolves_to_file_or_dir, FileImportScope,
+    MacroResolution, WorkspaceMacroIndex,
+};
 use super::verify::route_target_scanned;
 use std::collections::{BTreeSet, HashSet};
 use tree_sitter::{Node, ParseOptions, Parser, Tree};
@@ -81,7 +88,7 @@ fn squash_ws(s: &str) -> String {
 
 /// Strip a leading Rust raw-identifier prefix (`r#`) so `#[r#path]`, `r#include!`, etc. match
 /// their canonical identifier names (S5).
-fn strip_raw_ident(s: &str) -> &str {
+pub(crate) fn strip_raw_ident(s: &str) -> &str {
     s.strip_prefix("r#").unwrap_or(s)
 }
 
@@ -89,54 +96,6 @@ fn strip_raw_ident(s: &str) -> &str {
 fn rust_last_segment(path_text: &str) -> &str {
     let last = path_text.rsplit("::").next().unwrap_or(path_text).trim();
     strip_raw_ident(last)
-}
-
-/// True when a Rust macro path refers to a safe standard-library macro (S7).
-/// Unqualified names or `std::`/`core::`/`alloc::`-prefixed names in this allowlist do not
-/// trigger `macro_unverified` (though their token trees are still scanned for hazards and routes
-/// under S6).
-fn is_safe_stdlib_macro(mac_path: &str) -> bool {
-    let cleaned = squash_ws(mac_path);
-    let trimmed = cleaned.strip_prefix("::").unwrap_or(&cleaned);
-    let segs: Vec<&str> = trimmed.split("::").map(strip_raw_ident).collect();
-    let name = match segs.as_slice() {
-        [n] => *n,
-        [prefix, n] if matches!(*prefix, "std" | "core" | "alloc") => *n,
-        _ => return false,
-    };
-    matches!(
-        name,
-        "assert"
-            | "assert_eq"
-            | "assert_ne"
-            | "debug_assert"
-            | "debug_assert_eq"
-            | "debug_assert_ne"
-            | "print"
-            | "println"
-            | "eprint"
-            | "eprintln"
-            | "format"
-            | "format_args"
-            | "write"
-            | "writeln"
-            | "vec"
-            | "panic"
-            | "unreachable"
-            | "matches"
-            | "cfg"
-            | "env"
-            | "option_env"
-            | "concat"
-            | "stringify"
-            | "line"
-            | "column"
-            | "file"
-            | "module_path"
-            | "compile_error"
-            | "thread_local"
-            | "pin"
-    )
 }
 
 /// First 1-based line in `lines` overlapped by `node`'s span, if any.
@@ -206,14 +165,15 @@ fn first_c_string_literal_line(tree: &Tree, source: &str) -> Option<usize> {
     None
 }
 
-/// Unquote a plain Rust `string_literal` node (no escape sequences, non-empty).
+/// Unquote a plain relative Rust `string_literal` node (no escape sequences, non-empty, not
+/// absolute) (S8/S9 addendum).
 fn plain_rust_string_literal(node: Node<'_>, source: &str) -> Option<String> {
     if node.kind() != "string_literal" {
         return None;
     }
     let text = node_text(node, source);
     let inner = text.strip_prefix('"')?.strip_suffix('"')?;
-    (!inner.is_empty() && !inner.contains('\\')).then(|| inner.to_string())
+    (!inner.is_empty() && !inner.contains('\\') && !inner.starts_with('/')).then(|| inner.to_string())
 }
 
 /// Extract all `(is_path, Option<target>)` routes inside a Rust `attribute_item` or
@@ -356,14 +316,18 @@ fn token_tree_has_route(root: Node<'_>, source: &str) -> bool {
 }
 
 /// True if a `macro_definition` body emits an attribute (`#[...]` / `#![...]`) containing a
-/// macro fragment (`$...`) or contains a route token (`include*`, `path =`) (S6).
-fn macro_def_has_route(def_node: Node<'_>, source: &str) -> bool {
+/// macro fragment (`$...`), an external route key (`file`/`folder`/`dir`/`template`), or contains
+/// a route token (`include*`, `path =`) (S6/S7).
+pub(crate) fn macro_def_has_route(def_node: Node<'_>, source: &str) -> bool {
     if token_tree_has_route(def_node, source) {
         return true;
     }
     let mut stack = vec![def_node];
     while let Some(node) = stack.pop() {
-        if matches!(node.kind(), "line_comment" | "block_comment" | "string_literal" | "raw_string_literal") {
+        if matches!(
+            node.kind(),
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
             continue;
         }
         let mut cursor = node.walk();
@@ -373,7 +337,7 @@ fn macro_def_has_route(def_node: Node<'_>, source: &str) -> bool {
             .collect();
         for i in 0..children.len() {
             if children[i].kind() == "#" {
-                // `# [ ... ]` or `# ! [ ... ]` where the bracket token_tree contains `$`
+                // `# [ ... ]` or `# ! [ ... ]` where the bracket token_tree contains `$` or route keys.
                 let next_tt = if children.get(i + 1).is_some_and(|c| c.kind() == "!") {
                     children.get(i + 2)
                 } else {
@@ -381,7 +345,10 @@ fn macro_def_has_route(def_node: Node<'_>, source: &str) -> bool {
                 };
                 if let Some(tt) = next_tt {
                     let tt_text = node_text(*tt, source);
-                    if tt.kind() == "token_tree" && tt_text.starts_with('[') && tt_text.contains('$') {
+                    if tt.kind() == "token_tree"
+                        && tt_text.starts_with('[')
+                        && (tt_text.contains('$') || attr_tt_has_external_route_key(*tt, source))
+                    {
                         return true;
                     }
                 }
@@ -394,11 +361,376 @@ fn macro_def_has_route(def_node: Node<'_>, source: &str) -> bool {
     false
 }
 
+/// True if an attribute's token tree contains an external route key (`path`, `file`, `folder`,
+/// `dir`, `template`, stripped of `r#`) followed by `=` or `(...)` (S7).
+fn attr_tt_has_external_route_key(root: Node<'_>, source: &str) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
+            continue;
+        }
+        let mut c = node.walk();
+        let children: Vec<Node<'_>> = node
+            .children(&mut c)
+            .filter(|ch| !matches!(ch.kind(), "line_comment" | "block_comment"))
+            .collect();
+        for i in 0..children.len() {
+            if children[i].kind() == "identifier" {
+                let id = strip_raw_ident(node_text(children[i], source));
+                if is_external_route_attr_key(id)
+                    && children.get(i + 1).is_some_and(|next| {
+                        next.kind() == "="
+                            || (next.kind() == "token_tree"
+                                && node_text(*next, source).starts_with('('))
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        for ch in children {
+            stack.push(ch);
+        }
+    }
+    false
+}
+
+/// Collect all Rust hazard hits inside a `macro_definition` body (S6/S7).
+pub(crate) fn collect_macro_def_hazards(
+    def_node: Node<'_>,
+    source: &str,
+) -> Vec<(&'static str, &'static str, bool)> {
+    let mut hazards: Vec<(&'static str, &'static str, bool)> = Vec::new();
+    let mut stack = vec![def_node];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if matches!(
+            kind,
+            "line_comment"
+                | "block_comment"
+                | "string_literal"
+                | "raw_string_literal"
+                | "char_literal"
+        ) {
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<Node<'_>> = node
+            .children(&mut cursor)
+            .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            .collect();
+        for i in 0..children.len() {
+            let ch = children[i];
+            let ch_kind = ch.kind();
+            let ch_text = node_text(ch, source);
+            if ch_kind == "unsafe"
+                || (ch_kind == "identifier" && strip_raw_ident(ch_text) == "unsafe")
+            {
+                hazards.push(("rust.unsafe", "new unsafe block, fn or impl", false));
+            } else if ch_kind == "static"
+                && children.get(i + 1).is_some_and(|n| {
+                    n.kind() == "mutable_specifier" || node_text(*n, source) == "mut"
+                })
+            {
+                hazards.push((
+                    "rust.static_mut",
+                    "static mut is shared mutable state without synchronization",
+                    false,
+                ));
+            } else if ch_kind == "#" {
+                let next_tt = if children.get(i + 1).is_some_and(|c| c.kind() == "!") {
+                    children.get(i + 2)
+                } else {
+                    children.get(i + 1)
+                };
+                if let Some(tt) = next_tt {
+                    let sq = attr_tokens_squashed(*tt, source);
+                    if sq.starts_with("[ignore") {
+                        hazards.push((
+                            "rust.test_ignored",
+                            "test marked #[ignore]: a check stops running",
+                            true,
+                        ));
+                    }
+                    if sq.contains("allow(unused_must_use)") {
+                        hazards.push((
+                            "rust.ignored_must_use",
+                            "unused_must_use suppressed: a Result may be dropped silently",
+                            false,
+                        ));
+                    }
+                }
+            } else if ch_kind == "identifier" {
+                let ident = strip_raw_ident(ch_text);
+                let next_is_bang = children.get(i + 1).is_some_and(|n| n.kind() == "!");
+                if next_is_bang && matches!(ident, "todo" | "unimplemented" | "dbg") {
+                    hazards.push((
+                        "rust.placeholder_macro",
+                        "todo!/unimplemented!/dbg! left in non-test code",
+                        false,
+                    ));
+                } else if ident == "set_len" && i > 0 && children[i - 1].kind() == "." {
+                    hazards.push((
+                        "rust.unchecked_access",
+                        "unchecked access skips a bounds, UTF-8 or validity check",
+                        false,
+                    ));
+                } else if ident == "mem"
+                    && children.get(i + 1).is_some_and(|n| n.kind() == "::")
+                    && children.get(i + 2).is_some_and(|n| n.kind() == "identifier")
+                {
+                    let rhs = strip_raw_ident(node_text(children[i + 2], source));
+                    if matches!(rhs, "uninitialized" | "zeroed") {
+                        hazards.push((
+                            "rust.uninit_memory",
+                            "uninitialized or zeroed memory may be an invalid value",
+                            false,
+                        ));
+                    } else if rhs == "forget" {
+                        hazards.push((
+                            "rust.mem_forget",
+                            "mem::forget skips a destructor (leak or lost unlock)",
+                            false,
+                        ));
+                    }
+                } else if matches!(
+                    ident,
+                    "get_unchecked"
+                        | "get_unchecked_mut"
+                        | "from_utf8_unchecked"
+                        | "unwrap_unchecked"
+                        | "unreachable_unchecked"
+                        | "from_raw_parts"
+                        | "from_raw_parts_mut"
+                ) {
+                    hazards.push((
+                        "rust.unchecked_access",
+                        "unchecked access skips a bounds, UTF-8 or validity check",
+                        false,
+                    ));
+                } else if matches!(ident, "transmute" | "transmute_copy") {
+                    hazards.push((
+                        "rust.transmute",
+                        "mem::transmute reinterprets bits without a type check",
+                        false,
+                    ));
+                } else if ident == "assume_init" {
+                    hazards.push((
+                        "rust.uninit_memory",
+                        "uninitialized or zeroed memory may be an invalid value",
+                        false,
+                    ));
+                }
+            }
+            if ch_kind == "token_tree" || ch_kind == "macro_rule" {
+                stack.push(ch);
+            }
+        }
+    }
+    hazards.sort_unstable();
+    hazards.dedup();
+    hazards
+}
+
+/// Collect all nested macro invocation paths inside a `macro_definition`'s expansion bodies
+/// (excluding `todo`/`unimplemented`/`dbg`/`include`/`include_str`/`include_bytes`).
+pub(crate) fn collect_macro_def_nested_calls(def_node: Node<'_>, source: &str) -> Vec<String> {
+    let mut calls: Vec<String> = Vec::new();
+    let mut stack = Vec::new();
+    let mut rc = def_node.walk();
+    for child in def_node.children(&mut rc) {
+        if child.kind() == "macro_rule" {
+            if let Some(right) = child.child_by_field_name("right") {
+                stack.push(right);
+            }
+        }
+    }
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
+            continue;
+        }
+        let mut c = node.walk();
+        let children: Vec<Node<'_>> = node
+            .children(&mut c)
+            .filter(|ch| !matches!(ch.kind(), "line_comment" | "block_comment"))
+            .collect();
+        for i in 0..children.len() {
+            if children[i].kind() == "identifier"
+                && children.get(i + 1).is_some_and(|n| n.kind() == "!")
+            {
+                let ident = strip_raw_ident(node_text(children[i], source));
+                if !matches!(
+                    ident,
+                    "todo" | "unimplemented" | "dbg" | "include" | "include_str" | "include_bytes"
+                ) {
+                    let mut start_idx = i;
+                    while start_idx >= 2
+                        && children[start_idx - 1].kind() == "::"
+                        && matches!(
+                            children[start_idx - 2].kind(),
+                            "identifier" | "crate" | "self" | "super"
+                        )
+                    {
+                        start_idx -= 2;
+                    }
+                    let leading = start_idx >= 1 && children[start_idx - 1].kind() == "::";
+                    let mut full_path = String::new();
+                    if leading {
+                        full_path.push_str("::");
+                    }
+                    for n in &children[start_idx..=i] {
+                        full_path.push_str(node_text(*n, source));
+                    }
+                    calls.push(full_path);
+                }
+            }
+            if children[i].kind() == "token_tree" {
+                stack.push(children[i]);
+            }
+        }
+    }
+    calls.sort();
+    calls.dedup();
+    calls
+}
+
+/// Extract external attribute/derive route keys (`path`, `file`, `folder`, `dir`, `template`)
+/// and their string/concat targets from an `attribute_item` or `inner_attribute_item` (S7/S9).
+fn rust_external_attribute_routes(
+    attr_node: Node<'_>,
+    source: &str,
+) -> Vec<(bool, Option<String>)> {
+    let mut routes = Vec::new();
+    let Some(outer_path) = outer_attribute_path(attr_node, source) else {
+        return routes;
+    };
+    let last_seg = outer_path.rsplit("::").next().unwrap_or(&outer_path);
+    if is_builtin_attribute(&outer_path) && last_seg != "cfg_attr" {
+        return routes;
+    }
+    // Case 1: top-level external route attribute like `#[folder = "assets"]`, `#[file = "..."]`,
+    // `#[dir = "..."]`, `#[template = "..."]`, `#[template(path = "...")]`.
+    if is_external_route_attr_key(last_seg) && last_seg != "path" {
+        let strs = extract_string_args_from_node(attr_node, source);
+        if strs.is_empty() {
+            routes.push((false, None));
+        } else {
+            for s in strs {
+                let v = if s.manifest_dir_relative {
+                    s.value.strip_prefix('/').unwrap_or(&s.value).to_string()
+                } else {
+                    s.value
+                };
+                routes.push((false, Some(v)));
+            }
+        }
+        return routes;
+    }
+    // Case 2: nested route key inside a non-built-in attribute (or cfg_attr), e.g.
+    // `#[serde(path = "...")]`, `#[my_attr(file = "...")]`, `#[embed(folder = "assets")]`.
+    let mut stack = vec![attr_node];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
+            continue;
+        }
+        if node.kind() == "token_tree" {
+            let mut c = node.walk();
+            let children: Vec<Node<'_>> = node
+                .children(&mut c)
+                .filter(|ch| !matches!(ch.kind(), "line_comment" | "block_comment"))
+                .collect();
+            for i in 0..children.len() {
+                if children[i].kind() == "identifier" {
+                    let id = strip_raw_ident(node_text(children[i], source));
+                    if is_external_route_attr_key(id) && !(last_seg == "cfg_attr" && id == "path") {
+                        if children.get(i + 1).is_some_and(|n| n.kind() == "=") {
+                            if let Some(val) = children.get(i + 2) {
+                                let strs = extract_string_args_from_node(*val, source);
+                                if strs.is_empty() {
+                                    routes.push((false, None));
+                                } else {
+                                    for s in strs {
+                                        let v = if s.manifest_dir_relative {
+                                            s.value
+                                                .strip_prefix('/')
+                                                .unwrap_or(&s.value)
+                                                .to_string()
+                                        } else {
+                                            s.value
+                                        };
+                                        routes.push((false, Some(v)));
+                                    }
+                                }
+                            } else {
+                                routes.push((false, None));
+                            }
+                        } else if children.get(i + 1).is_some_and(|n| {
+                            n.kind() == "token_tree" && node_text(*n, source).starts_with('(')
+                        }) {
+                            let strs = extract_string_args_from_node(children[i + 1], source);
+                            if strs.is_empty() {
+                                routes.push((false, None));
+                            } else {
+                                for s in strs {
+                                    let v = if s.manifest_dir_relative {
+                                        s.value.strip_prefix('/').unwrap_or(&s.value).to_string()
+                                    } else {
+                                        s.value
+                                    };
+                                    routes.push((false, Some(v)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for ch in children {
+                if ch.kind() == "token_tree" {
+                    stack.push(ch);
+                }
+            }
+            continue;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    routes
+}
+
 /// Collect every `(is_path, Option<target>)` route anywhere in a Rust file's syntax tree.
 /// Returns `None` if parsing fails or the tree contains syntax errors (fail-closed).
 pub fn rust_file_routes(
     source: &str,
     deadline: &Deadline,
+) -> Option<Vec<(bool, Option<String>)>> {
+    rust_file_routes_inner(source, deadline, false)
+}
+
+/// Collect every route in a Rust file for S9 non-code reachability, INCLUDING external attribute
+/// route keys (`path`, `file`, `folder`, `dir`, `template`) and string literal / `concat!`
+/// arguments to non-stdlib macro invocations and external attributes (S7/S9).
+pub fn rust_file_routes_for_s9(
+    source: &str,
+    deadline: &Deadline,
+) -> Option<Vec<(bool, Option<String>)>> {
+    rust_file_routes_inner(source, deadline, true)
+}
+
+fn rust_file_routes_inner(
+    source: &str,
+    deadline: &Deadline,
+    include_s7_macro_args: bool,
 ) -> Option<Vec<(bool, Option<String>)>> {
     let tree = parse_tree(Lang::Rust, source, deadline).ok()?;
     let root = tree.root_node();
@@ -412,6 +744,45 @@ pub fn rust_file_routes(
             "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" => continue,
             "attribute_item" | "inner_attribute_item" => {
                 routes.extend(rust_attribute_routes(node, source));
+                routes.extend(rust_external_attribute_routes(node, source));
+                if token_tree_has_route(node, source) && rust_attribute_routes(node, source).is_empty() {
+                    // e.g. `#[doc = include_str!("notes.txt")]`
+                    let mut ac = node.walk();
+                    let mut found_inc = false;
+                    let mut astack: Vec<Node<'_>> = node.children(&mut ac).collect();
+                    while let Some(an) = astack.pop() {
+                        if an.kind() == "macro_invocation"
+                            && rust_macro_name(an, source).is_some_and(|n| {
+                                matches!(n, "include" | "include_str" | "include_bytes")
+                            })
+                        {
+                            routes.push((false, rust_include_macro_target(an, source)));
+                            found_inc = true;
+                        } else {
+                            let mut cc = an.walk();
+                            for ch in an.children(&mut cc) {
+                                astack.push(ch);
+                            }
+                        }
+                    }
+                    if !found_inc {
+                        routes.push((false, None));
+                    }
+                }
+                if include_s7_macro_args {
+                    if let Some(op) = outer_attribute_path(node, source) {
+                        if !is_builtin_attribute(&op) {
+                            for s in extract_string_args_from_node(node, source) {
+                                let v = if s.manifest_dir_relative {
+                                    s.value.strip_prefix('/').unwrap_or(&s.value).to_string()
+                                } else {
+                                    s.value
+                                };
+                                routes.push((false, Some(v)));
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             "macro_definition" => {
@@ -429,6 +800,19 @@ pub fn rust_file_routes(
                 }
                 if token_tree_has_route(node, source) {
                     routes.push((false, None));
+                }
+                if include_s7_macro_args {
+                    let full_path = rust_macro_path(node, source);
+                    if !is_safe_stdlib_macro(full_path) {
+                        for s in extract_string_args_from_node(node, source) {
+                            let v = if s.manifest_dir_relative {
+                                s.value.strip_prefix('/').unwrap_or(&s.value).to_string()
+                            } else {
+                                s.value
+                            };
+                            routes.push((false, Some(v)));
+                        }
+                    }
                 }
                 continue;
             }
@@ -576,25 +960,516 @@ fn emit_hazard(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanTimeout;
 
+/// Scan a resolved workspace `macro_rules!` body under S6 (recursively across nested calls).
+/// Returns `true` if the macro body (or a transitively called workspace macro) invokes an external
+/// macro, so the caller should also check call-site string literal arguments for file routes.
+#[allow(clippy::too_many_arguments)]
+fn apply_workspace_macro_body(
+    name: &str,
+    line: usize,
+    in_test: bool,
+    path: &str,
+    ws: &WorkspaceMacroIndex,
+    visited: &mut HashSet<String>,
+    out: &mut FindingSink,
+) -> bool {
+    if !visited.insert(name.to_string()) {
+        return false;
+    }
+    let mut calls_external = false;
+    if let Some(defs) = ws.workspace_macros.get(name) {
+        for def in defs {
+            if def.has_route {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "code_include",
+                    "workspace macro body contains an include, #[path], fragment attribute, or file route (S6/S7)",
+                ));
+            }
+            if !def.hazards.is_empty() {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "macro_unverified",
+                    "workspace macro body contains a hazard token (S6/S7)",
+                ));
+                for &(rule, msg, applies_in_test) in &def.hazards {
+                    emit_hazard(out, path, line, rule, msg, in_test, applies_in_test);
+                }
+            }
+            for nested in &def.nested_calls {
+                match resolve_macro_invocation(nested, &def.file_imports, Some(ws)) {
+                    MacroResolution::StdCore => {}
+                    MacroResolution::External => {
+                        calls_external = true;
+                    }
+                    MacroResolution::WorkspaceMacro => {
+                        let nested_name = rust_last_segment(nested);
+                        if apply_workspace_macro_body(
+                            nested_name,
+                            line,
+                            in_test,
+                            path,
+                            ws,
+                            visited,
+                            out,
+                        ) {
+                            calls_external = true;
+                        }
+                    }
+                    MacroResolution::RootlessContextMissing | MacroResolution::Unresolved => {
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "macro_unverified",
+                            "workspace macro body invokes an unresolvable macro (S6/S7)",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    calls_external
+}
+
+/// Check string literal / `concat!` arguments inside `arg_node` against existing files/dirs
+/// relative to `crate_root` or `path` (S7).
+#[allow(clippy::too_many_arguments)]
+fn check_macro_arg_file_routes(
+    arg_node: Node<'_>,
+    source: &str,
+    path: &str,
+    line: usize,
+    parsed: &ParsedDiff,
+    ws: Option<&WorkspaceMacroIndex>,
+    root: Option<&ContextRoot>,
+    out: &mut FindingSink,
+) {
+    let (Some(ws), Some(root)) = (ws, root) else {
+        return;
+    };
+    for arg in extract_string_args_from_node(arg_node, source) {
+        if string_arg_resolves_to_file_or_dir(&arg, path, &ws.crate_root, parsed, root) {
+            out.push(Finding::abstain(
+                path,
+                line,
+                "code_include",
+                "macro or attribute string literal argument resolves to an existing file or directory (S7)",
+            ));
+            return;
+        }
+    }
+}
+
+/// Resolve one macro invocation (`full_path`, optional argument `arg_node`) under S7 and scan its
+/// workspace body / argument file routes as required.
+#[allow(clippy::too_many_arguments)]
+fn resolve_and_emit_macro_call(
+    full_path: &str,
+    name: &str,
+    arg_node: Option<Node<'_>>,
+    source: &str,
+    line: usize,
+    in_test: bool,
+    path: &str,
+    parsed: &ParsedDiff,
+    file_scope: &FileImportScope,
+    ws: Option<&WorkspaceMacroIndex>,
+    root: Option<&ContextRoot>,
+    out: &mut FindingSink,
+) {
+    match resolve_macro_invocation(full_path, file_scope, ws) {
+        MacroResolution::StdCore => {}
+        MacroResolution::WorkspaceMacro => {
+            if let Some(ws_idx) = ws {
+                let mut visited = HashSet::new();
+                let calls_external = apply_workspace_macro_body(
+                    name,
+                    line,
+                    in_test,
+                    path,
+                    ws_idx,
+                    &mut visited,
+                    out,
+                );
+                if calls_external {
+                    if let Some(an) = arg_node {
+                        check_macro_arg_file_routes(
+                            an,
+                            source,
+                            path,
+                            line,
+                            parsed,
+                            Some(ws_idx),
+                            root,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+        MacroResolution::External => {
+            if let Some(an) = arg_node {
+                check_macro_arg_file_routes(an, source, path, line, parsed, ws, root, out);
+            }
+        }
+        MacroResolution::RootlessContextMissing => {
+            out.push(Finding::abstain(
+                path,
+                line,
+                "context_missing",
+                "cannot resolve non-stdlib macro invocation without --root (S7)",
+            ));
+        }
+        MacroResolution::Unresolved => {
+            if let Some(an) = arg_node {
+                check_macro_arg_file_routes(an, source, path, line, parsed, ws, root, out);
+            }
+            out.push(Finding::abstain(
+                path,
+                line,
+                "macro_unverified",
+                "macro invocation could not be resolved to workspace, std/core, or pinned Cargo.lock dependency (S7)",
+            ));
+        }
+    }
+}
+
+/// Extract comma-separated paths inside a `derive(...)` `token_tree`.
+fn extract_derive_paths(tt: Node<'_>, source: &str) -> Vec<String> {
+    let mut c = tt.walk();
+    let children: Vec<Node<'_>> = tt
+        .children(&mut c)
+        .filter(|ch| !matches!(ch.kind(), "line_comment" | "block_comment"))
+        .collect();
+    if children.len() < 2 {
+        return Vec::new();
+    }
+    let inner = &children[1..children.len() - 1];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in inner {
+        if ch.kind() == "," {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+            cur.clear();
+        } else {
+            cur.push_str(node_text(*ch, source));
+        }
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
+/// Resolve a `derive(...)` token tree under S7.
+#[allow(clippy::too_many_arguments)]
+fn check_derive_tt(
+    tt: Node<'_>,
+    source: &str,
+    line: usize,
+    path: &str,
+    file_scope: &FileImportScope,
+    ws: Option<&WorkspaceMacroIndex>,
+    out: &mut FindingSink,
+) {
+    for trait_path in extract_derive_paths(tt, source) {
+        match resolve_derive_path(&trait_path, file_scope, ws) {
+            MacroResolution::StdCore | MacroResolution::External => {}
+            MacroResolution::RootlessContextMissing => {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "context_missing",
+                    "cannot resolve non-stdlib derive without --root (S7)",
+                ));
+            }
+            MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "macro_unverified",
+                    "derive invocation could not be resolved to std/core or pinned Cargo.lock dependency (S7)",
+                ));
+            }
+        }
+    }
+}
+
+/// Check an external/custom attribute invocation (outer or inside `cfg_attr`) for route keys,
+/// file-resolving string arguments, S6 token-tree hazards, and S7 resolution.
+#[allow(clippy::too_many_arguments)]
+fn check_attribute_invocation(
+    attr_node: Node<'_>,
+    outer_path: &str,
+    source: &str,
+    added_lines: &BTreeSet<usize>,
+    touched_lines: &BTreeSet<usize>,
+    added_hit: Option<usize>,
+    touched_line: usize,
+    in_test: bool,
+    path: &str,
+    parsed: &ParsedDiff,
+    file_scope: &FileImportScope,
+    ws: Option<&WorkspaceMacroIndex>,
+    root: Option<&ContextRoot>,
+    out: &mut FindingSink,
+) {
+    let last_seg = rust_last_segment(outer_path);
+
+    // Handle `#[derive(...)]` (resolve each trait when on an added line).
+    if last_seg == "derive" && is_builtin_attribute(outer_path) {
+        if let Some(line) = added_hit {
+            let mut stack = vec![attr_node];
+            while let Some(n) = stack.pop() {
+                if n.kind() == "token_tree" {
+                    check_derive_tt(n, source, line, path, file_scope, ws, out);
+                    break;
+                }
+                let mut c = n.walk();
+                for ch in n.children(&mut c) {
+                    stack.push(ch);
+                }
+            }
+        }
+        return;
+    }
+
+    // Handle `#[cfg_attr(cond, attr1, attr2, ...)]`.
+    if last_seg == "cfg_attr" && is_builtin_attribute(outer_path) {
+        let mut stack = vec![attr_node];
+        let mut tt_opt = None;
+        while let Some(n) = stack.pop() {
+            if n.kind() == "token_tree" {
+                tt_opt = Some(n);
+                break;
+            }
+            let mut c = n.walk();
+            for ch in n.children(&mut c) {
+                stack.push(ch);
+            }
+        }
+        if let Some(tt) = tt_opt {
+            let mut c = tt.walk();
+            let children: Vec<Node<'_>> = tt
+                .children(&mut c)
+                .filter(|ch| !matches!(ch.kind(), "line_comment" | "block_comment"))
+                .collect();
+            if children.len() >= 2 {
+                let inner = &children[1..children.len() - 1];
+                // Split by top-level `,`, skipping item 0 (the cfg predicate).
+                let mut items: Vec<&[Node<'_>]> = Vec::new();
+                let mut start = 0;
+                for i in 0..inner.len() {
+                    if inner[i].kind() == "," {
+                        items.push(&inner[start..i]);
+                        start = i + 1;
+                    }
+                }
+                if start < inner.len() {
+                    items.push(&inner[start..]);
+                }
+                for item in items.into_iter().skip(1) {
+                    if item.is_empty() {
+                        continue;
+                    }
+                    // Collect leading path segments (`[::] ident (:: ident)*`).
+                    let mut idx = 0;
+                    let mut p = String::new();
+                    if item[idx].kind() == "::" {
+                        p.push_str("::");
+                        idx += 1;
+                    }
+                    while idx < item.len()
+                        && matches!(
+                            item[idx].kind(),
+                            "identifier" | "crate" | "self" | "super"
+                        )
+                    {
+                        p.push_str(node_text(item[idx], source));
+                        idx += 1;
+                        if idx < item.len() && item[idx].kind() == "::" {
+                            p.push_str("::");
+                            idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if p.is_empty() {
+                        continue;
+                    }
+                    let item_last = rust_last_segment(&p);
+                    if item_last == "derive" && is_builtin_attribute(&p) {
+                        if let Some(line) = added_hit {
+                            if let Some(dtt) = item.get(idx).filter(|n| n.kind() == "token_tree") {
+                                check_derive_tt(*dtt, source, line, path, file_scope, ws, out);
+                            }
+                        }
+                        continue;
+                    }
+                    if is_builtin_attribute(&p) {
+                        continue;
+                    }
+                    // External/custom attribute inside cfg_attr: check route keys + file args + resolve.
+                    if is_external_route_attr_key(item_last)
+                        || item.iter().any(|n| {
+                            n.kind() == "token_tree" && attr_tt_has_external_route_key(*n, source)
+                        })
+                    {
+                        out.push(Finding::abstain(
+                            path,
+                            touched_line,
+                            "code_include",
+                            "external derive or attribute uses a path/file/folder/dir/template route key (S7)",
+                        ));
+                    }
+                    for n in &item[idx..] {
+                        check_macro_arg_file_routes(
+                            *n,
+                            source,
+                            path,
+                            touched_line,
+                            parsed,
+                            ws,
+                            root,
+                            out,
+                        );
+                    }
+                    if let Some(line) = added_hit {
+                        match resolve_attribute_path(&p, file_scope, ws) {
+                            MacroResolution::StdCore | MacroResolution::External => {}
+                            MacroResolution::RootlessContextMissing => {
+                                out.push(Finding::abstain(
+                                    path,
+                                    line,
+                                    "context_missing",
+                                    "cannot resolve non-stdlib attribute without --root (S7)",
+                                ));
+                            }
+                            MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
+                                out.push(Finding::abstain(
+                                    path,
+                                    line,
+                                    "macro_unverified",
+                                    "attribute invocation could not be resolved to std/core or pinned Cargo.lock dependency (S7)",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Built-in Rust attributes (allow, cfg, test, inline, doc, repr, path, etc.).
+    let res = resolve_attribute_path(outer_path, file_scope, ws);
+    if res == MacroResolution::StdCore {
+        return;
+    }
+
+    // Non-built-in attribute (external attribute/derive helper or workspace/unresolved attribute).
+    // S7: attribute keys `path`, `file`, `folder`, `dir`, `template` -> code_include.
+    if is_external_route_attr_key(last_seg) || attr_tt_has_external_route_key(attr_node, source) {
+        out.push(Finding::abstain(
+            path,
+            touched_line,
+            "code_include",
+            "external derive or attribute uses a path/file/folder/dir/template route key (S7)",
+        ));
+    }
+    // S7: string literal arguments resolving to existing files/dirs -> code_include.
+    check_macro_arg_file_routes(attr_node, source, path, touched_line, parsed, ws, root, out);
+
+    // S6: scan any token_tree inside the attribute for hazards and nested macro calls.
+    let mut stack = vec![attr_node];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "token_tree" {
+            scan_token_tree_hazards(
+                n,
+                source,
+                added_lines,
+                touched_lines,
+                file_scope,
+                ws,
+                root,
+                parsed,
+                in_test,
+                path,
+                out,
+            );
+            continue;
+        }
+        let mut c = n.walk();
+        for ch in n.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+
+    // S7: resolve new/modified attribute invocation.
+    if let Some(line) = added_hit {
+        match res {
+            MacroResolution::StdCore | MacroResolution::External => {}
+            MacroResolution::RootlessContextMissing => {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "context_missing",
+                    "cannot resolve non-stdlib attribute without --root (S7)",
+                ));
+            }
+            MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "macro_unverified",
+                    "attribute invocation could not be resolved to std/core or pinned Cargo.lock dependency (S7)",
+                ));
+            }
+        }
+    }
+}
+
 /// Scan flat tokens inside a Rust macro invocation's `token_tree` arguments (recursively) for
 /// hazards and nested unseen macro calls (S6, S7).
 #[allow(clippy::too_many_arguments)]
 fn scan_token_tree_hazards(
-    root: Node<'_>,
+    root_node: Node<'_>,
     source: &str,
     added_lines: &BTreeSet<usize>,
     touched_lines: &BTreeSet<usize>,
-    macro_def_names: &HashSet<String>,
+    file_scope: &FileImportScope,
+    ws: Option<&WorkspaceMacroIndex>,
+    root: Option<&ContextRoot>,
+    parsed: &ParsedDiff,
     in_test: bool,
     path: &str,
     out: &mut FindingSink,
 ) {
-    let mut stack = vec![root];
+    let mut stack = vec![root_node];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
+        if kind == "line_comment" {
+            if let Some(line) = first_overlap(node, added_lines) {
+                if node_text(node, source).contains("CORPUS_CANARY_RS") {
+                    out.push(Finding::advisory(
+                        path,
+                        line,
+                        "corpus_canary_rs",
+                        "C2a corpus scan canary",
+                    ));
+                }
+            }
+            continue;
+        }
         if matches!(
             kind,
-            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
+            "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
         ) {
             continue;
         }
@@ -738,26 +1613,40 @@ fn scan_token_tree_hazards(
                         ident,
                         "todo" | "unimplemented" | "dbg" | "include" | "include_str" | "include_bytes"
                     ) {
-                        // Collect any leading `path::` prefix if present.
+                        // Collect any leading `[::] path::` prefix if present.
                         let mut start_idx = i;
                         while start_idx >= 2
                             && children[start_idx - 1].kind() == "::"
-                            && children[start_idx - 2].kind() == "identifier"
+                            && matches!(
+                                children[start_idx - 2].kind(),
+                                "identifier" | "crate" | "self" | "super"
+                            )
                         {
                             start_idx -= 2;
                         }
-                        let full_path: String = children[start_idx..=i]
-                            .iter()
-                            .map(|n| node_text(*n, source))
-                            .collect();
-                        if macro_def_names.contains(ident) || !is_safe_stdlib_macro(&full_path) {
-                            out.push(Finding::abstain(
-                                path,
-                                line,
-                                "macro_unverified",
-                                "nested macro invocation not in the standard library",
-                            ));
+                        let leading = start_idx >= 1 && children[start_idx - 1].kind() == "::";
+                        let mut full_path = String::new();
+                        if leading {
+                            full_path.push_str("::");
                         }
+                        for n in &children[start_idx..=i] {
+                            full_path.push_str(node_text(*n, source));
+                        }
+                        let arg_tt = children.get(i + 2).copied().filter(|n| n.kind() == "token_tree");
+                        resolve_and_emit_macro_call(
+                            &full_path,
+                            ident,
+                            arg_tt,
+                            source,
+                            line,
+                            in_test,
+                            path,
+                            parsed,
+                            file_scope,
+                            ws,
+                            root,
+                            out,
+                        );
                     }
                 }
             }
@@ -799,6 +1688,126 @@ fn attr_tokens_squashed(attr_node: Node<'_>, source: &str) -> String {
     out
 }
 
+/// Scan a complete Rust post-image for S7 macro/derive/attribute routes for `gate-diff`
+/// (workspace/path-dep macro bodies emitting routes, and external macro/attribute string-arg or
+/// key routes -> `code_include`).
+#[allow(clippy::too_many_arguments)]
+pub fn scan_rust_s7_routes_for_gate_diff(
+    source: &str,
+    added_lines: &BTreeSet<usize>,
+    touched_lines: &BTreeSet<usize>,
+    path: &str,
+    parsed: &ParsedDiff,
+    ws_macros: Option<&WorkspaceMacroIndex>,
+    context_root: Option<&ContextRoot>,
+    deadline: &Deadline,
+    out: &mut FindingSink,
+) {
+    let Ok(tree) = parse_tree(Lang::Rust, source, deadline) else {
+        return;
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return;
+    }
+    let file_scope = FileImportScope::from_tree(root, source);
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if matches!(
+            kind,
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
+            continue;
+        }
+        let added_hit = first_overlap(node, added_lines);
+        let touched_hit = first_overlap(node, touched_lines);
+        if matches!(kind, "attribute_item" | "inner_attribute_item") {
+            if let Some(line) = touched_hit {
+                if let Some(outer_path) = outer_attribute_path(node, source) {
+                    check_attribute_invocation(
+                        node,
+                        &outer_path,
+                        source,
+                        added_lines,
+                        touched_lines,
+                        added_hit,
+                        line,
+                        false,
+                        path,
+                        parsed,
+                        &file_scope,
+                        ws_macros,
+                        context_root,
+                        out,
+                    );
+                }
+            }
+            continue;
+        }
+        if kind == "macro_invocation" {
+            if let Some(line) = touched_hit {
+                let name = rust_macro_name(node, source).unwrap_or("");
+                let full_path = rust_macro_path(node, source);
+                if !matches!(
+                    name,
+                    "todo" | "unimplemented" | "dbg" | "include" | "include_str" | "include_bytes"
+                ) {
+                    resolve_and_emit_macro_call(
+                        full_path,
+                        name,
+                        Some(node),
+                        source,
+                        line,
+                        false,
+                        path,
+                        parsed,
+                        &file_scope,
+                        ws_macros,
+                        context_root,
+                        out,
+                    );
+                }
+            }
+            continue;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+}
+
+/// Resolve every relative target path of a `#[path]` or `include*!` route from `from_file`
+/// for V3 routed-file tracking.
+fn record_route_targets(
+    from_file: &str,
+    target: &str,
+    is_path: bool,
+    routed_files: &mut HashSet<String>,
+    routed_dirs: &mut Vec<String>,
+) {
+    let (dir, base) = from_file.rsplit_once('/').unwrap_or(("", from_file));
+    let mut bases = vec![dir.to_string()];
+    if let Some(stem) = base.strip_suffix(".rs") {
+        if is_path && !matches!(stem, "mod" | "lib" | "main") {
+            bases.push(if dir.is_empty() {
+                stem.to_string()
+            } else {
+                format!("{dir}/{stem}")
+            });
+        }
+    }
+    for b in bases {
+        if let Some(resolved) = super::verify::join_rel(&b, target) {
+            if !resolved.is_empty() {
+                routed_files.insert(resolved.clone());
+                routed_dirs.push(resolved);
+            }
+        }
+    }
+}
+
 /// Scan a complete Rust post-image with tree-sitter.
 #[allow(clippy::too_many_arguments)]
 pub fn scan_rust_post_image(
@@ -809,6 +1818,10 @@ pub fn scan_rust_post_image(
     path: &str,
     parsed: &ParsedDiff,
     edition_ge_2021: bool,
+    ws_macros: Option<&WorkspaceMacroIndex>,
+    context_root: Option<&ContextRoot>,
+    routed_files: &mut HashSet<String>,
+    routed_dirs: &mut Vec<String>,
     deadline: &Deadline,
     out: &mut FindingSink,
 ) -> Result<(), ScanTimeout> {
@@ -854,37 +1867,34 @@ pub fn scan_rust_post_image(
     }
 
     let root = tree.root_node();
-    // Collect names of all `macro_rules!` definitions in the file (stripped of r#).
-    let mut macro_def_names: HashSet<String> = HashSet::new();
-    {
-        let mut s = vec![root];
-        while let Some(n) = s.pop() {
-            if n.kind() == "macro_definition" {
-                if let Some(name) = n.child_by_field_name("name") {
-                    macro_def_names.insert(strip_raw_ident(node_text(name, source)).to_string());
-                }
-            } else if !matches!(n.kind(), "line_comment" | "block_comment" | "string_literal" | "raw_string_literal") {
-                let mut c = n.walk();
-                for ch in n.children(&mut c) {
-                    s.push(ch);
-                }
-            }
-        }
-    }
+    let file_scope = FileImportScope::from_tree(root, source);
 
     let mut stack = vec![(root, false)]; // (node, inside_attr)
     while let Some((node, inside_attr)) = stack.pop() {
         let kind = node.kind();
+        if kind == "line_comment" {
+            if let Some(line) = first_overlap(node, added_lines) {
+                if node_text(node, source).contains("CORPUS_CANARY_RS") {
+                    out.push(Finding::advisory(
+                        path,
+                        line,
+                        "corpus_canary_rs",
+                        "C2a corpus scan canary",
+                    ));
+                }
+            }
+            continue;
+        }
         if matches!(
             kind,
-            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
+            "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
         ) {
             continue;
         }
         let added_hit = first_overlap(node, added_lines);
         let touched_hit = first_overlap(node, touched_lines);
 
-        // --- Attributes: hazards + #[path] / cfg_attr routes ---
+        // --- Attributes: hazards + #[path] / cfg_attr routes + S7 derive/attr resolution ---
         if matches!(kind, "attribute_item" | "inner_attribute_item") {
             if let Some(line) = added_hit {
                 let sq = attr_tokens_squashed(node, source);
@@ -918,10 +1928,15 @@ pub fn scan_rust_post_image(
                 }
             }
             if let Some(line) = touched_hit {
-                for (is_path, target) in rust_attribute_routes(node, source) {
+                let path_routes = rust_attribute_routes(node, source);
+                for (is_path, target) in &path_routes {
                     if !target
-                        .is_some_and(|t| route_target_scanned(parsed, path, &t, is_path))
+                        .as_deref()
+                        .is_some_and(|t| route_target_scanned(parsed, path, t, *is_path))
                     {
+                        if let Some(t) = target.as_deref() {
+                            record_route_targets(path, t, *is_path, routed_files, routed_dirs);
+                        }
                         out.push(Finding::abstain(
                             path,
                             line,
@@ -929,6 +1944,33 @@ pub fn scan_rust_post_image(
                             "#[path] brings in code that is not a new .rs file scanned in this diff",
                         ));
                     }
+                }
+                if path_routes.is_empty() && token_tree_has_route(node, source) {
+                    // e.g. `#[doc = include_str!("../README.md")]`
+                    out.push(Finding::abstain(
+                        path,
+                        line,
+                        "code_include",
+                        "attribute contains an include or #[path] route",
+                    ));
+                }
+                if let Some(outer_path) = outer_attribute_path(node, source) {
+                    check_attribute_invocation(
+                        node,
+                        &outer_path,
+                        source,
+                        added_lines,
+                        touched_lines,
+                        added_hit,
+                        line,
+                        in_test,
+                        path,
+                        parsed,
+                        &file_scope,
+                        ws_macros,
+                        context_root,
+                        out,
+                    );
                 }
             }
             continue;
@@ -976,8 +2018,12 @@ pub fn scan_rust_post_image(
                 if matches!(name, "include" | "include_str" | "include_bytes") {
                     let target = rust_include_macro_target(node, source);
                     if !target
-                        .is_some_and(|t| route_target_scanned(parsed, path, &t, false))
+                        .as_deref()
+                        .is_some_and(|t| route_target_scanned(parsed, path, t, false))
                     {
+                        if let Some(t) = target.as_deref() {
+                            record_route_targets(path, t, false, routed_files, routed_dirs);
+                        }
                         out.push(Finding::abstain(
                             path,
                             line,
@@ -986,16 +2032,21 @@ pub fn scan_rust_post_image(
                         ));
                     }
                 } else {
-                    // S7: any macro not in the standard library (or defined in this file) -> macro_unverified.
-                    if !matches!(name, "todo" | "unimplemented" | "dbg")
-                        && (macro_def_names.contains(name) || !is_safe_stdlib_macro(full_path))
-                    {
-                        out.push(Finding::abstain(
-                            path,
+                    if !matches!(name, "todo" | "unimplemented" | "dbg") {
+                        resolve_and_emit_macro_call(
+                            full_path,
+                            name,
+                            Some(node),
+                            source,
                             line,
-                            "macro_unverified",
-                            "invocation of a macro not in the standard library (S7)",
-                        ));
+                            in_test,
+                            path,
+                            parsed,
+                            &file_scope,
+                            ws_macros,
+                            context_root,
+                            out,
+                        );
                     }
                     if token_tree_has_route(node, source) {
                         out.push(Finding::abstain(
@@ -1008,7 +2059,7 @@ pub fn scan_rust_post_image(
                 }
             }
             // S6: scan flat tokens inside the macro's token_tree arguments for hazards and
-            // nested unseen macro invocations.
+            // nested macro invocations.
             let mut c = node.walk();
             for ch in node.children(&mut c) {
                 if ch.kind() == "token_tree" {
@@ -1017,7 +2068,10 @@ pub fn scan_rust_post_image(
                         source,
                         added_lines,
                         touched_lines,
-                        &macro_def_names,
+                        &file_scope,
+                        ws_macros,
+                        context_root,
+                        parsed,
                         in_test,
                         path,
                         out,
@@ -1258,11 +2312,24 @@ pub fn scan_python_post_image(
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
-        // Skip comments and raw string literal text; DO descend into `string` so `interpolation`
+        if kind == "comment" {
+            if let Some(line) = first_overlap(node, added_lines) {
+                if node_text(node, source).contains("CORPUS_CANARY_PY") {
+                    out.push(Finding::advisory(
+                        path,
+                        line,
+                        "corpus_canary_py",
+                        "C2a corpus scan canary",
+                    ));
+                }
+            }
+            continue;
+        }
+        // Skip raw string literal text; DO descend into `string` so `interpolation`
         // (f-string replacement fields) is scanned as code!
         if matches!(
             kind,
-            "comment" | "string_content" | "string_start" | "string_end" | "escape_sequence"
+            "string_content" | "string_start" | "string_end" | "escape_sequence"
         ) {
             continue;
         }

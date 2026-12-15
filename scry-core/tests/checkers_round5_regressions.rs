@@ -294,20 +294,26 @@ fn r5_h4_s6_macro_token_trees_and_fragment_attr_routes() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// S7: invocation of a macro not in the standard library gives `macro_unverified`.
+// S7: unresolvable macro invocation gives `macro_unverified` (rooted) / `context_missing` (rootless).
 // ---------------------------------------------------------------------------------------------
 
 #[test]
 fn r5_s7_unseen_macro_invocation_is_macro_unverified() {
+    let empty_root = TempDir::new("s7-unseen");
     for (name, line) in [
         ("unseen-plain", "pub fn f() { custom_macro!(1); }"),
         ("unseen-qualified", "pub fn f() { my_crate::emit!(1); }"),
         ("unseen-nested", "pub fn f() { println!(\"{}\", custom_macro!()); }"),
     ] {
         let d = new_file("src/lib.rs", &[line]);
-        let r = verify(&d);
-        assert_eq!(r.verdict(), Verdict::Unknown, "{name}: {:?}", r.findings);
-        assert!(has(&r, "macro_unverified"), "{name}: {:?}", r.findings);
+        // Rooted with no matching workspace def or Cargo.lock entry -> macro_unverified.
+        let r_rooted = verify_root(&d, empty_root.path());
+        assert_eq!(r_rooted.verdict(), Verdict::Unknown, "{name} rooted: {:?}", r_rooted.findings);
+        assert!(has(&r_rooted, "macro_unverified"), "{name} rooted: {:?}", r_rooted.findings);
+        // Rootless cannot resolve dependency macros -> context_missing (V1).
+        let r_rootless = verify(&d);
+        assert_eq!(r_rootless.verdict(), Verdict::Unknown, "{name} rootless: {:?}", r_rootless.findings);
+        assert!(has(&r_rootless, "context_missing"), "{name} rootless: {:?}", r_rootless.findings);
     }
 }
 

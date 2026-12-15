@@ -35,6 +35,8 @@ pub struct Limits {
     pub max_files: usize,
     pub max_line_bytes: usize,
     pub max_total_lines: usize,
+    /// Cap on total reconstructed post-image bytes across all sections in one diff (S13).
+    pub max_total_post_image_bytes: usize,
     /// Wall-clock budget for parsing and scanning.
     pub budget: std::time::Duration,
     /// The `git` program used to cross-check the parse (`git apply --numstat`). `None` skips
@@ -49,6 +51,7 @@ impl Default for Limits {
             max_files: 5_000,
             max_line_bytes: 64 * 1024,
             max_total_lines: 1_000_000,
+            max_total_post_image_bytes: 16 * 1024 * 1024,
             budget: std::time::Duration::from_secs(20),
             git: Some("git"),
         }
@@ -266,6 +269,8 @@ pub enum LineKind {
 pub struct HunkLine {
     pub kind: LineKind,
     pub text: String,
+    /// True when the raw diff line ended with `\r\n` (CRLF).
+    pub had_crlf: bool,
     /// Line number in the new file (context and added lines).
     pub new_no: usize,
     /// Line number in the old file (context and removed lines).
@@ -282,6 +287,10 @@ pub struct Hunk {
     /// `git apply`: never used for any judgement.
     pub section: String,
     pub lines: Vec<HunkLine>,
+    /// True when `\ No newline at end of file` ended the old side of this hunk.
+    pub no_trailing_newline_old: bool,
+    /// True when `\ No newline at end of file` ended the new side of this hunk.
+    pub no_trailing_newline_new: bool,
 }
 
 /// A git copy or rename named by `copy from`/`copy to` or `rename from`/`rename to`.
@@ -1212,6 +1221,8 @@ impl Parser {
                         new_len: nl,
                         section,
                         lines: Vec::new(),
+                        no_trailing_newline_old: false,
+                        no_trailing_newline_new: false,
                     });
                 }
                 self.old_no = os.max(1);
@@ -1361,11 +1372,25 @@ impl Parser {
     /// ends that line's side (both sides after a context line).
     fn marker(&mut self, line_no: usize) {
         match (self.last_kind, self.marker_last) {
-            (Some(LineKind::Removed), false) => self.eof_old = true,
-            (Some(LineKind::Added), false) => self.eof_new = true,
+            (Some(LineKind::Removed), false) => {
+                self.eof_old = true;
+                if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
+                    h.no_trailing_newline_old = true;
+                }
+            }
+            (Some(LineKind::Added), false) => {
+                self.eof_new = true;
+                if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
+                    h.no_trailing_newline_new = true;
+                }
+            }
             (Some(LineKind::Context), false) => {
                 self.eof_old = true;
                 self.eof_new = true;
+                if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
+                    h.no_trailing_newline_old = true;
+                    h.no_trailing_newline_new = true;
+                }
             }
             _ => self.anomaly(Anomaly::MisplacedMarker { line: line_no }),
         }
@@ -1373,7 +1398,7 @@ impl Parser {
     }
 
     /// A content line of an open hunk.
-    fn hunk_line(&mut self, line_no: usize, line: &str) -> bool {
+    fn hunk_line(&mut self, line_no: usize, line: &str, had_crlf: bool) -> bool {
         let first = line.as_bytes().first().copied();
         let (kind, text) = match first {
             Some(b' ') => (LineKind::Context, &line[1..]),
@@ -1416,6 +1441,7 @@ impl Parser {
         let hl = HunkLine {
             kind,
             text: text.to_string(),
+            had_crlf,
             new_no: if kind == LineKind::Removed { 0 } else { self.new_no },
             old_no: if kind == LineKind::Added { 0 } else { self.old_no },
         };
@@ -1542,9 +1568,9 @@ impl Parser {
 
     /// Process one line. Returns `Ok(true)` when the line must be processed again in the new
     /// state (it ended the previous construct and may begin the next).
-    fn step(&mut self, line_no: usize, line: &str) -> Result<bool, Abort> {
+    fn step(&mut self, line_no: usize, line: &str, had_crlf: bool) -> Result<bool, Abort> {
         if self.state == State::Hunk {
-            if self.hunk_line(line_no, line) {
+            if self.hunk_line(line_no, line, had_crlf) {
                 return Ok(false);
             }
             // A non-content line before the header's counts are met: the hunk is short.
@@ -1679,6 +1705,7 @@ impl Parser {
                     if line.starts_with("--- ")
                         || line.starts_with("From ")
                         || is_commit_line(line)
+                        || is_normal_diff_command(line)
                         || gnu_patch_would_start(line)
                     {
                         self.close_file(line_no);
@@ -1743,10 +1770,13 @@ pub fn parse_unified_diff(
         }
         // CRLF: strip exactly one trailing `\r`. Any other `\r` stays in the text and the
         // scanners split on it (threat T6: CR-split lines are scanned in every segment).
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let (line, had_crlf) = match raw_line.strip_suffix('\r') {
+            Some(stripped) => (stripped, true),
+            None => (raw_line, false),
+        };
         // A line is re-processed at most a few times (each pass changes the state).
         let mut passes = 0;
-        while p.step(line_no, line)? {
+        while p.step(line_no, line, had_crlf)? {
             passes += 1;
             if passes > 4 {
                 p.anomaly(Anomaly::UnexpectedLine { line: line_no });
@@ -1804,6 +1834,125 @@ pub fn apply_forward(pre: &str, file: &FileDiff) -> Option<String> {
     }
     out.extend(pre_lines[cursor..].iter().map(|s| (*s).to_string()));
     Some(out.join("\n"))
+}
+
+/// Exact post-image bytes for a clean new file (`--- /dev/null`), preserving CRLF and
+/// `\ No newline at end of file` so the SHA-256 digest matches `git apply` byte for byte (C3a).
+pub fn new_file_exact_bytes(file: &FileDiff) -> Vec<u8> {
+    let mut out = Vec::new();
+    let new_lines: Vec<&HunkLine> = file
+        .hunks
+        .iter()
+        .flat_map(|h| h.lines.iter())
+        .filter(|l| l.kind != LineKind::Removed)
+        .collect();
+    let no_eof_nl = file
+        .hunks
+        .last()
+        .is_some_and(|h| h.no_trailing_newline_new);
+    for (idx, l) in new_lines.iter().enumerate() {
+        out.extend_from_slice(l.text.as_bytes());
+        let is_last = idx + 1 == new_lines.len();
+        if !(is_last && no_eof_nl) {
+            if l.had_crlf {
+                out.extend_from_slice(b"\r\n");
+            } else {
+                out.push(b'\n');
+            }
+        }
+    }
+    out
+}
+
+/// Split raw bytes into `(content_without_lf_or_crlf, line_ending_bytes)` slices for exact
+/// byte-preserving forward application matching `git apply` (C3a).
+fn split_raw_lines(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            if i > start && bytes[i - 1] == b'\r' {
+                out.push((&bytes[start..i - 1], &bytes[i - 1..=i]));
+            } else {
+                out.push((&bytes[start..i], &bytes[i..=i]));
+            }
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        out.push((&bytes[start..], &[]));
+    }
+    out
+}
+
+/// Apply `file`'s hunks to raw `pre` bytes forward, preserving exact line endings and EOF newline
+/// semantics so the resulting bytes match what `git apply` writes on disk (C3a).
+pub fn apply_forward_exact_bytes(pre: &[u8], file: &FileDiff) -> Option<Vec<u8>> {
+    let pre_lines = split_raw_lines(pre);
+    // Vec of (line_bytes, line_ending_bytes)
+    let mut out_lines: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(pre_lines.len() + 16);
+    let mut cursor = 0usize;
+    for h in &file.hunks {
+        let start = if h.old_len == 0 {
+            h.old_start
+        } else {
+            h.old_start.checked_sub(1)?
+        };
+        if start < cursor || start > pre_lines.len() {
+            return None;
+        }
+        for &(body, eol) in &pre_lines[cursor..start] {
+            out_lines.push((body.to_vec(), eol.to_vec()));
+        }
+        cursor = start;
+        let last_new_idx = h.lines.iter().rposition(|l| l.kind != LineKind::Removed);
+        for (l_idx, l) in h.lines.iter().enumerate() {
+            match l.kind {
+                LineKind::Context | LineKind::Removed => {
+                    let &(pre_body, pre_eol) = pre_lines.get(cursor)?;
+                    if pre_body != l.text.as_bytes() {
+                        return None;
+                    }
+                    if l.kind == LineKind::Context {
+                        let eol = if h.no_trailing_newline_new && last_new_idx == Some(l_idx) {
+                            Vec::new()
+                        } else if !pre_eol.is_empty() {
+                            pre_eol.to_vec()
+                        } else if l.had_crlf {
+                            b"\r\n".to_vec()
+                        } else {
+                            b"\n".to_vec()
+                        };
+                        out_lines.push((pre_body.to_vec(), eol));
+                    }
+                    cursor += 1;
+                }
+                LineKind::Added => {
+                    let eol = if h.no_trailing_newline_new && last_new_idx == Some(l_idx) {
+                        Vec::new()
+                    } else if l.had_crlf {
+                        b"\r\n".to_vec()
+                    } else {
+                        b"\n".to_vec()
+                    };
+                    out_lines.push((l.text.as_bytes().to_vec(), eol));
+                }
+            }
+        }
+    }
+    for &(body, eol) in &pre_lines[cursor..] {
+        out_lines.push((body.to_vec(), eol.to_vec()));
+    }
+    let mut bytes = Vec::with_capacity(pre.len() + 64);
+    for (body, eol) in out_lines {
+        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(&eol);
+    }
+    Some(bytes)
 }
 
 /// True when `post` already contains every hunk's new side at its stated position (the

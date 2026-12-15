@@ -13,17 +13,19 @@
 //! Manifest post-images come from new-file hunks, or from `--root` plus the hunks (the root
 //! may be the pre- or post-change checkout). Without them the manifest is `unknown`.
 
-use super::context::{git_blob_sha1, ContextRoot, ReadOutcome};
-use super::contract::{CheckReport, Finding, FindingSink};
+use super::context::{git_blob_sha1, sha256_hex, ContextRoot, ReadBytesOutcome, ReadOutcome};
+use super::contract::{CheckReport, FileReport, Finding, FindingSink};
 use super::diff::{
-    apply_forward, matches_post_image, parse_unified_diff, Deadline, FileDiff, LineKind, Limits,
-    Transfer,
+    apply_forward, apply_forward_exact_bytes, matches_post_image, new_file_exact_bytes,
+    parse_unified_diff, Deadline, FileDiff, LineKind, Limits, Transfer,
 };
 use super::git_check::{cross_check, git_version};
-use super::ts_scan::rust_file_routes;
+use super::macros::{find_crate_and_workspace_roots, WorkspaceMacroIndex};
+use super::ts_scan::{rust_file_routes, scan_rust_s7_routes_for_gate_diff};
 use super::verify::{
-    all_binary_assets, changes_code_route, check_noncode_reach, is_gate_file, section_classes,
-    transfer_post_image, verified_post_image_checked, FileClass, PostImage, ReachOutcome,
+    all_binary_assets, changes_code_route, changes_compiled_artefact, check_noncode_reach,
+    is_gate_file, section_classes, transfer_post_image, verified_post_image_checked, FileClass,
+    PostImage, ReachOutcome,
 };
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
@@ -32,7 +34,7 @@ use crate::wards::{
     crate_matches, line_matches_pattern, normalize_rel_path, parse_ward_config,
     statement_matches_pattern, strip_rust_like_comments, ManifestAnalysis, WardConfig,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const GATE_DIFF_CHECKER: &str = "scry-gate-diff";
 
@@ -240,6 +242,15 @@ fn code_route_findings(
             "change touches a build configuration file (D6)",
         ));
     }
+    if changes_compiled_artefact(file) {
+        out.push(Finding::abstain(
+            &path,
+            0,
+            "code_include",
+            "change touches a compiled artefact (.pyc/.pyo/.so/.pyd/.dylib/.dll/.rlib/.a) (S14)",
+        ));
+        return;
+    }
     let classes = section_classes(file);
     let has_code = classes.iter().any(|c| matches!(c, FileClass::Code(_)));
     let file_touched = !file.is_deleted()
@@ -306,16 +317,50 @@ fn code_route_findings(
     {
         return;
     }
-    match verified_post_image_checked(file, root) {
-        PostImage::Verified(post) => match rust_file_routes(&post, deadline) {
-            Some(routes) if routes.is_empty() => {}
-            _ => out.push(Finding::abstain(
+    match verified_post_image_checked(file, root.as_deref_mut()) {
+        PostImage::Verified(post) => {
+            match rust_file_routes(&post, deadline) {
+                Some(routes) if routes.is_empty() => {}
+                _ => out.push(Finding::abstain(
+                    &path,
+                    0,
+                    "code_include",
+                    "#[path], include! or unparseable Rust syntax could bring in code from another file",
+                )),
+            }
+            // Also check S7 macro/derive/attribute routes (workspace/path-dep macro bodies and
+            // external macro string-arg / key routes).
+            let mut added_lines: BTreeSet<usize> = BTreeSet::new();
+            let mut touched_lines: BTreeSet<usize> = BTreeSet::new();
+            for hunk in &file.hunks {
+                for line in &hunk.lines {
+                    if line.kind == LineKind::Removed || line.new_no == 0 {
+                        continue;
+                    }
+                    touched_lines.insert(line.new_no);
+                    if line.kind == LineKind::Added {
+                        added_lines.insert(line.new_no);
+                    }
+                }
+            }
+            let ws_idx = root
+                .as_deref_mut()
+                .map(|r| {
+                    let _ = find_crate_and_workspace_roots(&path, r);
+                    WorkspaceMacroIndex::build(&path, parsed, r, deadline)
+                });
+            scan_rust_s7_routes_for_gate_diff(
+                &post,
+                &added_lines,
+                &touched_lines,
                 &path,
-                0,
-                "code_include",
-                "#[path], include! or unparseable Rust syntax could bring in code from another file",
-            )),
-        },
+                parsed,
+                ws_idx.as_ref(),
+                root.as_deref(),
+                deadline,
+                out,
+            );
+        }
         PostImage::ContextMissing => out.push(Finding::abstain(
             &path,
             0,
@@ -451,6 +496,9 @@ pub fn gate_diff(
     }
 
     let mut touched: HashSet<String> = HashSet::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut files_order: Vec<String> = Vec::new();
+    let mut files_map: HashMap<String, FileReport> = HashMap::new();
     let mut manifests: Vec<(String, String)> = Vec::new();
     for file in &parsed.files {
         if deadline.expired() {
@@ -465,10 +513,78 @@ pub fn gate_diff(
             ));
         }
         let path = normalize_rel_path(file.path());
+        let file_key = file.path().to_string();
+        let is_dup_entry = if let Some(fr) = files_map.get_mut(&file_key) {
+            fr.section_count += 1;
+            fr.scanned = false;
+            fr.post_image_sha256 = None;
+            true
+        } else {
+            files_order.push(file_key.clone());
+            files_map.insert(
+                file_key.clone(),
+                FileReport {
+                    path: file_key.clone(),
+                    post_image_sha256: None,
+                    scanned: false,
+                    section_count: 1,
+                },
+            );
+            false
+        };
+        // S13: one section per path (duplicate_section).
+        let mut section_paths: HashSet<String> = HashSet::new();
         for p in file.all_names() {
             let n = normalize_rel_path(p);
             if !n.is_empty() {
-                touched.insert(n);
+                touched.insert(n.clone());
+                section_paths.insert(n);
+            }
+        }
+        let mut dup_hit = false;
+        for sp in &section_paths {
+            if seen_paths.contains(sp) {
+                dup_hit = true;
+                out.push(Finding::abstain(
+                    sp,
+                    0,
+                    "duplicate_section",
+                    "path appears in more than one diff section; sections are never chained (S13)",
+                ));
+            }
+        }
+        seen_paths.extend(section_paths);
+        if !dup_hit
+            && !is_dup_entry
+            && !file.is_deleted()
+            && !file.binary
+            && !file.gitlink
+            && !file.is_symlink()
+            && !file.anomalies.iter().any(|a| a.is_structural())
+        {
+            let exact_bytes = if file.is_clean_new() {
+                Some(new_file_exact_bytes(file))
+            } else if let (Some(r), Some(old)) = (root.as_deref_mut(), file.old_path.as_deref()) {
+                match r.read_bytes_checked(old) {
+                    ReadBytesOutcome::Bytes(b) => {
+                        let blob_ok = file
+                            .index_blobs
+                            .as_ref()
+                            .is_none_or(|(oh, _)| git_blob_sha1(&b).starts_with(oh.as_str()));
+                        if blob_ok {
+                            apply_forward_exact_bytes(&b, file)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(fr) = files_map.get_mut(&file_key) {
+                fr.post_image_sha256 = exact_bytes.as_deref().map(sha256_hex);
+                fr.scanned = true;
             }
         }
         let gated = file.all_names().iter().any(|n| {
@@ -628,6 +744,11 @@ pub fn gate_diff(
     }
 
     out.extend(cross_check(diff_text, &parsed, limits.git, &deadline));
+    let file_reports: Vec<FileReport> = files_order
+        .into_iter()
+        .filter_map(|k| files_map.remove(&k))
+        .collect();
+    out.set_files(file_reports);
     let mut report = out.into_report(GATE_DIFF_CHECKER);
     report.git_version = git_version(limits.git, &deadline);
     Ok(report)

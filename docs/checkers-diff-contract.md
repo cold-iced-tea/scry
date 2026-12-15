@@ -13,8 +13,13 @@ scry-cli gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--wards <FILE>]
 stdout is exactly one JSON object:
 
 ```json
-{"checker": "scry-verify", "verdict": "flag", "findings": [{"file": "src/a.rs", "line": 12, "rule": "rust.unsafe", "message": "new unsafe block, fn or impl"}], "timing_ms": 3, "git_version": "2.56.1"}
+{"checker": "scry-verify", "verdict": "flag", "findings": [{"file": "src/a.rs", "line": 12, "rule": "rust.unsafe", "message": "new unsafe block, fn or impl"}], "files": [{"path": "src/a.rs", "post_image_sha256": "<64-hex>", "scanned": true, "section_count": 1}], "timing_ms": 3, "git_version": "2.56.1"}
 ```
+
+`files` holds one entry per path seen in the diff: `path` (sanitized label), `post_image_sha256`
+(64-hex lowercase SHA-256 of the reconstructed post-image bytes matching `git apply`, or `null`
+when not computed), `scanned` (`true` when the file was scanned by the checker's rules), and
+`section_count` (number of diff sections naming that path). Every rule hit carries its rule id.
 
 | exit | verdict   | meaning                                                                |
 |------|-----------|------------------------------------------------------------------------|
@@ -62,14 +67,22 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
   a `macro_rules!` definition or call on a touched line (`macro_unverified`); an added line the
   verified post-image does not hold (`post_image_line_missing`); a post-image over 2 MiB
   (`input_too_large`);
+- a path that appears in more than one diff section (`duplicate_section`; sections are never
+  chained), or total reconstructed post-image bytes across a diff exceeding the 16 MiB cap
+  (`input_too_large`);
 - code that arrives by another route (`code_include`): in `verify`, any touched (added or
   context) line containing `#[path = ..]` (including multi-line and `cfg_attr`) or `include!`/
   `include_str!`/`include_bytes!` (including inside `macro_rules!`) whose own literal target
-  does not resolve to a non-test `.rs` file parsed in the same diff; a symlink (`120000`) on a
-  code path; in both commands (in `gate-diff` while any `[[forbidden_pattern]]` is configured,
-  where every include counts), any change to a build-configuration file (`Cargo.toml`,
-  `.cargo/config*`, `build.rs`, `rust-toolchain*`, `pyproject.toml`, `setup.py`, `setup.cfg`,
-  `*.pth`, `sitecustomize*`, `usercustomize*`);
+  does not resolve to a new non-test `.rs` file scanned in the same diff; a workspace macro body
+  routing an include/attribute, or an external macro/derive/attribute string literal (including
+  `concat!`) resolving to an existing file/directory or route key (`path`/`file`/`folder`/`dir`/
+  `template`); a symlink (`120000`) on a code path; a gitlink (`160000`, which gives
+  `context_missing` when rootless); a changed compiled artefact (`.pyc`, `.pyo`, `.so`, `.pyd`,
+  `.dylib`, `.dll`, `.rlib`, `.a`, including under `__pycache__`); in both commands (in
+  `gate-diff` while any `[[forbidden_pattern]]` is configured, where every include counts), any
+  change to a build-configuration file (`Cargo.toml`, `Cargo.lock`, `.cargo/config*`, `build.rs`,
+  `rust-toolchain*`, `pyproject.toml`, `setup.py`, `setup.cfg`, `*.pth`, `sitecustomize*`,
+  `usercustomize*`);
 - `verify`: a non-code file added or changed inside a Rust crate's `src/` tree or inside a
   Python package (`code_reach_unproven`), unless `--root` proves no `mod`, `#[path]`, `include`
   or build route reaches it;

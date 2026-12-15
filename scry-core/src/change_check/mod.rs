@@ -15,14 +15,17 @@ pub mod diff;
 pub mod entry;
 pub mod gate_diff;
 pub mod git_check;
+pub mod macros;
 pub mod rules;
 pub mod ts_scan;
 pub mod verify;
 
-pub use context::{safe_rel_path, ContextOpenError, ContextRoot, ReadBytesOutcome, ReadOutcome};
+pub use context::{
+    safe_rel_path, sha256_hex, ContextOpenError, ContextRoot, ReadBytesOutcome, ReadOutcome,
+};
 pub use contract::{
-    safe_label, safe_text, CheckReport, Finding, FindingKind, FindingSink, Verdict, EXIT_USAGE,
-    MAX_FINDINGS,
+    safe_label, safe_text, CheckReport, FileReport, Finding, FindingKind, FindingSink, Verdict,
+    EXIT_USAGE, MAX_FINDINGS,
 };
 pub use diff::{parse_unified_diff, Abort, Anomaly, Deadline, Limits, ParsedDiff};
 pub use entry::{run_change_check_cli, CliOutput, CHANGE_CHECK_COMMANDS};

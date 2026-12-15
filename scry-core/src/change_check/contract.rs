@@ -91,11 +91,22 @@ impl Finding {
     }
 }
 
+/// Per-file scan and post-image evidence entry (Reader interface: C2a, C3a, S13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileReport {
+    pub path: String,
+    pub post_image_sha256: Option<String>,
+    pub scanned: bool,
+    pub section_count: usize,
+}
+
 /// A finished checker report.
 #[derive(Debug, Clone)]
 pub struct CheckReport {
     pub checker: &'static str,
     pub findings: Vec<Finding>,
+    /// Per-file scan and post-image digest inventory (`files` array in JSON output).
+    pub files: Vec<FileReport>,
     /// Findings past the per-kind cap that were counted but not collected.
     pub omitted: usize,
     pub timing_ms: u64,
@@ -112,6 +123,7 @@ impl CheckReport {
         CheckReport {
             checker,
             findings,
+            files: Vec::new(),
             omitted: 0,
             timing_ms: 0,
             git_version: None,
@@ -133,7 +145,13 @@ impl CheckReport {
                         | "root_not_parent"
                         | "test_path_hit"
                         | "macro_unverified"
-                ) || (f.rule == "code_include" && f.message.contains("(D6)")))
+                        | "duplicate_section"
+                        | "input_too_large"
+                        | "parse_disagrees_with_git"
+                ) || (f.rule == "code_include"
+                    && (f.message.contains("(D6)")
+                        || f.message.contains("(S14)")
+                        || f.message.contains("(V3)"))))
         });
         if forces_unknown {
             return Verdict::Unknown;
@@ -175,10 +193,23 @@ impl CheckReport {
                 "message": format!("{further} further findings omitted"),
             }));
         }
+        let files: Vec<Value> = self
+            .files
+            .iter()
+            .map(|fr| {
+                json!({
+                    "path": safe_label(&fr.path),
+                    "post_image_sha256": fr.post_image_sha256,
+                    "scanned": fr.scanned,
+                    "section_count": fr.section_count,
+                })
+            })
+            .collect();
         json!({
             "checker": self.checker,
             "verdict": self.verdict().as_str(),
             "findings": findings,
+            "files": files,
             "timing_ms": self.timing_ms,
             "git_version": self.git_version,
         })
@@ -188,7 +219,7 @@ impl CheckReport {
         serde_json::to_string(&self.to_json()).unwrap_or_else(|_| {
             // Serialization of plain strings/numbers cannot fail; stay fail-closed anyway.
             format!(
-                "{{\"checker\":\"{}\",\"verdict\":\"unknown\",\"findings\":[],\"timing_ms\":0,\"git_version\":null}}",
+                "{{\"checker\":\"{}\",\"verdict\":\"unknown\",\"findings\":[],\"files\":[],\"timing_ms\":0,\"git_version\":null}}",
                 self.checker
             )
         })
@@ -258,6 +289,7 @@ pub fn safe_text(raw: &str) -> String {
 #[derive(Debug, Default)]
 pub struct FindingSink {
     items: Vec<Finding>,
+    files: Vec<FileReport>,
     per_kind: [usize; 3],
     omitted: usize,
 }
@@ -265,6 +297,10 @@ pub struct FindingSink {
 impl FindingSink {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_files(&mut self, files: Vec<FileReport>) {
+        self.files = files;
     }
 
     pub fn push(&mut self, f: Finding) {
@@ -287,8 +323,31 @@ impl FindingSink {
         }
     }
 
+    /// V3: suppress any hazard hit inside a file reached through a `code_include` route in this
+    /// diff so the route reason produces `unknown`, never `flag`.
+    pub fn suppress_routed_hazards(
+        &mut self,
+        routed_files: &std::collections::HashSet<String>,
+        routed_dirs: &[String],
+    ) {
+        if routed_files.is_empty() && routed_dirs.is_empty() {
+            return;
+        }
+        self.items.retain(|f| {
+            if f.kind != FindingKind::Hazard {
+                return true;
+            }
+            let in_routed_file = routed_files.contains(&f.file);
+            let in_routed_dir = routed_dirs
+                .iter()
+                .any(|d| !d.is_empty() && f.file.starts_with(&format!("{d}/")));
+            !(in_routed_file || in_routed_dir)
+        });
+    }
+
     pub fn into_report(self, checker: &'static str) -> CheckReport {
         let mut r = CheckReport::new(checker, self.items);
+        r.files = self.files;
         r.omitted = self.omitted;
         r
     }

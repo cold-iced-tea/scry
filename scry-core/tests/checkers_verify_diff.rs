@@ -279,7 +279,7 @@ fn assert_contract(out_stdout: &str, exit: i32, ctx: &str) {
     let obj = v.as_object().unwrap();
     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["checker", "findings", "git_version", "timing_ms", "verdict"], "{ctx}");
+    assert_eq!(keys, ["checker", "files", "findings", "git_version", "timing_ms", "verdict"], "{ctx}");
     for f in obj["findings"].as_array().unwrap() {
         let mut fk: Vec<&str> = f.as_object().unwrap().keys().map(String::as_str).collect();
         fk.sort_unstable();
