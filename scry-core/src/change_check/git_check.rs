@@ -6,10 +6,19 @@
 //! paths and added/removed counts are compared with scry's own. Any disagreement, or git
 //! refusing the diff, is an abstention (`parse_disagrees_with_git`). Without git the check is
 //! skipped and the skip is recorded as an advisory finding (`git_crosscheck_skipped`).
+//!
+//! Rule A (the strict section grammar) does not rely on this check for any known input, so the
+//! skip stays advisory. The report names the git version used (`git_version`) so a harness can
+//! pin it.
+//!
+//! git runs with a cleared environment: an absolute program path, `GIT_DIR` pointing nowhere,
+//! no system or global config, `HOME=/nonexistent` and `LC_ALL=C`. Nothing else from the
+//! operator's environment reaches it.
 
 use super::contract::Finding;
 use super::diff::{Deadline, ParsedDiff};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -81,19 +90,53 @@ enum GitRun {
     Timeout,
 }
 
-fn run_git_numstat(program: &str, diff_text: &str, deadline: &Deadline) -> GitRun {
-    let child = Command::new(program)
-        .args(["apply", "--numstat", "-z", "-"])
-        .current_dir(std::path::Path::new("/"))
-        // No repository: git apply then behaves like `patch` and reads nothing but stdin.
+/// Resolve the git program to an absolute path: a name containing `/` is used as given (made
+/// absolute), a bare name is looked up in `PATH`. `None` when no executable file is found.
+pub fn resolve_git(program: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |p: &Path| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        let p = std::path::absolute(program).ok()?;
+        return executable(&p).then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(program))
+        .find(|p| executable(p))
+}
+
+/// A git command with a cleared environment (see the module docs).
+fn git_command(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    c.env_clear()
         .env("GIT_DIR", "/nonexistent/scry-no-repository")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_CONFIG_COUNT")
+        .env("HOME", "/nonexistent")
+        .env("LC_ALL", "C")
+        .current_dir(Path::new("/"));
+    c
+}
+
+/// `git --version` of the program the cross-check uses, as `2.56.1`. `None` when git cannot be
+/// run.
+pub fn git_version(program: Option<&str>, deadline: &Deadline) -> Option<String> {
+    let exe = resolve_git(program?)?;
+    let GitRun::Ok(out) = run_git(&exe, &["--version"], "", deadline) else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(&out);
+    let v = text.trim().strip_prefix("git version ").unwrap_or(text.trim());
+    let v: String = v.chars().take(64).collect();
+    (!v.is_empty()).then(|| super::contract::safe_label(&v))
+}
+
+fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline) -> GitRun {
+    let child = git_command(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -103,7 +146,7 @@ fn run_git_numstat(program: &str, diff_text: &str, deadline: &Deadline) -> GitRu
         Err(_) => return GitRun::Missing,
     };
     let mut stdin = child.stdin.take();
-    let input = diff_text.as_bytes().to_vec();
+    let input = stdin_text.as_bytes().to_vec();
     let writer = std::thread::spawn(move || {
         if let Some(s) = stdin.as_mut() {
             // git may stop reading early when it refuses the diff; a broken pipe is fine.
@@ -156,7 +199,11 @@ pub fn cross_check(
         return skipped("git cross-check disabled; the parse was not compared with git apply");
     };
     let disagree = |why: &str| vec![Finding::abstain("", 0, RULE_DISAGREES, why)];
-    match run_git_numstat(program, diff_text, deadline) {
+    let run = match resolve_git(program) {
+        Some(exe) => run_git(&exe, &["apply", "--numstat", "-z", "-"], diff_text, deadline),
+        None => GitRun::Missing,
+    };
+    match run {
         GitRun::Missing => {
             skipped("git not found on PATH; the parse was not compared with git apply")
         }

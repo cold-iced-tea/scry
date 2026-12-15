@@ -19,6 +19,12 @@
 //! header line inside a binary payload. Combined diffs (`diff --cc`, `@@@`) and the context and
 //! normal diff formats that GNU `patch` also applies are not supported and abort the parse.
 //! Every name a section mentions must agree (see [`FileDiff::names`]).
+//!
+//! Between sections the grammar is just as strict (see [`Between`]): blank lines, mbox /
+//! `git format-patch` headers, the commit message, the diffstat and the `-- ` signature. Any other
+//! line outside a section aborts the parse (`unsupported_format`), and so does any line outside a
+//! section that GNU `patch` would read as the start of a diff or hunk ([`gnu_patch_would_start`]).
+//! A `\ No newline at end of file` marker is legal only right after the last line of its side.
 
 use std::time::Instant;
 
@@ -114,7 +120,7 @@ impl Abort {
             Abort::Empty => "diff is empty; nothing to judge",
             Abort::NoFileSections => "no unified-diff file sections found",
             Abort::UnsupportedFormat { .. } => {
-                "combined, context or normal diff format; scry parses only unified diffs"
+                "combined, context, normal or ed diff, or a line outside the unified diff grammar"
             }
         }
     }
@@ -151,6 +157,13 @@ pub enum Anomaly {
     UnexpectedLine { line: usize },
     /// The names in one section disagree (`diff --git`, `---`, `+++`, rename/copy lines).
     NameMismatch,
+    /// A `\` no-newline marker that is not right after the last line of its side: `git apply`
+    /// joins the next line onto the marked one, so a token can be split across the two.
+    MisplacedMarker { line: usize },
+    /// A name with an empty, `.` or `..` component (no applier writes it; never classified).
+    InvalidPath,
+    /// A gitlink (`160000`) section whose lines are not all `Subproject commit <hex>`.
+    GitlinkContent,
     /// Extended headers contradict each other or the `---`/`+++` pair, or repeat.
     HeaderConflict { line: usize },
 }
@@ -168,6 +181,9 @@ impl Anomaly {
             Anomaly::EmbeddedCarriageReturn { .. } => "embedded_carriage_return",
             Anomaly::UnexpectedLine { .. } => "unexpected_line",
             Anomaly::NameMismatch => "name_mismatch",
+            Anomaly::MisplacedMarker { .. } => "misplaced_marker",
+            Anomaly::InvalidPath => "invalid_path",
+            Anomaly::GitlinkContent => "gitlink_content",
             Anomaly::HeaderConflict { .. } => "header_conflict",
         }
     }
@@ -195,12 +211,22 @@ impl Anomaly {
                 "file names in one diff section disagree; the patched file is ambiguous"
             }
             Anomaly::HeaderConflict { .. } => "extended headers conflict or repeat",
+            Anomaly::MisplacedMarker { .. } => {
+                "no-newline marker is not after the last line of its side; lines may be joined"
+            }
+            Anomaly::InvalidPath => "file name has an empty, '.' or '..' component",
+            Anomaly::GitlinkContent => {
+                "submodule section holds lines other than `Subproject commit <hex>`"
+            }
         }
     }
 
     pub fn line(&self) -> usize {
         match self {
-            Anomaly::Binary | Anomaly::NameMismatch => 0,
+            Anomaly::Binary
+            | Anomaly::NameMismatch
+            | Anomaly::InvalidPath
+            | Anomaly::GitlinkContent => 0,
             Anomaly::NonstandardMarker { line }
             | Anomaly::HunkCountMismatch { line }
             | Anomaly::MalformedHunkLine { line }
@@ -209,7 +235,8 @@ impl Anomaly {
             | Anomaly::MissingNewHeader { line }
             | Anomaly::EmbeddedCarriageReturn { line }
             | Anomaly::UnexpectedLine { line }
-            | Anomaly::HeaderConflict { line } => *line,
+            | Anomaly::HeaderConflict { line }
+            | Anomaly::MisplacedMarker { line } => *line,
         }
     }
 
@@ -272,7 +299,9 @@ pub struct SectionNames {
 pub struct FileDiff {
     pub old_path: Option<String>,
     pub new_path: Option<String>,
-    pub symlink: bool,
+    /// A clean gitlink (submodule) section: every mode header is `160000` and every line is a
+    /// `Subproject commit <hex>` line. Set by `finish`.
+    pub gitlink: bool,
     /// The section carries a binary payload or a `Binary files ... differ` line.
     pub binary: bool,
     pub transfer: Option<Transfer>,
@@ -285,6 +314,11 @@ pub struct FileDiff {
     deleted_file_mode: bool,
     /// Extended header kinds already seen (bit per kind), to catch repeats.
     seen: u32,
+    /// File types (`mode & 0o170000`) named by every mode header in the section.
+    mode_types: Vec<u32>,
+    /// The `diff --git` names agreed after stripping one leading component, so every
+    /// `---`/`+++` name is stripped the same way (`git apply -p1`).
+    strip1: bool,
 }
 
 impl FileDiff {
@@ -408,6 +442,30 @@ impl FileDiff {
         if !self.names_agree() {
             bad.push(Anomaly::NameMismatch);
         }
+        if self
+            .all_names()
+            .iter()
+            .any(|n| n.split('/').any(|c| c.is_empty() || c == "." || c == ".."))
+        {
+            bad.push(Anomaly::InvalidPath);
+        }
+        // Every mode header must name one file type: the type git writes is the one that wins
+        // last, so a mix means scry and the applier can disagree on what the file is.
+        if self.mode_types.windows(2).any(|w| w[0] != w[1]) {
+            bad.push(Anomaly::HeaderConflict { line: close_line });
+        }
+        if self.mode_types.first() == Some(&GITLINK_TYPE) {
+            let clean = self
+                .hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .all(|l| l.kind != LineKind::Context && is_subproject_line(&l.text));
+            if clean && !self.binary {
+                self.gitlink = true;
+            } else {
+                bad.push(Anomaly::GitlinkContent);
+            }
+        }
         self.anomalies.extend(bad);
     }
 
@@ -524,14 +582,61 @@ fn find_closing_quote(s: &str) -> Option<usize> {
     None
 }
 
-fn strip_ab_prefix(p: &str) -> String {
-    p.strip_prefix("a/")
-        .or_else(|| p.strip_prefix("b/"))
+/// Strip one known git prefix: `a/`, `b/`, or a mnemonic prefix (`c/`, `i/`, `o/`, `w/`).
+fn strip_known_prefix(p: &str) -> String {
+    ["a/", "b/", "c/", "i/", "o/", "w/"]
+        .iter()
+        .find_map(|pre| p.strip_prefix(pre))
         .unwrap_or(p)
         .to_string()
 }
 
-/// Parse the two paths of `diff --git A B`.
+/// Strip exactly one leading path component, as `git apply -p1` does. `None` when the name has
+/// no component to strip.
+fn strip_one_component(p: &str) -> Option<String> {
+    let (_, rest) = p.split_once('/')?;
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// `diff --git` names whose two halves agree after one component is stripped (git `-p1`).
+fn strip1_pair(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let a = strip_one_component(a?)?;
+    let b = strip_one_component(b?)?;
+    (a == b).then_some(a)
+}
+
+const GITLINK_TYPE: u32 = 0o160000;
+
+/// A file mode as git writes it: exactly six octal digits.
+fn parse_mode(s: &str) -> Option<u32> {
+    if s.len() != 6 || !s.bytes().all(|c| (b'0'..=b'7').contains(&c)) {
+        return None;
+    }
+    u32::from_str_radix(s, 8).ok()
+}
+
+fn is_hex_id(s: &str) -> bool {
+    (4..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// `index <hex>..<hex>` with an optional single-space mode. `Some(None)` when there is no mode,
+/// `None` when the line is malformed.
+fn parse_index_line(rest: &str) -> Option<Option<u32>> {
+    let (ids, mode) = match rest.split_once(' ') {
+        Some((ids, mode)) => (ids, Some(parse_mode(mode)?)),
+        None => (rest, None),
+    };
+    let (a, b) = ids.split_once("..")?;
+    (is_hex_id(a) && is_hex_id(b)).then_some(mode)
+}
+
+/// `Subproject commit <hex>`, the only line a gitlink diff holds.
+fn is_subproject_line(text: &str) -> bool {
+    text.strip_prefix("Subproject commit ")
+        .is_some_and(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Parse the two raw (unstripped) paths of `diff --git A B`.
 fn parse_git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
     let rest = rest.trim_end();
     if rest.starts_with('"') {
@@ -545,25 +650,22 @@ fn parse_git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
         } else {
             Some(tail.to_string())
         };
-        return (a.map(|s| strip_ab_prefix(&s)), b.map(|s| strip_ab_prefix(&s)));
+        return (a, b);
     }
     if let Some(pos) = rest.rfind(" \"") {
         let a = &rest[..pos];
         let b = unquote_c_path(&rest[pos + 1..]);
-        return (Some(strip_ab_prefix(a)), b.map(|s| strip_ab_prefix(&s)));
+        return (Some(a.to_string()), b);
     }
     // Unquoted: `a/X b/X`. With spaces in names, split at " b/" when unambiguous.
     if let Some(pos) = rest.find(" b/") {
         if rest[pos + 1..].find(" b/").is_none() {
-            return (
-                Some(strip_ab_prefix(&rest[..pos])),
-                Some(strip_ab_prefix(&rest[pos + 1..])),
-            );
+            return (Some(rest[..pos].to_string()), Some(rest[pos + 1..].to_string()));
         }
     }
     let mut parts = rest.splitn(2, ' ');
-    let a = parts.next().map(strip_ab_prefix);
-    let b = parts.next().map(strip_ab_prefix);
+    let a = parts.next().map(str::to_string);
+    let b = parts.next().map(str::to_string);
     (a, b)
 }
 
@@ -586,24 +688,19 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize, String)>
     Some((os, ol, ns, nl, rest.trim().to_string()))
 }
 
-fn mode_is_symlink(rest: &str) -> bool {
-    rest.trim().starts_with("120000")
-}
-
-/// `diff --git A B` with identical halves (the only shape git writes for a section that is not
-/// a rename or copy). Handles names containing spaces exactly.
-fn split_equal_git_header(rest: &str) -> Option<(String, String)> {
+/// `diff --git A B` with unquoted halves that agree after one component is stripped (the
+/// only shape git writes for a section that is not a rename or copy). Handles names containing
+/// spaces exactly. Returns the stripped name.
+fn split_equal_git_header(rest: &str) -> Option<String> {
     let len = rest.len();
-    if len < 3 || len.is_multiple_of(2) {
+    if len < 3 || len.is_multiple_of(2) || rest.contains('"') {
         return None;
     }
     let mid = (len - 1) / 2;
     if !rest.is_char_boundary(mid) || rest.as_bytes()[mid] != b' ' {
         return None;
     }
-    let a = strip_ab_prefix(&rest[..mid]);
-    let b = strip_ab_prefix(&rest[mid + 1..]);
-    (a == b).then_some((a, b))
+    strip1_pair(Some(&rest[..mid]), Some(&rest[mid + 1..]))
 }
 
 /// Base85 payload of a `GIT binary patch`: `literal N` / `delta N`, a length byte (`A`-`Z`,
@@ -688,6 +785,101 @@ fn is_normal_diff_command(line: &str) -> bool {
     range(&mut i) && i == b.len()
 }
 
+/// GNU `patch` (`get_ed_command_letter`): an ed command such as `12a`, `3,5d`, `c` or `s/.//`
+/// alone on its line.
+fn is_ed_command(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut pair = false;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i < b.len() && b[i] == b',' {
+        i += 1;
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+        pair = true;
+    }
+    let Some(&letter) = b.get(i) else {
+        return false;
+    };
+    i += 1;
+    match letter {
+        b'a' | b'i' if !pair => {}
+        b'c' | b'd' => {}
+        b's' if b[i..].starts_with(b"/.//") => i += 4,
+        _ => return false,
+    }
+    b[i..].iter().all(|c| matches!(c, b' ' | b'\t'))
+}
+
+/// True when GNU `patch` would read `line` (outside any section) as the start of a diff, a
+/// hunk, or a file name for one. GNU `patch` skips leading spaces, tabs and `X` before it looks,
+/// so the check is made on the line without them.
+pub fn gnu_patch_would_start(line: &str) -> bool {
+    let s = line.trim_start_matches([' ', '\t', 'X']);
+    let b = s.as_bytes();
+    // Normal diff command (`intuit_diff_type`: digits and commas, then a, c or d).
+    let digits = b.iter().take_while(|c| c.is_ascii_digit() || **c == b',').count();
+    let normal = digits > 0 && b.first().is_some_and(u8::is_ascii_digit)
+        && matches!(b.get(digits), Some(b'a' | b'c' | b'd'));
+    normal
+        || is_ed_command(s)
+        || s.starts_with("*** ")
+        || s.starts_with("********")
+        || s.starts_with("@@ -")
+        || s.starts_with("--- ")
+        || s.starts_with("+++ ")
+        || s.starts_with("Index:")
+        || s.starts_with("Prereq:")
+        || s.starts_with("diff ")
+}
+
+/// A line of a `git diff --stat` / `git format-patch` diffstat block.
+fn is_diffstat_line(line: &str) -> bool {
+    let Some(s) = line.strip_prefix(' ') else {
+        return false;
+    };
+    let s = s.trim_start();
+    if s.is_empty() {
+        return false;
+    }
+    let lead = s.bytes().take_while(u8::is_ascii_digit).count();
+    if lead > 0 && (s[lead..].starts_with(" file changed") || s[lead..].starts_with(" files changed"))
+    {
+        return true;
+    }
+    if ["create mode ", "delete mode ", "mode change ", "rename ", "copy "]
+        .iter()
+        .any(|p| s.starts_with(p))
+    {
+        return true;
+    }
+    s.split_once(" | ").is_some_and(|(_, right)| {
+        let r = right.trim_start();
+        r.starts_with("Bin") || r.bytes().next().is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// Header lines `git format-patch` writes at the top of a message.
+fn is_mbox_header(line: &str) -> bool {
+    [
+        "From: ",
+        "Date: ",
+        "Subject: ",
+        "MIME-Version: ",
+        "Content-Type: ",
+        "Content-Transfer-Encoding: ",
+    ]
+    .iter()
+    .any(|p| line.starts_with(p))
+}
+
 /// Lines that abort the parse wherever they appear outside hunk content.
 fn is_unsupported_format(line: &str) -> bool {
     line.starts_with("diff --cc ")
@@ -717,6 +909,28 @@ enum State {
     BinaryDone,
 }
 
+/// Where the parser is between file sections. Each mode allows only its own lines; anything else
+/// outside a section aborts the parse (`unsupported_format`).
+///
+/// ```text
+/// Free       blank | `From ` (-> MboxHeaders) | `-- ` (-> Signature) | diffstat line
+/// MboxHeaders  From:/Date:/Subject:/MIME headers | folded continuation | blank (-> MboxBody)
+/// MboxBody     any commit-message line | `---` (-> Diffstat)
+/// Diffstat     blank | diffstat line | `-- ` (-> Signature)
+/// Signature    exactly one line (the signature), then Free
+/// ```
+///
+/// In every mode, a line that GNU `patch` would read as a diff or hunk start also aborts, and
+/// `diff --git` / `--- ` open a section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Free,
+    MboxHeaders,
+    MboxBody,
+    Diffstat,
+    Signature,
+}
+
 /// Extended header kinds (bit positions in `FileDiff::seen`).
 const H_OLD_MODE: u32 = 1;
 const H_NEW_MODE: u32 = 1 << 1;
@@ -726,6 +940,8 @@ const H_INDEX: u32 = 1 << 4;
 const H_SIMILARITY: u32 = 1 << 5;
 const H_FROM: u32 = 1 << 6;
 const H_TO: u32 = 1 << 7;
+/// An `index` line that carries a mode.
+const H_INDEX_MODE: u32 = 1 << 8;
 
 struct Parser {
     files: Vec<FileDiff>,
@@ -737,6 +953,14 @@ struct Parser {
     old_no: usize,
     new_no: usize,
     max_files: usize,
+    between: Between,
+    /// The last content line of the open hunk (for no-newline markers).
+    last_kind: Option<LineKind>,
+    /// The previous line was a no-newline marker.
+    marker_last: bool,
+    /// A no-newline marker has ended the old / new side of the open section.
+    eof_old: bool,
+    eof_new: bool,
 }
 
 impl Parser {
@@ -763,6 +987,7 @@ impl Parser {
             self.files.push(f);
         }
         self.state = State::Outside;
+        self.between = Between::Free;
     }
 
     fn open_file(&mut self, line_no: usize, f: FileDiff) -> Result<(), Abort> {
@@ -771,15 +996,31 @@ impl Parser {
             return Err(Abort::TooManyFiles);
         }
         self.cur = Some(f);
+        self.eof_old = false;
+        self.eof_new = false;
+        self.last_kind = None;
+        self.marker_last = false;
         Ok(())
     }
 
     fn open_git(&mut self, line_no: usize, rest: &str) -> Result<(), Abort> {
-        let (a, b) = split_equal_git_header(rest.trim_end())
-            .map(|(a, b)| (Some(a), Some(b)))
-            .unwrap_or_else(|| parse_git_header_paths(rest));
+        let (a, b, strip1) = match split_equal_git_header(rest.trim_end()) {
+            Some(n) => (Some(n.clone()), Some(n), true),
+            None => {
+                let (a, b) = parse_git_header_paths(rest);
+                match strip1_pair(a.as_deref(), b.as_deref()) {
+                    Some(n) => (Some(n.clone()), Some(n), true),
+                    None => (
+                        a.map(|s| strip_known_prefix(&s)),
+                        b.map(|s| strip_known_prefix(&s)),
+                        false,
+                    ),
+                }
+            }
+        };
         let f = FileDiff {
             git: true,
+            strip1,
             names: SectionNames {
                 git_old: a,
                 git_new: b,
@@ -792,12 +1033,20 @@ impl Parser {
         Ok(())
     }
 
+    /// Strip a `---`/`+++` name the way the section's `diff --git` names were stripped.
+    fn strip_name(&self, s: &str) -> String {
+        match self.cur.as_ref() {
+            Some(f) if f.strip1 => strip_one_component(s).unwrap_or_else(|| s.to_string()),
+            _ => strip_known_prefix(s),
+        }
+    }
+
     /// `--- NAME`. An unparseable name is recorded as an anomaly.
     fn take_minus(&mut self, line_no: usize, rest: &str) {
         let name = if rest.trim_end() == "/dev/null" {
             Some(None)
         } else {
-            parse_header_path(rest).map(|s| Some(strip_ab_prefix(&s)))
+            parse_header_path(rest).map(|s| Some(self.strip_name(&s)))
         };
         match name {
             Some(n) => {
@@ -814,7 +1063,7 @@ impl Parser {
         let name = if rest.trim_end() == "/dev/null" {
             Some(None)
         } else {
-            parse_header_path(rest).map(|s| Some(strip_ab_prefix(&s)))
+            parse_header_path(rest).map(|s| Some(self.strip_name(&s)))
         };
         match name {
             Some(n) => {
@@ -843,6 +1092,12 @@ impl Parser {
                 self.old_no = os.max(1);
                 self.new_no = ns.max(1);
                 self.hunk_left = (ol, nl);
+                if self.eof_old || self.eof_new {
+                    // A hunk after the end of a file side that a marker already closed.
+                    self.anomaly(Anomaly::MisplacedMarker { line: line_no });
+                }
+                self.last_kind = None;
+                self.marker_last = false;
                 self.state = if ol == 0 && nl == 0 {
                     State::AfterHunk
                 } else {
@@ -859,25 +1114,29 @@ impl Parser {
             return false;
         };
         let mut kind = 0u32;
-        let mut symlink = false;
+        // The mode text of a mode header, and whether the line is well formed.
+        let mut mode: Option<&str> = None;
+        let mut ok = true;
         if let Some(rest) = line.strip_prefix("old mode ") {
             kind = H_OLD_MODE;
-            symlink = mode_is_symlink(rest);
+            mode = Some(rest);
         } else if let Some(rest) = line.strip_prefix("new mode ") {
             kind = H_NEW_MODE;
-            symlink = mode_is_symlink(rest);
+            mode = Some(rest);
         } else if let Some(rest) = line.strip_prefix("new file mode ") {
             kind = H_NEW_FILE;
-            symlink = mode_is_symlink(rest);
+            mode = Some(rest);
             f.new_file_mode = true;
         } else if let Some(rest) = line.strip_prefix("deleted file mode ") {
             kind = H_DELETED;
-            symlink = mode_is_symlink(rest);
+            mode = Some(rest);
             f.deleted_file_mode = true;
         } else if let Some(rest) = line.strip_prefix("index ") {
             kind = H_INDEX;
-            if let Some((_, mode)) = rest.split_once(' ') {
-                symlink = mode_is_symlink(mode);
+            match parse_index_line(rest) {
+                Some(Some(m)) => f.mode_types.push(m & 0o170000),
+                Some(None) => {}
+                None => ok = false,
             }
         } else if line.starts_with("similarity index ") || line.starts_with("dissimilarity index ")
         {
@@ -912,11 +1171,31 @@ impl Parser {
         if kind == 0 {
             return false;
         }
-        if f.seen & kind != 0 {
+        if let Some(m) = mode {
+            match parse_mode(m) {
+                Some(m) => f.mode_types.push(m & 0o170000),
+                None => ok = false,
+            }
+        }
+        // Repeats, a malformed mode, and pairs git never writes together: an `index` mode with
+        // `old mode`/`new mode`, `new mode` with `new file mode`, `old mode` with
+        // `deleted file mode`.
+        let index_mode = kind == H_INDEX && line.trim_end().matches(' ').count() >= 2;
+        let clash = f.seen & kind != 0
+            || !ok
+            || (kind & (H_OLD_MODE | H_NEW_MODE) != 0 && f.seen & H_INDEX_MODE != 0)
+            || (index_mode && f.seen & (H_OLD_MODE | H_NEW_MODE) != 0)
+            || (kind == H_NEW_MODE && f.seen & H_NEW_FILE != 0)
+            || (kind == H_NEW_FILE && f.seen & H_NEW_MODE != 0)
+            || (kind == H_OLD_MODE && f.seen & H_DELETED != 0)
+            || (kind == H_DELETED && f.seen & H_OLD_MODE != 0);
+        if clash {
             f.anomalies.push(Anomaly::HeaderConflict { line: line_no });
         }
         f.seen |= kind;
-        f.symlink |= symlink;
+        if index_mode {
+            f.seen |= H_INDEX_MODE;
+        }
         true
     }
 
@@ -941,6 +1220,21 @@ impl Parser {
         .any(|p| line.starts_with(p))
     }
 
+    /// A `\ No newline at end of file` marker: legal only right after a content line, and it
+    /// ends that line's side (both sides after a context line).
+    fn marker(&mut self, line_no: usize) {
+        match (self.last_kind, self.marker_last) {
+            (Some(LineKind::Removed), false) => self.eof_old = true,
+            (Some(LineKind::Added), false) => self.eof_new = true,
+            (Some(LineKind::Context), false) => {
+                self.eof_old = true;
+                self.eof_new = true;
+            }
+            _ => self.anomaly(Anomaly::MisplacedMarker { line: line_no }),
+        }
+        self.marker_last = true;
+    }
+
     /// A content line of an open hunk.
     fn hunk_line(&mut self, line_no: usize, line: &str) -> bool {
         let first = line.as_bytes().first().copied();
@@ -953,11 +1247,24 @@ impl Parser {
             Some(b'\\') => {
                 if line != NO_NEWLINE_MARKER {
                     self.anomaly(Anomaly::NonstandardMarker { line: line_no });
+                } else {
+                    self.marker(line_no);
                 }
                 return true;
             }
             _ => return false,
         };
+        // After a marker, its side has ended: no further line of that side may follow.
+        let past_end = match kind {
+            LineKind::Removed => self.eof_old,
+            LineKind::Added => self.eof_new,
+            LineKind::Context => self.eof_old || self.eof_new,
+        };
+        if past_end {
+            self.anomaly(Anomaly::MisplacedMarker { line: line_no });
+        }
+        self.last_kind = Some(kind);
+        self.marker_last = false;
         let (mut o, mut n) = self.hunk_left;
         let ok = match kind {
             LineKind::Context => o > 0 && n > 0,
@@ -1001,6 +1308,57 @@ impl Parser {
         true
     }
 
+    /// One line between sections (see [`Between`]).
+    fn outside(&mut self, line_no: usize, line: &str) -> Result<(), Abort> {
+        let unsupported = Err(Abort::UnsupportedFormat { line: line_no });
+        if self.between == Between::MboxBody && line == "---" {
+            self.between = Between::Diffstat;
+            return Ok(());
+        }
+        if line.starts_with("+++ ") {
+            self.stray.push(Anomaly::UnexpectedLine { line: line_no });
+            return Ok(());
+        }
+        if line.starts_with("@@ ") || line == "@@" {
+            // A hunk with no file header: nothing to attribute it to.
+            self.stray.push(Anomaly::MalformedHunkHeader { line: line_no });
+            return Ok(());
+        }
+        if let Some(rest) = line.strip_prefix("--- ") {
+            if self.between == Between::MboxHeaders {
+                return unsupported;
+            }
+            self.open_file(line_no, FileDiff::default())?;
+            self.take_minus(line_no, rest);
+            return Ok(());
+        }
+        if gnu_patch_would_start(line) {
+            return unsupported;
+        }
+        let next = match self.between {
+            Between::Free | Between::Diffstat if line.is_empty() || is_diffstat_line(line) => {
+                if line.is_empty() {
+                    self.between
+                } else {
+                    Between::Diffstat
+                }
+            }
+            Between::Free if line.starts_with("From ") => Between::MboxHeaders,
+            Between::Free | Between::Diffstat if line == "-- " => Between::Signature,
+            Between::MboxHeaders if line.is_empty() => Between::MboxBody,
+            Between::MboxHeaders
+                if is_mbox_header(line) || line.starts_with(' ') || line.starts_with('\t') =>
+            {
+                Between::MboxHeaders
+            }
+            Between::MboxBody => Between::MboxBody,
+            Between::Signature => Between::Free,
+            _ => return unsupported,
+        };
+        self.between = next;
+        Ok(())
+    }
+
     /// Process one line. Returns `Ok(true)` when the line must be processed again in the new
     /// state (it ended the previous construct and may begin the next).
     fn step(&mut self, line_no: usize, line: &str) -> Result<bool, Abort> {
@@ -1029,19 +1387,7 @@ impl Parser {
 
         match self.state {
             State::Hunk => unreachable!("handled above"),
-            State::Outside => {
-                if let Some(rest) = line.strip_prefix("--- ") {
-                    self.open_file(line_no, FileDiff::default())?;
-                    self.take_minus(line_no, rest);
-                } else if line.starts_with("+++ ") {
-                    self.stray.push(Anomaly::UnexpectedLine { line: line_no });
-                } else if line.starts_with("@@ ") || line == "@@" {
-                    // A hunk with no file header: nothing to attribute it to.
-                    self.stray.push(Anomaly::MalformedHunkHeader { line: line_no });
-                }
-                // Anything else (commit message, `-- ` signature, `Only in` lines) is ignored,
-                // as `git apply` ignores it; it is not part of any section.
-            }
+            State::Outside => return self.outside(line_no, line).map(|()| false),
             State::Header => {
                 if self.extended_header(line_no, line) {
                     return Ok(false);
@@ -1061,8 +1407,10 @@ impl Parser {
                 } else if let Some(rest) = line.strip_prefix("--- ") {
                     self.take_minus(line_no, rest);
                 } else if line == "-- " || line.is_empty() {
-                    // End of a header-only section (pure rename or mode change).
+                    // End of a header-only section (pure rename or mode change). The line is
+                    // read again between sections.
                     self.close_file(line_no);
+                    return Ok(true);
                 } else if line.starts_with("@@ ") || line == "@@" {
                     // Hunks without the `---`/`+++` pair: judge them, but not as clear.
                     self.anomaly(Anomaly::MissingNewHeader { line: line_no });
@@ -1104,16 +1452,16 @@ impl Parser {
                 if line.starts_with("@@ ") || line == "@@" {
                     self.open_hunk(line_no, line);
                 } else if line.starts_with('\\') {
-                    // A `\` marker right after a finished hunk is legitimate.
+                    // A `\` marker right after a finished hunk: legal after its side's last line.
                     if line != NO_NEWLINE_MARKER {
                         self.anomaly(Anomaly::NonstandardMarker { line: line_no });
+                    } else {
+                        self.marker(line_no);
                     }
-                } else if line.starts_with("--- ") {
+                } else if line.starts_with("--- ") || line == "-- " {
+                    // A traditional section, or the `git format-patch` signature separator.
                     self.close_file(line_no);
                     return Ok(true);
-                } else if line == "-- " {
-                    // `git format-patch` signature separator.
-                    self.close_file(line_no);
                 } else if matches!(line.as_bytes().first(), Some(b'+' | b' ' | b'-')) {
                     // Content-looking lines after a hunk's counts are exhausted were not
                     // declared by the header: a crafted diff could smuggle lines there.
@@ -1122,26 +1470,37 @@ impl Parser {
                     // An extended header after the hunks would re-judge the file.
                     self.anomaly(Anomaly::UnexpectedLine { line: line_no });
                 } else {
-                    // Free text ends the section, as it does for `git apply`.
+                    // Any other line ends the section and is judged by the between-sections
+                    // grammar.
                     self.close_file(line_no);
+                    return Ok(true);
                 }
             }
             State::Binary => {
-                if !is_binary_payload_line(line) {
-                    // The payload ends at the first non-payload line. Any other line here is
-                    // out of place: record it, close the section, and parse the line afresh so a
-                    // following patch is still read and scanned.
-                    self.anomaly(Anomaly::UnexpectedLine { line: line_no });
+                if line == "-- " {
                     self.close_file(line_no);
                     return Ok(true);
                 }
+                if !is_binary_payload_line(line) {
+                    // The payload ends at the first non-payload line, which is out of place.
+                    // A line that could begin something else (a traditional section, the next
+                    // mbox message, a GNU `patch` diff) closes the section and is parsed afresh,
+                    // so a following patch is still read and judged; any other line is more of
+                    // the broken payload.
+                    self.anomaly(Anomaly::UnexpectedLine { line: line_no });
+                    if line.starts_with("--- ")
+                        || line.starts_with("From ")
+                        || gnu_patch_would_start(line)
+                    {
+                        self.close_file(line_no);
+                        return Ok(true);
+                    }
+                }
             }
             State::BinaryDone => {
-                if line.starts_with("--- ") {
+                if line.starts_with("--- ") || line == "-- " || line.is_empty() {
                     self.close_file(line_no);
                     return Ok(true);
-                } else if line == "-- " || line.is_empty() {
-                    self.close_file(line_no);
                 } else {
                     self.anomaly(Anomaly::UnexpectedLine { line: line_no });
                 }
@@ -1172,6 +1531,11 @@ pub fn parse_unified_diff(
         old_no: 0,
         new_no: 0,
         max_files: limits.max_files,
+        between: Between::Free,
+        last_kind: None,
+        marker_last: false,
+        eof_old: false,
+        eof_new: false,
     };
     let body = input.strip_suffix('\n').unwrap_or(input);
     for (idx, raw_line) in body.split('\n').enumerate() {

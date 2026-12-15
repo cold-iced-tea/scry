@@ -27,14 +27,6 @@ enum StrKind {
     PySingle(u8),
 }
 
-impl LexState {
-    /// True when a normal (escape-processing) Rust string is still open: the next line's text
-    /// is read as string body, so an escape the lexer misjudged would hide code.
-    pub fn in_rust_normal_string(&self) -> bool {
-        self.in_str == Some(StrKind::RustNormal)
-    }
-}
-
 /// Outcome of scanning a single-quoted Python string body.
 enum PyScan {
     /// Closed; the index just past the closing quote.

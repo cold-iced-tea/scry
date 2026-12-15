@@ -19,7 +19,7 @@ use super::diff::{
     apply_forward, matches_post_image, parse_unified_diff, Deadline, FileDiff, LineKind, Limits,
     Transfer,
 };
-use super::git_check::cross_check;
+use super::git_check::{cross_check, git_version};
 use super::verify::{all_binary_assets, is_gate_file, transfer_post_image};
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
@@ -178,7 +178,7 @@ fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
 }
 
 fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink) {
-    if cfg.forbidden_patterns.is_empty() || file.symlink || file.is_deleted() {
+    if cfg.forbidden_patterns.is_empty() || file.is_deleted() {
         return;
     }
     let path = normalize_rel_path(file.path());
@@ -325,7 +325,7 @@ pub fn gate_diff(
             ));
         }
         if let Some(cfg) = &ward_cfg {
-            if transfer_needs_scan(cfg, file) && !file.symlink {
+            if transfer_needs_scan(cfg, file) {
                 match transfer_post_image(file, root.as_deref_mut()) {
                     Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),
                     None => out.push(Finding::abstain(
@@ -339,7 +339,7 @@ pub fn gate_diff(
                 forbidden_pattern_findings(cfg, file, &mut out);
             }
         }
-        if is_manifest(&path) && !file.is_deleted() && !file.symlink {
+        if is_manifest(&path) && !file.is_deleted() {
             match post_image(file, root.as_deref_mut()) {
                 Some(post) => manifests.push((path.clone(), post)),
                 None => out.push(Finding::abstain(
@@ -453,5 +453,7 @@ pub fn gate_diff(
     }
 
     out.extend(cross_check(diff_text, &parsed, limits.git, &deadline));
-    Ok(out.into_report(GATE_DIFF_CHECKER))
+    let mut report = out.into_report(GATE_DIFF_CHECKER);
+    report.git_version = git_version(limits.git, &deadline);
+    Ok(report)
 }

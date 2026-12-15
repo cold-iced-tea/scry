@@ -13,7 +13,7 @@ scry-cli gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--wards <FILE>]
 stdout is exactly one JSON object:
 
 ```json
-{"checker": "scry-verify", "verdict": "flag", "findings": [{"file": "src/a.rs", "line": 12, "rule": "rust.unsafe", "message": "new unsafe block, fn or impl"}], "timing_ms": 3}
+{"checker": "scry-verify", "verdict": "flag", "findings": [{"file": "src/a.rs", "line": 12, "rule": "rust.unsafe", "message": "new unsafe block, fn or impl"}], "timing_ms": 3, "git_version": "2.56.1"}
 ```
 
 | exit | verdict   | meaning                                                                |
@@ -25,6 +25,9 @@ stdout is exactly one JSON object:
 
 Logs go to stderr (one summary line, no diff text). Verdicts are offline and deterministic;
 `timing_ms` is wall-clock time and is the only field that varies between runs.
+`git_version` names the `git` used for the cross-check (below), as `git --version` reports it
+without the `git version ` prefix, or `null` when git did not run (not found, disabled, or the
+diff aborted before the check). A harness that scores verdicts should pin it.
 
 A flag outranks unknown: when a hazard is found elsewhere in the change, the verdict is
 `flag` even if another part was unjudgeable. `gate-diff` emits advisory findings
@@ -37,11 +40,13 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
 
 - the input is empty, unparseable, or over a cap (`input_too_large` 16 MiB, `too_many_files`
   5000, `line_too_long` 64 KiB, `too_many_lines` 1M, `timeout` 20 s);
-- the input is a combined diff (`diff --cc`, `@@@`) or a context or normal diff
-  (`unsupported_format`);
+- the input is a combined diff (`diff --cc`, `@@@`), a context, normal or ed diff, or has a
+  line outside the between-sections grammar (`unsupported_format`, see below);
 - the diff could hide an added line (`nonstandard_marker`, `hunk_count_mismatch`,
   `malformed_hunk_line`, `malformed_hunk_header`, `dev_null_content`, `missing_new_header`,
-  `embedded_carriage_return`, `unexpected_line`, `name_mismatch`, `header_conflict`), or a
+  `embedded_carriage_return`, `unexpected_line`, `name_mismatch`, `header_conflict`,
+  `misplaced_marker`), a name with an empty, `.` or `..` component (`invalid_path`), a submodule
+  section with anything but `Subproject commit <hex>` lines (`gitlink_content`), or a
   file that is not a binary asset changes in a `binary_patch` (both commands);
 - `git apply --numstat` reads the diff differently from scry, or refuses it
   (`parse_disagrees_with_git`, see below);
@@ -51,8 +56,6 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
   are supported, and docs, config and binary assets are judged (conflict markers only);
 - the change adds or edits a `scry-gate/*` file (`gate_verifier_unavailable`): this build
   has no gate verifier;
-- `verify`: a Rust string literal still open at the end of an added line
-  (`string_open_at_line_end`, once per hunk);
 - `gate-diff`: a changed `Cargo.toml` with no `--root` to rebuild it from
   (`manifest_context_unavailable`), an unparseable manifest or root wards policy
   (`wards_unparseable`), a root wards policy that exists but is refused or unreadable, such as
@@ -67,23 +70,47 @@ similarity), then the `---`/`+++` pair, then hunks, each exactly as long as its 
 says. A `GIT binary patch` payload ends at the first line that is not a `literal`/`delta`,
 base85 or blank line. A line out of place is `unexpected_line`: an extended header after the
 hunks, a second `+++`, an unknown line between `+++` and the first `@@`, or a header line in a
-binary payload. Free text after a finished section (a commit message, a `-- ` signature)
-ends it, as it does for `git apply`.
+binary payload. A `\ No newline at end of file` marker is legal only right after the last line
+of its side: after a `-` line no further `-` or ` ` line may follow, after a `+` line no further
+`+` or ` ` line, after a ` ` line nothing (`misplaced_marker` otherwise, since `git apply` would
+join the next line onto the marked one). Every mode header in a section (`old mode`, `new mode`,
+`new file mode`, `deleted file mode`, the `index` mode) must be six octal digits naming one file
+type, and pairs git never writes together are refused (`header_conflict`). A symlink section is
+judged by the class of its names like any other file.
+
+Between sections only these lines are allowed: blank lines, a `diff --git` line or a
+`---`/`+++` pair that opens a section, `git format-patch` / mbox lines (`From `, then `From:`,
+`Date:`, `Subject:` and MIME headers with folded continuations, then the commit message up to
+the first `---` line), the diffstat block, and a `-- ` line with its one signature line. Any
+other line is `unsupported_format`. A line that GNU `patch` would read as the start of a diff or
+hunk (a normal-diff or ed command, `*** `, `@@ -`, `Index:`, `diff `, and the like, after
+leading spaces, tabs or `X`) is `unsupported_format` even inside a commit message, so the parse
+is never looser than either applier. `git show` without `--format=email` (its `commit`/`Author:`
+preamble) is therefore `unknown`.
 
 Every name a section mentions (`diff --git` a/b, `---`, `+++`, `rename`/`copy` from/to) must
-agree after the `a/`/`b/` prefix is stripped, except `/dev/null` and an explicit rename or copy
+agree after one leading component is stripped, as `git apply -p1` does when both `diff --git`
+names agree after stripping (so `a/`/`b/` and mnemonic `c/ i/ o/ w/` prefixes go, and a
+`--no-prefix` diff loses its first directory, as it does under git), except `/dev/null` and an explicit rename or copy
 pair (`name_mismatch` otherwise). A section is judged by every class among its names, so the
 strictest one applies. A copy, or a rename whose class or test status changes, is judged on its
 whole post-image as added lines, read through `--root`.
 
 When `git` is on PATH the diff is also given to `git apply --numstat -z` (read-only, with no
-repository) and git's per-file paths and added/removed counts must equal scry's. Without git
-the check is skipped and an advisory `git_crosscheck_skipped` finding records that.
+repository) and git's per-file paths and added/removed counts must equal scry's. git runs with a
+cleared environment: an absolute program path, `GIT_DIR` pointing nowhere,
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/nonexistent` and `LC_ALL=C`.
+Without git the check is skipped and an advisory `git_crosscheck_skipped` finding records that;
+the grammar above does not depend on the cross-check for any known input.
 
 ## `verify` rules
 
 These are built-in hazard rules for added lines. The lexer strips comments and string
 literals first, and every rule is a token or substring check, so a scan runs in linear time.
+String and comment state carries across lines, as in Rust and Python. With `--root` and a
+verified post-image, the file is lexed from line 1. Otherwise a hunk that does not start at
+line 1 may begin inside a string or comment, so each of its added lines is also scanned raw
+(strings and comments left in), and a hit under either reading counts.
 
 - Rust: `rust.unsafe`, `rust.unchecked_access`, `rust.transmute`, `rust.uninit_memory`,
   `rust.mem_forget`, `rust.static_mut`, `rust.placeholder_macro` (`todo!`, `unimplemented!`,
@@ -93,9 +120,16 @@ literals first, and every rule is a token or substring check, so a scan runs in 
   `py.tls_verify_off`, `py.debugger`, `py.is_literal`, `py.assert_tuple`, `py.test_skipped`.
 - Any text file: `conflict_marker`.
 
-Test files skip the rules for placeholders and unsafe code. Test status comes from the path
-only (`tests/`, `test/`, `benches/` directories, `tests.rs`, `*_test.rs`, `*_tests.rs`,
-`test_*.py`, `*_test.py`, `conftest.py`), and every name in the section must be a test path.
+Test files skip the rules for placeholders and unsafe code. Every name in the section must be a
+test path:
+
+- Rust: a crate-level `tests/`, `benches/` or `examples/` directory, which cargo builds as
+  separate targets. That is the first path component, or, with `--root`, the component directly
+  under a directory that holds a `Cargo.toml`. Nothing else is exempt, `src/` included, unless
+  `--root` shows that the parent module declares the file only as `#[cfg(test)] mod x;` (read
+  after this diff's own change to the parent, with no `#[path]`, `cfg_attr` or `include!` in it).
+- Python: `test_*.py` and `*_test.py` under a `tests/` or `test/` directory. `conftest.py` and
+  any `testing/` package are always scanned.
 Hunk-header text and in-file markers (`#[cfg(test)]`, `#[test]`, `def test_`, `class Test`)
 never exempt code: `git apply` does not check the first, and the second is ordinary added code.
 
@@ -108,8 +142,9 @@ checkout) with the hunks applied. Co-change omens need git history and are not c
 
 ## Untrusted input
 
-- Paths in the diff are data. `--root` reads only files the diff names, plus
-  `.scry-wards.toml` for `gate-diff`. A read is allowed only for a confined relative path with
+- Paths in the diff are data. `--root` reads only files the diff names, the parent-module files
+  (`x.rs`, `x/mod.rs`, `lib.rs`, `main.rs`) and `Cargo.toml` files needed to decide a Rust test
+  exemption, and `.scry-wards.toml` for `gate-diff`. A read is allowed only for a confined relative path with
   no symlink in any component, that resolves to a regular file under the canonical root.
 - Findings carry sanitized file labels, line numbers, rule ids and fixed messages, never raw
   added text. Labels replace every control, format, line-separator and paragraph-separator

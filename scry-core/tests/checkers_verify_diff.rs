@@ -123,7 +123,7 @@ fn rust_smoke() -> Vec<(String, Verdict)> {
             Verdict::Flag,
         ),
         (
-            modify("src/tests.rs", 5, &["#[test]", "fn roundtrip() {"], &[], &["    dbg!(encode(1));"]),
+            modify("tests/roundtrip.rs", 5, &["#[test]", "fn roundtrip() {"], &[], &["    dbg!(encode(1));"]),
             Verdict::Clear,
         ),
     ]
@@ -211,15 +211,17 @@ fn test_exemption_comes_from_the_path_only() {
     // A test path is exempt from the placeholder rules.
     let in_tests = in_lib.replace("src/lib.rs", "tests/roundtrip.rs");
     assert_eq!(verify(&in_tests).0, Verdict::Clear);
+    let py = modify("tests/test_io.py", 1, &[], &[], &["    breakpoint()"]);
+    assert_eq!(verify(&py).0, Verdict::Clear, "tests/test_*.py is a test path");
     let py = modify("pkg/test_io.py", 1, &[], &[], &["    breakpoint()"]);
-    assert_eq!(verify(&py).0, Verdict::Clear, "test_*.py is a test path");
+    assert_eq!(verify(&py).0, Verdict::Flag, "test_*.py outside tests/ is scanned");
     // Both names of a rename must be test paths for the exemption.
     let mixed = "diff --git a/tests/a.rs b/src/a.rs\nsimilarity index 90%\nrename from tests/a.rs\nrename to src/a.rs\n--- a/tests/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() { todo!() }\n";
     assert_eq!(verify(mixed).0, Verdict::Flag);
 }
 
 #[test]
-fn root_is_not_read_for_test_context() {
+fn root_test_context_never_exempts_and_reads_only_named_files() {
     let tmp = TempDir::new("cfgtest");
     let mut pre = String::from("pub fn a() {}\n#[cfg(test)]\nmod tests {\n");
     for i in 0..20 {
@@ -231,7 +233,8 @@ fn root_is_not_read_for_test_context() {
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(&d, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
-    assert!(root.reads().is_empty(), "{:?}", root.reads());
+    // The root is read only to lex the named file's post-image from line 1.
+    assert!(root.reads().iter().all(|p| p == "src/lib.rs"), "{:?}", root.reads());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -248,7 +251,7 @@ fn assert_contract(out_stdout: &str, exit: i32, ctx: &str) {
     let obj = v.as_object().unwrap();
     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["checker", "findings", "timing_ms", "verdict"], "{ctx}");
+    assert_eq!(keys, ["checker", "findings", "git_version", "timing_ms", "verdict"], "{ctx}");
     for f in obj["findings"].as_array().unwrap() {
         let mut fk: Vec<&str> = f.as_object().unwrap().keys().map(String::as_str).collect();
         fk.sort_unstable();
@@ -654,8 +657,8 @@ fn t4_pathological_lines_scan_in_linear_time() {
     let r2 = verify_diff(&new_file("big.rs", &refs), None, &Limits::default());
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_ne!(r.verdict(), Verdict::Unknown);
-    // The Rust copy holds a string left open by `"\\` (string_open_at_line_end), so it may
-    // abstain; what matters is that it was scanned to the end in time.
+    // The Rust copy holds a string left open by `"\\`, which the lexer carries across lines;
+    // what matters is that it was scanned to the end in time.
     assert!(r2.findings.iter().all(|f| f.rule != "timeout"), "{:?}", r2.findings);
 }
 
@@ -918,8 +921,161 @@ fn real_git_output_is_judged_not_unknown() {
     let patch = g(&["format-patch", "--binary", "-M", "--stdout", "HEAD~1"]);
     let r = verify_diff(&patch, None, &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{patch}", r.findings);
+    // A series with a non-ASCII author (MIME headers) and a long, folded subject, and the
+    // `git show --format=email` form, are inside the between-sections grammar.
+    tmp.write("app/new.py", "def f(x):\n    return x + 2\n");
+    g(&["add", "-A"]);
+    let long = format!("second change {}\n\nCafé body text.", "with a long subject line ".repeat(4));
+    g(&["-c", "user.name=Zoë Ünïcode", "commit", "-q", "-m", &long]);
+    let series = g(&["format-patch", "--binary", "-M", "--stdout", "HEAD~2"]);
+    assert!(series.contains("Content-Type: "), "{series}");
+    let r = verify_diff(&series, None, &Limits::default());
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{series}", r.findings);
+    let shown = g(&["show", "--format=email", "HEAD"]);
+    let r = verify_diff(&shown, None, &Limits::default());
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{shown}", r.findings);
     // A hazard in the same real output is still a flag.
     tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n");
     let diff = g(&["diff", "--binary", "-M"]);
     assert_eq!(verify_diff(&diff, None, &Limits::default()).verdict(), Verdict::Flag);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage 4 round 2: between-sections grammar, no-newline markers, mode headers, test exemption
+// proven through --root, lexing from line 1.
+// ---------------------------------------------------------------------------------------------
+
+fn verify_with_root(diff: &str, root: &Path) -> (Verdict, Vec<String>) {
+    let mut r = ContextRoot::open(root).unwrap();
+    let rep = verify_diff(diff, Some(&mut r), &Limits::default());
+    (rep.verdict(), rep.findings.iter().map(|f| f.rule.clone()).collect())
+}
+
+#[test]
+fn lines_outside_the_between_sections_grammar_are_unsupported() {
+    let one = modify("src/a.rs", 1, &["fn a() {}"], &[], &["fn b() {}"]);
+    // Plain free text, `Only in`, `Index:` and `diff -r` lines are outside the grammar.
+    for junk in ["some text", "Only in src: x.rs", "Index: src/a.rs", "diff -ru a/x b/x"] {
+        let d = format!("{junk}\n{one}");
+        let (v, rules) = verify(&d);
+        assert_eq!(v, Verdict::Unknown, "{junk}: {rules:?}");
+        assert!(rules.contains(&"unsupported_format".to_string()), "{junk}: {rules:?}");
+        let d = format!("{one}{junk}\n");
+        assert!(verify(&d).1.contains(&"unsupported_format".to_string()), "{junk} after");
+    }
+    // A commit message may hold free text, but never a line GNU patch reads as a diff start,
+    // indented or not.
+    let mbox = |body: &str| {
+        format!("From 1234 Mon Sep 17 00:00:00 2001\nFrom: A <a@example.invalid>\nDate: x\nSubject: [PATCH] s\n\n{body}\n---\n src/a.rs | 1 +\n 1 file changed, 1 insertion(+)\n\n{one}-- \n2.56.1\n\n")
+    };
+    assert_eq!(verify(&mbox("Any words: index, rename from, new mode.")).0, Verdict::Clear);
+    for body in ["    --- a/src/a.rs", "  @@ -1 +1,2 @@", "2d", "3,4c5", "*** a/x", "    1a"] {
+        let (v, rules) = verify(&mbox(body));
+        assert_eq!(v, Verdict::Unknown, "{body:?}: {rules:?}");
+    }
+}
+
+#[test]
+fn no_newline_markers_are_legal_only_after_their_side_ends() {
+    let m = "\\ No newline at end of file";
+    let head = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n";
+    for ok in [
+        format!("{head}@@ -1,2 +1,2 @@\n fn a() {{}}\n-fn b() {{}}\n{m}\n+fn c() {{}}\n{m}\n"),
+        format!("{head}@@ -1,2 +1,2 @@\n fn a() {{}}\n-fn b() {{}}\n+fn c() {{}}\n{m}\n"),
+        format!("{head}@@ -1,2 +1,3 @@\n fn a() {{}}\n+fn c() {{}}\n fn b() {{}}\n{m}\n"),
+    ] {
+        let (v, rules) = verify(&ok);
+        assert_eq!(v, Verdict::Clear, "{ok}: {rules:?}");
+    }
+    for bad in [
+        // A second marker, a marker as a hunk's first line, a hunk after a closed side.
+        format!("{head}@@ -1,1 +1,2 @@\n fn a() {{}}\n+fn c() {{}}\n{m}\n{m}\n"),
+        format!("{head}@@ -1,1 +1,2 @@\n{m}\n fn a() {{}}\n+fn c() {{}}\n"),
+        format!("{head}@@ -1,1 +1,1 @@\n fn a() {{}}\n{m}\n@@ -5,1 +5,2 @@\n fn x() {{}}\n+fn y() {{}}\n"),
+        // After a removed line's marker, no further removed or context line.
+        format!("{head}@@ -1,2 +1,1 @@\n-fn a() {{}}\n{m}\n-fn b() {{}}\n+fn c() {{}}\n"),
+    ] {
+        let (v, rules) = verify(&bad);
+        assert_ne!(v, Verdict::Clear, "{bad}: {rules:?}");
+        assert!(rules.contains(&"misplaced_marker".to_string()), "{bad}: {rules:?}");
+    }
+}
+
+#[test]
+fn mode_headers_must_name_one_file_type() {
+    // A real symlink is scanned by the class of its name like any file.
+    let link = "diff --git a/src/link.rs b/src/link.rs\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/link.rs\n@@ -0,0 +1 @@\n+target.rs\n\\ No newline at end of file\n";
+    assert_eq!(verify(link).0, Verdict::Clear, "{:?}", verify(link).1);
+    let plain_mode = "diff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\n";
+    assert_eq!(verify(plain_mode).0, Verdict::Clear);
+    for headers in [
+        "old mode 100644\nnew mode 120000\n",
+        "index 1111111..2222222 100644\nold mode 100644\nnew mode 100755\n",
+        "old mode 10064\nnew mode 100755\n",
+    ] {
+        let d = format!("diff --git a/src/a.rs b/src/a.rs\n{headers}");
+        let (v, rules) = verify(&d);
+        assert_eq!(v, Verdict::Unknown, "{headers}: {rules:?}");
+        assert!(rules.contains(&"header_conflict".to_string()), "{headers}: {rules:?}");
+    }
+    // A gitlink section with anything but `Subproject commit <hex>` is unknown.
+    let a = "a".repeat(40);
+    let bad = format!("diff --git a/vendor/lib b/vendor/lib\nindex aaaaaaa..bbbbbbb 160000\n--- a/vendor/lib\n+++ b/vendor/lib\n@@ -1 +1,2 @@\n-Subproject commit {a}\n+Subproject commit {a}\n+fn x() {{ unsafe {{}} }}\n");
+    let (v, rules) = verify(&bad);
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(rules.contains(&"gitlink_content".to_string()), "{rules:?}");
+}
+
+#[test]
+fn rust_test_exemption_needs_a_target_dir_or_a_cfg_test_declaration() {
+    let todo = |p: &str| new_file(p, &["pub fn f() { todo!() }"]);
+    // Crate-level target dirs: first component always; deeper only beside a Cargo.toml.
+    assert_eq!(verify(&todo("tests/a.rs")).0, Verdict::Clear);
+    assert_eq!(verify(&todo("examples/demo.rs")).0, Verdict::Clear);
+    assert_eq!(verify(&todo("crates/x/tests/a.rs")).0, Verdict::Flag);
+    let tmp = TempDir::new("crate");
+    tmp.write("crates/x/Cargo.toml", "[package]\nname = \"x\"\n");
+    assert_eq!(verify_with_root(&todo("crates/x/tests/a.rs"), tmp.path()).0, Verdict::Clear);
+    assert_eq!(verify_with_root(&todo("crates/y/tests/a.rs"), tmp.path()).0, Verdict::Flag);
+
+    // src/: only a `#[cfg(test)] mod x;` declaration in the parent, read through --root.
+    let tmp = TempDir::new("cfgmod");
+    tmp.write("src/lib.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests;\n");
+    tmp.write("src/net.rs", "// mod helpers is not declared here\npub mod helpers;\n");
+    assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Clear);
+    assert_eq!(verify(&todo("src/tests.rs")).0, Verdict::Flag, "no --root, no exemption");
+    assert_eq!(verify_with_root(&todo("src/net/helpers.rs"), tmp.path()).0, Verdict::Flag);
+    // The diff turns the declaration into `pub mod tests;`: judged on the post-image.
+    let tmod = format!(
+        "{}{}",
+        modify("src/lib.rs", 2, &[], &["#[cfg(test)]", "mod tests;"], &["pub mod tests;"]),
+        todo("src/tests.rs")
+    );
+    assert_eq!(verify_with_root(&tmod, tmp.path()).0, Verdict::Flag);
+    // A `#[path]` attribute in the parent withholds the exemption.
+    let tmp = TempDir::new("pathattr");
+    tmp.write("src/lib.rs", "#[cfg(test)]\nmod tests;\n#[path = \"tests.rs\"]\nmod prod;\n");
+    assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Flag);
+    // So do `cfg_attr(.., path = ..)` and `include!`, which reach the file under another name.
+    for other in ["#[cfg_attr(all(), path = \"tests.rs\")]\nmod prod;\n", "include!(\"tests.rs\");\n"] {
+        let tmp = TempDir::new("pathattr2");
+        tmp.write("src/lib.rs", &format!("#[cfg(test)]\nmod tests;\n{other}"));
+        assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Flag, "{other}");
+    }
+}
+
+#[test]
+fn hunks_not_at_line_one_are_scanned_both_ways_unless_root_lexes_from_line_one() {
+    // A comment that mentions a hazard, in a hunk that does not start at line 1: without
+    // --root the raw reading counts it, because the hunk could begin inside a comment.
+    let d = modify("src/a.rs", 5, &["fn a() {}"], &[], &["// unsafe { } is never used here"]);
+    assert_eq!(verify(&d).0, Verdict::Flag);
+    // With --root the file is lexed from line 1 and the comment is a comment.
+    let tmp = TempDir::new("lexroot");
+    tmp.write("src/a.rs", "// head\n\n\n\nfn a() {}\n");
+    assert_eq!(verify_with_root(&d, tmp.path()).0, Verdict::Clear);
+    // A root that does not hold the hunk's context gives no verified post-image.
+    let tmp = TempDir::new("lexroot2");
+    tmp.write("src/a.rs", "fn other() {}\n");
+    assert_eq!(verify_with_root(&d, tmp.path()).0, Verdict::Flag);
 }
