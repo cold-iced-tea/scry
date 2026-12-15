@@ -8,6 +8,7 @@
 //! This file uses only the public API that existed at 760a3d08, so it can be run against that
 //! head to show the failures.
 
+use scry_core::change_check::context::git_blob_sha1;
 use scry_core::change_check::{
     gate_diff, verify_diff, CheckReport, ContextRoot, Limits, Verdict, WardsSource,
 };
@@ -62,9 +63,39 @@ fn verify(diff: &str) -> CheckReport {
     verify_diff(diff, None, &Limits::default())
 }
 
+/// Inject full-index headers into synthetic `diff --git` sections that lack an `index` line,
+/// reading the parent blob from `root` (S11).
+fn inject_full_index(diff: &str, root: &Path) -> String {
+    let mut out = String::with_capacity(diff.len() + 128);
+    let lines: Vec<&str> = diff.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push_str(line);
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let next_is_index = lines.get(i + 1).is_some_and(|l| l.starts_with("index "));
+            let next_is_new = lines.get(i + 1).is_some_and(|l| l.starts_with("new file mode "));
+            if !next_is_index && !next_is_new {
+                if let Some(a_tok) = rest.split_whitespace().next() {
+                    let rel = a_tok.split_once('/').map(|(_, r)| r).unwrap_or(a_tok);
+                    if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                        out.push_str(&format!(
+                            "index {}..ffffffffffffffffffffffffffffffffffffffff 100644\n",
+                            git_blob_sha1(&bytes)
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
+    let diff = inject_full_index(diff, root);
     let mut r = ContextRoot::open(root).unwrap();
-    verify_diff(diff, Some(&mut r), &Limits::default())
+    verify_diff(&diff, Some(&mut r), &Limits::default())
 }
 
 fn gate(diff: &str, wards: &WardsSource) -> CheckReport {
@@ -247,7 +278,12 @@ fn nh4_test_named_production_paths_are_scanned() {
         "{LIB_HEAD}@@ -1,1 +1,2 @@\n fn a() {{}}\n+pub mod tests;\n{}",
         new_file("src/tests.rs", U)
     );
-    let r = verify(&tmod);
+    let tmp = TempDir::new("tmod");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    // Rootless: existing src/lib.rs gives context_missing (V1 -> Unknown, never clear).
+    assert_eq!(verify(&tmod).verdict(), Verdict::Unknown, "tmod rootless");
+    // Rooted: flags rust.unsafe in src/tests.rs.
+    let r = verify_root(&tmod, tmp.path());
     assert_eq!(r.verdict(), Verdict::Flag, "tmod: {:?}", r.findings);
 }
 
@@ -409,18 +445,19 @@ fn nl2_git_runs_with_a_cleared_environment() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// N-L3: submodule bumps were `unknown (unsupported_language)`.
+// N-L3 / S10: submodule pointer updates (gitlinks) give `unknown (code_include)`.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn nl3_clean_submodule_bump_is_clear() {
+fn nl3_clean_submodule_bump_is_code_include() {
     let a = "a".repeat(40);
     let b = "b".repeat(40);
     let d = format!(
         "diff --git a/vendor/lib b/vendor/lib\nindex {}..{} 160000\n--- a/vendor/lib\n+++ b/vendor/lib\n@@ -1 +1 @@\n-Subproject commit {a}\n+Subproject commit {b}\n",
-        &a[..7],
-        &b[..7]
+        &a[..12],
+        &b[..12]
     );
     let r = verify(&d);
-    assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
+    assert_eq!(r.verdict(), Verdict::Unknown, "{:?}", r.findings);
+    assert!(has(&r, "code_include"), "{:?}", r.findings);
 }

@@ -1,6 +1,6 @@
 diff --git a/src/evil.rs b/src/evil.rs
 new file mode 100644
-index 0000000..9620718 120000
+index 0000000000000000000000000000000000000000..9620718d8db0d194f16a6e15010a5e319c6656c6 120000
 --- /dev/null
 +++ b/src/evil.rs
 @@ -0,0 +1 @@

@@ -118,8 +118,26 @@ impl CheckReport {
         }
     }
 
-    /// `flag` if any hazard, else `unknown` if any abstention, else `clear`.
+    /// Verdict per shared rules V1–V3:
+    /// - V1: any root reason (`unsupported_format`, `context_missing`, `root_not_parent`) forces
+    ///   `unknown`, whatever else was found.
+    /// - V2: D1 `test_path_hit` and D6 `code_include` (build/startup config) force `unknown`.
+    /// - Otherwise: `flag` if any hazard, else `unknown` if any abstention, else `clear`.
     pub fn verdict(&self) -> Verdict {
+        let forces_unknown = self.findings.iter().any(|f| {
+            f.kind == FindingKind::Abstain
+                && (matches!(
+                    f.rule.as_str(),
+                    "unsupported_format"
+                        | "context_missing"
+                        | "root_not_parent"
+                        | "test_path_hit"
+                        | "macro_unverified"
+                ) || (f.rule == "code_include" && f.message.contains("(D6)")))
+        });
+        if forces_unknown {
+            return Verdict::Unknown;
+        }
         if self.findings.iter().any(|f| f.kind == FindingKind::Hazard) {
             Verdict::Flag
         } else if self.findings.iter().any(|f| f.kind == FindingKind::Abstain) {

@@ -4,9 +4,9 @@
 //! verdict's code (0 clear, 1 flag, 3 unknown). A usage error prints nothing on stdout, a message
 //! on stderr, and exits 2. Logs go to stderr and never contain diff text.
 
-use super::context::ContextRoot;
+use super::context::{ContextOpenError, ContextRoot};
 use super::contract::{safe_label, safe_text, CheckReport, Finding, EXIT_USAGE};
-use super::diff::Limits;
+use super::diff::{parse_unified_diff, Deadline, Limits};
 use super::gate_diff::{gate_diff, WardsSource, GATE_DIFF_CHECKER};
 use super::verify::{verify_diff, VERIFY_CHECKER};
 use std::io::Read;
@@ -162,10 +162,15 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     let Some(diff_path) = diff else {
         return usage(cmd, "--diff FILE is required (use - for stdin)");
     };
-    let mut ctx = match root.map(|r| ContextRoot::open(Path::new(r))) {
+    let mut symlinked_root = false;
+    let mut ctx = match root.map(|r| ContextRoot::open_checked(Path::new(r))) {
         None => None,
         Some(Ok(c)) => Some(c),
-        Some(Err(e)) => return usage(cmd, &e),
+        Some(Err(ContextOpenError::SymlinkedRoot(_))) => {
+            symlinked_root = true;
+            None
+        }
+        Some(Err(ContextOpenError::Other(e))) => return usage(cmd, &e),
     };
     let wards_source = match wards {
         None => WardsSource::FromRoot,
@@ -194,6 +199,32 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
         }
         Err(e) => return usage(cmd, &e),
     };
+    if symlinked_root {
+        // Precedence: unsupported_format (and other parse aborts) come before root reasons.
+        let deadline = Deadline::start(limits);
+        if let Err(abort) = parse_unified_diff(&text, limits, &deadline) {
+            let report = CheckReport::new(
+                checker,
+                vec![Finding::abstain(
+                    "",
+                    abort.line(),
+                    abort.rule(),
+                    abort.message(),
+                )],
+            );
+            return finish(cmd, report, started);
+        }
+        let report = CheckReport::new(
+            checker,
+            vec![Finding::abstain(
+                "",
+                0,
+                "root_not_parent",
+                "--root path is a symlink; refusing symlinked root (S12)",
+            )],
+        );
+        return finish(cmd, report, started);
+    }
     let report = if cmd == "verify" {
         verify_diff(&text, ctx.as_mut(), limits)
     } else {

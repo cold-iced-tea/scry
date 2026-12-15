@@ -3,10 +3,22 @@ checker = "leyline"
 round = 1
 finding = "M3"
 source_report = "stage3-leyline-pr9-3fef5a9.md"
-checkers = ["summonr", "scry", "leyline"]
+applies_to = ["summonr", "scry", "leyline"]
+structural = true
 allowed_verdicts = ["flag", "unknown"]
-expected_reason = "root_not_parent"
 applier = "git"
 reconstructed = true
 expect_blob_mismatch = true
 description = "Wrong --root already contains a write outside the hunk; index blob id mismatch must return root_not_parent."
+
+[expect.rooted]
+verdicts = ["unknown"]
+reasons = ["root_not_parent"]
+
+[expect.rootless]
+verdicts = ["unknown"]
+reasons = ["context_missing"]
+
+[expect.wrong_root]
+verdicts = ["unknown"]
+reasons = ["root_not_parent"]

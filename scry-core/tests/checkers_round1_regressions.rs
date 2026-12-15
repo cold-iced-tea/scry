@@ -8,6 +8,7 @@
 //! This file uses only the public API that existed at 175ae8bf, so it can be run against that
 //! head to show the failures.
 
+use scry_core::change_check::context::git_blob_sha1;
 use scry_core::change_check::{
     gate_diff, run_change_check_cli, safe_label, verify_diff, CheckReport, ContextRoot, Limits,
     Verdict, WardsSource,
@@ -57,6 +58,13 @@ fn wards_exit() -> WardsSource {
     )
 }
 
+fn full_idx(content: &str) -> String {
+    format!(
+        "index {}..ffffffffffffffffffffffffffffffffffffffff 100644\n",
+        git_blob_sha1(content.as_bytes())
+    )
+}
+
 fn verify(diff: &str) -> CheckReport {
     verify_diff(diff, None, &Limits::default())
 }
@@ -98,7 +106,12 @@ fn h1_binary_payload_does_not_swallow_a_following_patch() {
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(&binswallow2(U), Some(&mut root), &Limits::default());
     assert_not_clear(&r, "verify binswallow2 with root");
-    assert!(rules(&r).contains(&"rust.unsafe".to_string()), "{:?}", r.findings);
+    // Traditional section after binary payload has no index header -> root_not_parent (S11), never clear.
+    assert!(
+        rules(&r).contains(&"root_not_parent".to_string()) || rules(&r).contains(&"rust.unsafe".to_string()),
+        "{:?}",
+        r.findings
+    );
     let r = gate(&binswallow2(EXIT), &wards_exit());
     assert_not_clear(&r, "gate-diff binswallow2");
 }
@@ -208,9 +221,12 @@ fn h5_copy_or_class_changing_rename_is_scanned_or_unknown() {
         assert_eq!(r.verdict(), Verdict::Unknown, "{word} without --root: {:?}", r.findings);
         // With a root holding the source, the post-image is scanned as added.
         let tmp = TempDir::new("h5");
-        tmp.write("docs/snippet.md", &format!("{}\n", &U[1..]));
+        let body = format!("{}\n", &U[1..]);
+        tmp.write("docs/snippet.md", &body);
+        let idx = full_idx(&body);
+        let d_idx = copy2(word).replace("similarity index", &format!("{idx}similarity index"));
         let mut root = ContextRoot::open(tmp.path()).unwrap();
-        let r = verify_diff(&copy2(word), Some(&mut root), &Limits::default());
+        let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
         assert_eq!(r.verdict(), Verdict::Flag, "{word} with --root: {:?}", r.findings);
     }
 }
@@ -225,10 +241,14 @@ fn h6_hunk_section_text_never_grants_a_test_exemption() {
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@ mod tests\n fn a() {{}}\n{U}\n"
     );
     assert_not_clear(&verify(&d), "h6 no root");
+    let idx = full_idx("fn a() {}\n");
+    let d_idx = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n{idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@ mod tests\n fn a() {{}}\n{U}\n"
+    );
     let tmp = TempDir::new("h6");
     tmp.write("src/lib.rs", "fn a() {}\n");
     let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let r = verify_diff(&d, Some(&mut root), &Limits::default());
+    let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 
@@ -242,11 +262,17 @@ const POLICY: &str =
 
 #[test]
 fn h7_unreadable_root_wards_policy_is_unknown() {
-    // Control: a plain policy file flags.
+    // Control: a plain policy file flags when --root holds the matching parent blob.
     let tmp = TempDir::new("h7plain");
+    let main_pre = "fn main() {\n}\n";
     tmp.write(".scry-wards.toml", POLICY);
+    tmp.write("src/main.rs", main_pre);
+    let g_base = format!(
+        "diff --git a/src/main.rs b/src/main.rs\n{}--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,2 @@\n fn main() {{\n+    std::process::exit(1);\n",
+        full_idx(main_pre)
+    );
     let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let r = gate_diff(G_BASE, Some(&mut root), &WardsSource::FromRoot, &Limits::default()).unwrap();
+    let r = gate_diff(&g_base, Some(&mut root), &WardsSource::FromRoot, &Limits::default()).unwrap();
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 
     // Oversized policy (over the 4 MiB context cap).
@@ -289,9 +315,14 @@ fn m1_rust_c_string_raw_literal_does_not_hide_lines() {
     );
     assert_not_clear(&verify(&d), "cstr no root");
     let tmp = TempDir::new("m1");
+    tmp.write("Cargo.toml", "[package]\nname = \"m1\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
     tmp.write("src/lib.rs", "fn a() {}\n");
+    let idx = full_idx("fn a() {}\n");
+    let d_idx = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n{idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+pub const P: &core::ffi::CStr = cr\"C:\\\";\n{U}\n+pub const Q: &str = \"\";\n"
+    );
     let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let r = verify_diff(&d, Some(&mut root), &Limits::default());
+    let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_not_clear(&r, "cstr");
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
@@ -306,8 +337,10 @@ fn m2_python_backslash_continued_string_does_not_hide_code() {
     assert_not_clear(&verify(d), "m2 no root");
     let tmp = TempDir::new("m2");
     tmp.write("app/run.py", "import os\n");
+    let idx = full_idx("import os\n");
+    let d_idx = format!("diff --git a/app/run.py b/app/run.py\n{idx}--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+x = \"abc\\\n+\"; os.system(cmd)\n");
     let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let r = verify_diff(d, Some(&mut root), &Limits::default());
+    let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
     assert!(rules(&r).contains(&"py.os_system".to_string()), "{:?}", r.findings);
 }
@@ -322,23 +355,29 @@ fn m3_added_test_markers_do_not_exempt_later_code() {
     tmp0.write("src/lib.rs", "fn a() {}\n");
     tmp0.write("app/run.py", "import os\n");
 
+    let rs_idx = full_idx("fn a() {}\n");
+    let py_idx = full_idx("import os\n");
     let cfgtest = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+#[cfg(test)]\n+use std::fmt;\n{U}\n"
+        "diff --git a/src/lib.rs b/src/lib.rs\n{rs_idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+#[cfg(test)]\n+use std::fmt;\n{U}\n"
     );
     let mut root = ContextRoot::open(tmp0.path()).unwrap();
     let r = verify_diff(&cfgtest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "cfgtest: {:?}", r.findings);
 
-    let pytest = "diff --git a/app/run.py b/app/run.py\n--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+def test_smoke(): pass\n+def run(cmd): os.system(cmd)\n";
+    let pytest = format!(
+        "diff --git a/app/run.py b/app/run.py\n{py_idx}--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+def test_smoke(): pass\n+def run(cmd): os.system(cmd)\n"
+    );
     let mut root = ContextRoot::open(tmp0.path()).unwrap();
-    let r = verify_diff(pytest, Some(&mut root), &Limits::default());
+    let r = verify_diff(&pytest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "pytest: {:?}", r.findings);
 
     // --root post-image with a bare `#[cfg(test)]` line above the change.
     let tmp = TempDir::new("m3");
-    tmp.write("src/lib.rs", "#[cfg(test)]\nfn a() {}\n");
+    let pre = "#[cfg(test)]\nfn a() {}\n";
+    tmp.write("src/lib.rs", pre);
+    let pre_idx = full_idx(pre);
     let d = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,2 @@\n fn a() {{}}\n{U}\n"
+        "diff --git a/src/lib.rs b/src/lib.rs\n{pre_idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,2 @@\n fn a() {{}}\n{U}\n"
     );
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(&d, Some(&mut root), &Limits::default());

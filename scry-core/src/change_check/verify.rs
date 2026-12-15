@@ -9,7 +9,7 @@
 //! - Complete post-images are parsed with tree-sitter (`ts_scan`). There is no hand-written
 //!   lexer and no dual-reading fallback.
 
-use super::context::{git_blob_sha1, ContextRoot, ReadOutcome};
+use super::context::{git_blob_sha1, ContextRoot, ReadBytesOutcome, ReadOutcome};
 use super::contract::{CheckReport, Finding, FindingSink};
 use super::diff::{
     apply_forward, matches_post_image, parse_unified_diff, split_text_lines, Deadline, FileDiff,
@@ -205,6 +205,8 @@ pub enum PostImage {
     /// The section has an `index <old>..<new>` header and the `--root` file's git blob id does
     /// not start with `<old>`.
     RootNotParent,
+    /// A new file (`--- /dev/null`) did not have a clean single `-0,0 +1,N` hunk shape (D2).
+    NewFileHunkShape,
     /// The hunks did not apply cleanly at `old_start` with exact context (no offset, no fuzz).
     PatchDoesNotApply,
 }
@@ -223,12 +225,54 @@ fn new_file_post_text(file: &FileDiff) -> String {
     s
 }
 
+/// Minimum hex prefix length for an `index <old>..<new>` blob id when trusting `--root` (S11).
+pub const MIN_INDEX_HEX_LEN: usize = 12;
+
+/// Message emitted for `root_not_parent` (S11).
+pub const ROOT_NOT_PARENT_MSG: &str =
+    "--root does not match the diff's parent blob (requires an index line with >=12 hex chars or full id; run `git diff --full-index`)";
+
+/// Verify that an existing file's `index <old>..<new>` header has at least 12 hex characters
+/// (or full object id) and matches the `--root` file's git blob SHA-1 (S11).
+/// Returns `Ok(Some(utf8_text))` for a matching text file, `Ok(None)` for a matching binary file
+/// or a new/gitlink/whole_image section, and `Err(PostImage::RootNotParent)` on any mismatch,
+/// short/missing index id, or refused/missing file.
+pub fn verify_root_blob(file: &FileDiff, root: &mut ContextRoot) -> Result<Option<String>, PostImage> {
+    if file.is_new() || file.whole_image || file.gitlink {
+        return Ok(None);
+    }
+    let Some(old) = file.old_path.as_deref() else {
+        return Err(PostImage::PatchDoesNotApply);
+    };
+    // S11: every existing file, and the source of every rename or copy, needs an `index` line
+    // with >= 12 hex chars (or full object id) matching the root's blob.
+    let Some((old_hex, _)) = &file.index_blobs else {
+        return Err(PostImage::RootNotParent);
+    };
+    if old_hex.len() < MIN_INDEX_HEX_LEN {
+        return Err(PostImage::RootNotParent);
+    }
+    match root.read_bytes_checked(old) {
+        ReadBytesOutcome::Bytes(bytes) => {
+            if !git_blob_sha1(&bytes).starts_with(old_hex.as_str()) {
+                return Err(PostImage::RootNotParent);
+            }
+            match String::from_utf8(bytes) {
+                Ok(s) => Ok(Some(s)),
+                Err(_) => Ok(None),
+            }
+        }
+        ReadBytesOutcome::Absent | ReadBytesOutcome::Refused => Err(PostImage::RootNotParent),
+    }
+}
+
 /// Build the complete post-image of `file`:
 /// - For a clean new file (`--- /dev/null`, single `-0,0 +1,N` hunk) or an already-expanded
 ///   `whole_image` transfer: directly from the hunks.
-/// - For an existing file: requires `--root` (the parent tree). When `index <old>..<new>` is
-///   present, the root file's git blob id must start with `<old>` (`RootNotParent` otherwise).
-///   Hunks are applied at exact `old_start` with exact context (`PatchDoesNotApply` otherwise).
+/// - For an existing file: requires `--root` (the parent tree), an `index <old>..<new>` header
+///   with at least 12 hex chars (or full id) matching the root file's git blob SHA-1
+///   (`RootNotParent` otherwise, S11), and exact hunk application at `old_start` with exact
+///   context (`PatchDoesNotApply` otherwise).
 pub fn verified_post_image_checked(
     file: &FileDiff,
     root: Option<&mut ContextRoot>,
@@ -240,27 +284,17 @@ pub fn verified_post_image_checked(
         return if file.is_clean_new() {
             PostImage::Verified(new_file_post_text(file))
         } else {
-            PostImage::PatchDoesNotApply
+            PostImage::NewFileHunkShape
         };
     }
     let Some(root) = root else {
         return PostImage::ContextMissing;
     };
-    let Some(old) = file.old_path.as_deref() else {
-        return PostImage::PatchDoesNotApply;
+    let t = match verify_root_blob(file, root) {
+        Ok(Some(text)) => text,
+        Ok(None) => return PostImage::PatchDoesNotApply,
+        Err(e) => return e,
     };
-    let ReadOutcome::Text(t) = root.read_checked(old) else {
-        return if file.index_blobs.is_some() {
-            PostImage::RootNotParent
-        } else {
-            PostImage::PatchDoesNotApply
-        };
-    };
-    if let Some((old_hex, _)) = &file.index_blobs {
-        if !git_blob_sha1(t.as_bytes()).starts_with(old_hex.as_str()) {
-            return PostImage::RootNotParent;
-        }
-    }
     match apply_forward(&t, file).filter(|post| matches_post_image(post, file)) {
         Some(post) => PostImage::Verified(post),
         None => PostImage::PatchDoesNotApply,
@@ -353,17 +387,19 @@ fn transfer_needs_scan(
 }
 
 /// The whole post-image of a copy or rename target as one all-added hunk, read through the
-/// confined parent `--root` (checked by `index <old>..<new>` blob id when present).
+/// confined parent `--root` (checked by `index <old>..<new>` blob id with >=12 hex chars, S11).
 pub fn transfer_post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<FileDiff> {
     let root = root?;
     let from = file.names.from.as_deref()?;
+    let (old_hex, _) = file.index_blobs.as_ref()?;
+    if old_hex.len() < MIN_INDEX_HEX_LEN {
+        return None;
+    }
     let ReadOutcome::Text(src) = root.read_checked(from) else {
         return None;
     };
-    if let Some((old_hex, _)) = &file.index_blobs {
-        if !git_blob_sha1(src.as_bytes()).starts_with(old_hex.as_str()) {
-            return None;
-        }
+    if !git_blob_sha1(src.as_bytes()).starts_with(old_hex.as_str()) {
+        return None;
     }
     let post = apply_forward(&src, file)?;
     let lines: Vec<HunkLine> = split_text_lines(&post)
@@ -415,8 +451,8 @@ fn join_rel(base: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// True when a `#[path]` or `include!` target named in `from` resolves to a non-test `.rs`
-/// file that this diff adds or changes, so it is scanned as production Rust here.
+/// True when a `#[path]` or `include!` target named in `from` resolves to a clean NEW non-test
+/// `.rs` file whose whole post-image is scanned in this diff (S8).
 pub fn route_target_scanned(parsed: &ParsedDiff, from: &str, target: &str, is_path: bool) -> bool {
     if !target.ends_with(".rs") {
         return false;
@@ -439,7 +475,10 @@ pub fn route_target_scanned(parsed: &ParsedDiff, from: &str, target: &str, is_pa
             return false;
         }
         parsed.files.iter().any(|f| {
-            !f.is_deleted()
+            f.is_clean_new()
+                && !f.is_symlink()
+                && !f.binary
+                && !f.gitlink
                 && f.new_path.as_deref() == Some(n.as_str())
                 && section_classes(f).contains(&FileClass::Code(Lang::Rust))
         })
@@ -490,200 +529,343 @@ fn is_in_rust_src(path: &str) -> bool {
     comps.len() >= 2 && comps[..comps.len() - 1].contains(&"src")
 }
 
-/// The directory containing the `src/` tree and the `src` dir itself.
-fn rust_src_roots(path: &str) -> Option<(String, String)> {
-    let comps: Vec<&str> = path.split('/').collect();
-    let idx = comps[..comps.len().saturating_sub(1)]
-        .iter()
-        .rposition(|&c| c == "src")?;
-    let crate_root = comps[..idx].join("/");
-    let src_dir = comps[..=idx].join("/");
-    Some((crate_root, src_dir))
-}
-
-/// True when `path` lies inside a Python package: with `--root`, an ancestor directory holds
-/// `__init__.py`; without `--root`, another file in the same diff is a Python file in the same
-/// or an ancestor non-root directory.
-fn is_in_python_pkg(
-    path: &str,
-    parsed: &ParsedDiff,
-    root: Option<&mut ContextRoot>,
-) -> bool {
+/// True when `path` lies inside a Python package (an ancestor directory holds `__init__.py`
+/// in `root` or `parsed`).
+fn is_in_python_pkg(path: &str, parsed: &ParsedDiff, root: &mut ContextRoot) -> bool {
     let comps: Vec<&str> = path.split('/').collect();
     if comps.len() < 2 {
         return false;
     }
     let dirs = &comps[..comps.len() - 1];
-    if let Some(r) = root {
-        for i in 1..=dirs.len() {
-            let init = format!("{}/__init__.py", dirs[..i].join("/"));
-            if matches!(r.read_checked(&init), ReadOutcome::Text(_)) {
-                return true;
-            }
+    for i in 1..=dirs.len() {
+        let init = format!("{}/__init__.py", dirs[..i].join("/"));
+        if matches!(root.read_checked(&init), ReadOutcome::Text(_)) {
+            return true;
         }
-    }
-    for f in &parsed.files {
-        if !section_classes(f).contains(&FileClass::Code(Lang::Python)) {
-            continue;
-        }
-        for n in f.all_names() {
-            if let Some((py_dir, _)) = n.rsplit_once('/') {
-                if !py_dir.is_empty()
-                    && (path.starts_with(&format!("{py_dir}/"))
-                        || dirs.join("/").starts_with(&format!("{py_dir}/"))
-                        || dirs.join("/") == py_dir)
-                {
-                    return true;
-                }
-            }
+        if parsed
+            .files
+            .iter()
+            .any(|f| !f.is_deleted() && f.all_names().iter().any(|n| *n == init))
+        {
+            return true;
         }
     }
     false
 }
 
-/// True ONLY when `--root` proves that no `mod`, `#[path]`, `include*!` or build route reaches
-/// the non-code file `target_path` (H5). Any uncertainty returns `false` (`code_reach_unproven`).
-fn reachability_disproven_for_path(
+/// Result of checking whether a non-code file is reachable from code under `--root` (S9, V4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReachOutcome {
+    /// Proven unreachable from any Rust or Python file under `--root`.
+    Disproven,
+    /// A known literal `#[path]` or `include*!` route in a `.rs` file names this file (V4 -> `code_include`).
+    ProvenRoute,
+    /// Reachability cannot be ruled out (`code_reach_unproven`).
+    Unproven,
+}
+
+/// Check whether `--root` proves a literal route reaches `target_path` (`ProvenRoute` -> V4
+/// `code_include`), proves no route reaches it (`Disproven`), or cannot rule out reach
+/// (`Unproven` -> `code_reach_unproven`) (S9, V4).
+pub(crate) fn check_noncode_reach(
     target_path: &str,
     parsed: &ParsedDiff,
     root: &mut ContextRoot,
     deadline: &Deadline,
-) -> bool {
+) -> ReachOutcome {
     let base = target_path.rsplit('/').next().unwrap_or(target_path);
-    if is_in_rust_src(target_path) {
-        let Some((crate_root, src_dir)) = rust_src_roots(target_path) else {
-            return false;
-        };
-        let build_rs = if crate_root.is_empty() {
-            "build.rs".to_string()
-        } else {
-            format!("{crate_root}/build.rs")
-        };
-        if !matches!(root.read_checked(&build_rs), ReadOutcome::Absent) {
-            return false;
-        }
-        let mut manifests = vec![if crate_root.is_empty() {
-            "Cargo.toml".to_string()
-        } else {
-            format!("{crate_root}/Cargo.toml")
-        }];
-        if !crate_root.is_empty() {
-            manifests.push("Cargo.toml".to_string());
-        }
-        for m in manifests {
-            match root.read_checked(&m) {
-                ReadOutcome::Text(t) if t.contains(base) => return false,
-                ReadOutcome::Absent => {}
-                ReadOutcome::Text(_) => {}
-                ReadOutcome::Refused => return false,
-            }
-        }
-        for cfg in [".cargo/config", ".cargo/config.toml"] {
-            match root.read_checked(cfg) {
-                ReadOutcome::Text(t) if t.contains(base) => return false,
-                ReadOutcome::Refused => return false,
-                _ => {}
-            }
-        }
-        let Some(rs_files) = root.list_files_with_ext(&src_dir, ".rs", 512) else {
-            return false;
-        };
-        for rs in rs_files {
-            if deadline.expired() {
-                return false;
-            }
-            let touched = parsed
-                .files
-                .iter()
-                .find(|f| f.all_names().iter().any(|n| *n == rs));
-            let text = match touched {
-                Some(f) if f.is_deleted() => continue,
-                Some(f) => match verified_post_image(f, Some(&mut *root)) {
-                    Some(t) => t,
-                    None => return false,
-                },
-                None => match root.read_checked(&rs) {
-                    ReadOutcome::Text(t) => t,
-                    _ => return false,
-                },
-            };
-            let Some(routes) = rust_file_routes(&text, deadline) else {
-                return false;
-            };
-            for (is_path, target) in routes {
-                let Some(t) = target else {
-                    return false;
-                };
-                if t == base || t.ends_with(&format!("/{base}")) {
-                    return false;
-                }
-                let (dir, rs_base) = rs.rsplit_once('/').unwrap_or(("", &rs));
-                let mut bases = vec![dir.to_string()];
-                if let Some(stem) = rs_base.strip_suffix(".rs") {
-                    if is_path && !matches!(stem, "mod" | "lib" | "main") {
-                        bases.push(if dir.is_empty() {
-                            stem.to_string()
-                        } else {
-                            format!("{dir}/{stem}")
-                        });
+
+    // 1. Search EVERY `.rs` file under the root (plus any new `.rs` files in the diff) FIRST so
+    //    a proven literal `#[path]` / `include*!` route reports `code_include` (V4).
+    let mut unproven = false;
+    let mut saw_macro_route = false;
+    let mut saw_base_literal_in_rs = false;
+    match root.list_files_with_ext("", ".rs", 2048) {
+        Some(mut rs_files) => {
+            for f in &parsed.files {
+                if !f.is_deleted() && section_classes(f).contains(&FileClass::Code(Lang::Rust)) {
+                    if let Some(np) = f.new_path.as_deref() {
+                        if !rs_files.iter().any(|x| x == np) {
+                            rs_files.push(np.to_string());
+                        }
                     }
                 }
-                if bases
+            }
+            for rs in rs_files {
+                if deadline.expired() {
+                    return ReachOutcome::Unproven;
+                }
+                let touched = parsed
+                    .files
                     .iter()
-                    .filter_map(|b| join_rel(b, &t))
-                    .any(|resolved| resolved == target_path)
-                {
-                    return false;
+                    .find(|f| f.all_names().iter().any(|n| *n == rs));
+                if touched.is_some_and(|f| f.is_deleted()) {
+                    continue;
+                }
+                let rs_base = rs.rsplit('/').next().unwrap_or(&rs);
+                if rs_base.eq_ignore_ascii_case("build.rs") {
+                    unproven = true;
+                    continue;
+                }
+                let text = match touched {
+                    Some(f) => match verified_post_image(f, Some(&mut *root)) {
+                        Some(t) => t,
+                        None => {
+                            unproven = true;
+                            continue;
+                        }
+                    },
+                    None => match root.read_checked(&rs) {
+                        ReadOutcome::Text(t) => t,
+                        _ => {
+                            unproven = true;
+                            continue;
+                        }
+                    },
+                };
+                if text.contains(&format!("\"{base}\"")) {
+                    saw_base_literal_in_rs = true;
+                }
+                let Some(routes) = rust_file_routes(&text, deadline) else {
+                    unproven = true;
+                    continue;
+                };
+                for (is_path, target) in routes {
+                    let Some(t) = target else {
+                        saw_macro_route = true;
+                        unproven = true;
+                        continue;
+                    };
+                    if t == base || t.ends_with(&format!("/{base}")) {
+                        return ReachOutcome::ProvenRoute;
+                    }
+                    let (dir, rs_name) = rs.rsplit_once('/').unwrap_or(("", &rs));
+                    let mut bases = vec![dir.to_string()];
+                    if let Some(stem) = rs_name.strip_suffix(".rs") {
+                        if is_path && !matches!(stem, "mod" | "lib" | "main") {
+                            bases.push(if dir.is_empty() {
+                                stem.to_string()
+                            } else {
+                                format!("{dir}/{stem}")
+                            });
+                        }
+                    }
+                    if bases
+                        .iter()
+                        .filter_map(|b| join_rel(b, &t))
+                        .any(|resolved| resolved == target_path)
+                    {
+                        return ReachOutcome::ProvenRoute;
+                    }
                 }
             }
         }
-        return true;
+        None => unproven = true,
     }
-    if is_in_python_pkg(target_path, parsed, Some(&mut *root)) {
-        let pkg_dir = target_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        for cfg in ["pyproject.toml", "setup.py", "setup.cfg"] {
-            match root.read_checked(cfg) {
-                ReadOutcome::Text(t) if t.contains(base) => return false,
-                ReadOutcome::Refused => return false,
-                _ => {}
+    if saw_macro_route && saw_base_literal_in_rs {
+        return ReachOutcome::ProvenRoute;
+    }
+    if unproven {
+        return ReachOutcome::Unproven;
+    }
+
+    // 2. Non-code files inside a Rust `src/` tree or a Python package cannot be proven unreachable
+    //    from dynamic loaders / proc-macros / package resources (S9).
+    if is_in_rust_src(target_path) || is_in_python_pkg(target_path, parsed, root) {
+        return ReachOutcome::Unproven;
+    }
+
+    // 3. Check Cargo manifests and .cargo/config* at root and ancestor directories.
+    let mut manifest_paths: Vec<String> = vec!["Cargo.toml".to_string()];
+    let comps: Vec<&str> = target_path.split('/').collect();
+    if comps.len() >= 2 {
+        for i in 1..comps.len() {
+            manifest_paths.push(format!("{}/Cargo.toml", comps[..i].join("/")));
+        }
+    }
+    for m in manifest_paths {
+        match root.read_checked(&m) {
+            ReadOutcome::Text(t) if t.contains(base) => return ReachOutcome::Unproven,
+            ReadOutcome::Refused => return ReachOutcome::Unproven,
+            _ => {}
+        }
+    }
+    for cfg in [".cargo/config", ".cargo/config.toml"] {
+        match root.read_checked(cfg) {
+            ReadOutcome::Text(t) if t.contains(base) => return ReachOutcome::Unproven,
+            ReadOutcome::Refused => return ReachOutcome::Unproven,
+            _ => {}
+        }
+    }
+
+    // 4. Check Python packaging configs and EVERY `.py` file under the root + touched `.py` post-images (S9).
+    for cfg in ["pyproject.toml", "setup.py", "setup.cfg"] {
+        match root.read_checked(cfg) {
+            ReadOutcome::Text(t) if t.contains(base) => return ReachOutcome::Unproven,
+            ReadOutcome::Refused => return ReachOutcome::Unproven,
+            _ => {}
+        }
+    }
+    let Some(mut py_files) = root.list_files_with_ext("", ".py", 2048) else {
+        return ReachOutcome::Unproven;
+    };
+    for f in &parsed.files {
+        if !f.is_deleted() && section_classes(f).contains(&FileClass::Code(Lang::Python)) {
+            if let Some(np) = f.new_path.as_deref() {
+                if !py_files.iter().any(|x| x == np) {
+                    py_files.push(np.to_string());
+                }
             }
         }
-        let Some(py_files) = root.list_files_with_ext(pkg_dir, ".py", 512) else {
-            return false;
+    }
+    for py in py_files {
+        if deadline.expired() {
+            return ReachOutcome::Unproven;
+        }
+        let touched = parsed
+            .files
+            .iter()
+            .find(|f| f.all_names().iter().any(|n| *n == py));
+        let text = match touched {
+            Some(f) if f.is_deleted() => continue,
+            Some(f) => match verified_post_image(f, Some(&mut *root)) {
+                Some(t) => t,
+                None => return ReachOutcome::Unproven,
+            },
+            None => match root.read_checked(&py) {
+                ReadOutcome::Text(t) => t,
+                _ => return ReachOutcome::Unproven,
+            },
         };
-        for py in py_files {
-            match root.read_checked(&py) {
-                ReadOutcome::Text(t) if t.contains(base) => return false,
-                ReadOutcome::Text(_) => {}
-                _ => return false,
-            }
+        if text.contains(base) {
+            return ReachOutcome::Unproven;
         }
-        return true;
     }
-    true
+    ReachOutcome::Disproven
 }
 
-/// The encoding a Python coding cookie names (`# -*- coding: NAME -*-`), as Python's own
-/// `^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)` reads it.
+/// Split at most the first two lines on universal newlines (`\r\n`, `\r`, `\n`) as CPython does
+/// when scanning for a PEP 263 coding cookie (S3).
+fn split_universal_first_two(s: &str) -> Vec<&str> {
+    let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+    let mut out = Vec::with_capacity(2);
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() && out.len() < 2 {
+        if bytes[i] == b'\r' {
+            out.push(&s[start..i]);
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b'\n' {
+            out.push(&s[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if out.len() < 2 && (start < bytes.len() || out.is_empty()) {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+/// The encoding a Python coding cookie names (`# -*- coding: NAME -*-`), matching CPython's
+/// full PEP 263 regex `^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)` with backtracking across multiple
+/// `coding[:=]` occurrences on the same comment line (S3).
 fn python_cookie(line: &str) -> Option<&str> {
-    let s = line.trim_start_matches([' ', '\t', '\x0c']).strip_prefix('#')?;
-    let (pos, _) = s
-        .match_indices("coding")
-        .find(|(p, _)| matches!(s.as_bytes().get(p + 6), Some(b':' | b'=')))?;
-    let v = s[pos + 7..].trim_start_matches([' ', '\t']);
-    let end = v
-        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
-        .unwrap_or(v.len());
-    (end > 0).then(|| &v[..end])
+    let s = line
+        .strip_prefix('\u{feff}')
+        .unwrap_or(line)
+        .trim_start_matches([' ', '\t', '\x0c'])
+        .strip_prefix('#')?;
+    for (pos, _) in s.match_indices("coding") {
+        if !matches!(s.as_bytes().get(pos + 6), Some(b':' | b'=')) {
+            continue;
+        }
+        let v = s[pos + 7..].trim_start_matches([' ', '\t']);
+        let end = v
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .unwrap_or(v.len());
+        if end > 0 {
+            return Some(&v[..end]);
+        }
+    }
+    None
 }
 
-/// Source encodings that read ASCII text as ASCII.
+/// Source encodings accepted by S3 (matching CPython's tokenizer normalisation):
+/// lower-case, `_` to `-`; `utf-8` or a `utf-8-` prefix normalises to `utf-8`; accept a name that
+/// normalises to `utf-8`, or exactly `utf8` or `ascii` (any case). Anything else gives `unknown`.
 fn python_cookie_ok(name: &str) -> bool {
     let n = name.to_ascii_lowercase().replace('_', "-");
-    matches!(
-        n.as_str(),
-        "utf-8" | "utf8" | "ascii" | "latin-1" | "iso-8859-1"
-    )
+    n == "utf-8" || n.starts_with("utf-8-") || n == "utf8" || n == "ascii"
+}
+
+/// Parse a Rust edition string (e.g. `"2021"`, `"2024"`) and return true if `>= 2021`.
+fn edition_value_at_least_2021(val: &toml::Value) -> bool {
+    val.as_str()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|yr| yr >= 2021)
+}
+
+/// Read the crate edition for `path` from `Cargo.toml` in the parent tree (`root`) (S4).
+/// Returns `true` only when a `Cargo.toml` for the crate is read from `root` and declares
+/// edition 2021 or later (directly or via `edition.workspace = true`).
+fn crate_edition_at_least_2021(path: &str, root: Option<&mut ContextRoot>) -> bool {
+    let Some(root) = root else {
+        return false;
+    };
+    let comps: Vec<&str> = path.split('/').collect();
+    let dir_count = comps.len().saturating_sub(1);
+    for depth in (0..=dir_count).rev() {
+        let manifest_path = if depth == 0 {
+            "Cargo.toml".to_string()
+        } else {
+            format!("{}/Cargo.toml", comps[..depth].join("/"))
+        };
+        let ReadOutcome::Text(text) = root.read_checked(&manifest_path) else {
+            continue;
+        };
+        let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
+            return false;
+        };
+        let Some(pkg) = doc.get("package").and_then(|v| v.as_table()) else {
+            continue;
+        };
+        let Some(ed) = pkg.get("edition") else {
+            // Cargo defaults omitted edition to 2015.
+            return false;
+        };
+        if edition_value_at_least_2021(ed) {
+            return true;
+        }
+        if ed
+            .as_table()
+            .and_then(|t| t.get("workspace"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            let ReadOutcome::Text(ws_text) = root.read_checked("Cargo.toml") else {
+                return false;
+            };
+            let Ok(ws_doc) = toml::from_str::<toml::Value>(&ws_text) else {
+                return false;
+            };
+            return ws_doc
+                .get("workspace")
+                .and_then(|w| w.get("package"))
+                .and_then(|p| p.get("edition"))
+                .is_some_and(edition_value_at_least_2021);
+        }
+        return false;
+    }
+    false
 }
 
 /// Scan one code file using its verified complete post-image and tree-sitter.
@@ -694,6 +876,7 @@ fn scan_code_file(
     in_test: bool,
     path: &str,
     parsed: &ParsedDiff,
+    root: Option<&mut ContextRoot>,
     post: &str,
     deadline: &Deadline,
     out: &mut FindingSink,
@@ -724,19 +907,62 @@ fn scan_code_file(
             }
         }
     }
+
+    // S2: bare CR anywhere in a code post-image gives unknown `encoding_unverified`.
+    let has_bare_cr = post.contains('\r');
+
     if lang == Lang::Python {
-        for (i, text) in post_lines.iter().take(2).enumerate() {
+        let mut bad_encoding = false;
+        // S3: split first two lines on \r\n, \r, \n; full PEP 263 regex; allow only none / utf-8 aliases / ascii.
+        for (i, text) in split_universal_first_two(post).iter().enumerate() {
             if python_cookie(text).is_some_and(|c| !python_cookie_ok(c)) {
                 out.push(Finding::abstain(
                     path,
                     i + 1,
                     "python_source_encoding",
-                    "Python coding cookie names an encoding that reads the source differently",
+                    "Python coding cookie names an encoding other than utf-8 or ascii (S3)",
                 ));
+                bad_encoding = true;
             }
+        }
+        if has_bare_cr {
+            out.push(Finding::abstain(
+                path,
+                1,
+                "encoding_unverified",
+                "bare carriage return (CR) in code post-image (S2)",
+            ));
+            bad_encoding = true;
+        }
+        // Precedence: encoding reasons come before parse/route/rule hits.
+        if bad_encoding {
+            return Ok(());
         }
         return scan_python_post_image(post, &added_lines, in_test, path, deadline, out);
     }
+
+    // Rust: S2 (bare CR) and S1 (leading #! after optional BOM) before tree-sitter.
+    if has_bare_cr {
+        out.push(Finding::abstain(
+            path,
+            1,
+            "encoding_unverified",
+            "bare carriage return (CR) in code post-image (S2)",
+        ));
+        return Ok(());
+    }
+    let after_bom = post.strip_prefix('\u{feff}').unwrap_or(post);
+    if after_bom.starts_with("#!") {
+        out.push(Finding::abstain(
+            path,
+            1,
+            "parse_error",
+            "Rust post-image starts with #! (shebang/inner-attribute ambiguity, S1)",
+        ));
+        return Ok(());
+    }
+
+    let edition_ge_2021 = crate_edition_at_least_2021(path, root);
     scan_rust_post_image(
         post,
         &added_lines,
@@ -744,6 +970,7 @@ fn scan_code_file(
         in_test,
         path,
         parsed,
+        edition_ge_2021,
         deadline,
         out,
     )
@@ -787,6 +1014,45 @@ pub fn verify_parsed(
         let path = file.path();
         let classes = section_classes(file);
         let assets_only = classes.iter().all(|c| *c == FileClass::BinaryAsset);
+        let code_langs: Vec<Lang> = classes
+            .iter()
+            .filter_map(|c| match c {
+                FileClass::Code(l) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        // Precedence: unsupported_format (already returned before verify_parsed) ->
+        // root reasons (`root_not_parent`, `context_missing`) -> grammar anomalies &
+        // encoding/parse reasons -> route reasons -> rule hits.
+        let mut pre_text: Option<String> = None;
+        if !file.is_new() && !file.whole_image && !file.gitlink {
+            if let Some(r) = root.as_deref_mut() {
+                match verify_root_blob(file, r) {
+                    Ok(t) => pre_text = t,
+                    Err(PostImage::RootNotParent) => {
+                        out.push(Finding::abstain(
+                            path,
+                            0,
+                            "root_not_parent",
+                            ROOT_NOT_PARENT_MSG,
+                        ));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            } else if !code_langs.is_empty()
+                && !file.is_deleted()
+                && (file.has_additions() || file.binary || !file.hunks.is_empty() || file.transfer.is_some())
+            {
+                out.push(Finding::abstain(
+                    path,
+                    0,
+                    "context_missing",
+                    "edit to an existing code file requires --root (parent tree) to parse the complete post-image",
+                ));
+                continue;
+            }
+        }
         for a in &file.anomalies {
             if a.is_structural() || !assets_only {
                 out.push(Finding::abstain(path, a.line(), a.rule(), a.message()));
@@ -799,6 +1065,16 @@ pub fn verify_parsed(
                 "gate_verifier_unavailable",
                 "change adds or edits a scry-gate file and this build has no gate verifier",
             ));
+        }
+        if file.gitlink {
+            // S10: submodule pointer updates give unknown `code_include`.
+            out.push(Finding::abstain(
+                path,
+                0,
+                "code_include",
+                "submodule pointer (gitlink) change points to unscanned code (S10)",
+            ));
+            continue;
         }
         // A copy, or a rename into a stricter class: the whole post-image counts as added.
         let expanded;
@@ -821,15 +1097,8 @@ pub fn verify_parsed(
         } else {
             file
         };
-        scan_text_file(file, &mut out);
         let mut unsupported = false;
-        let code_langs: Vec<Lang> = classes
-            .iter()
-            .filter_map(|c| match c {
-                FileClass::Code(l) => Some(*l),
-                _ => None,
-            })
-            .collect();
+        scan_text_file(file, &mut out);
         if changes_code_route(file) {
             out.push(Finding::abstain(
                 path,
@@ -846,36 +1115,67 @@ pub fn verify_parsed(
                 "symlink on a code path can point to unscanned content",
             ));
         }
-        // H5: a non-code file added or changed inside a Rust crate's src tree or inside a
-        // Python package is unknown (`code_reach_unproven`) unless --root proves no mod,
-        // #[path], include or build route reaches it.
+        // S1 / D6: executable non-code file (mode 100755) or non-code file starting with `#!`.
         let file_touched = !file.is_deleted()
             && (file.has_additions()
                 || file.transfer.is_some()
                 || file.binary
                 || file.hunks.iter().any(|h| !h.lines.is_empty()));
         if file_touched && !file.gitlink && !changes_code_route(file) && code_langs.is_empty() {
-            let reach_targets: Vec<&str> = file
-                .all_names()
-                .into_iter()
-                .filter(|n| {
-                    is_in_rust_src(n) || is_in_python_pkg(n, parsed, root.as_deref_mut())
-                })
-                .collect();
+            let is_exec_mode = file.executable;
+            let starts_with_shebang = file.added_lines().next().is_some_and(|l| {
+                l.new_no == 1
+                    && l.text
+                        .strip_prefix('\u{feff}')
+                        .unwrap_or(&l.text)
+                        .starts_with("#!")
+            });
+            if is_exec_mode || starts_with_shebang {
+                out.push(Finding::abstain(
+                    path,
+                    1,
+                    "parse_error",
+                    "executable or shebang non-code file cannot be verified (S1)",
+                ));
+            }
+            let reach_targets: Vec<&str> = file.all_names();
             if !reach_targets.is_empty() {
-                let disproven = match root.as_deref_mut() {
-                    Some(r) => reach_targets
-                        .iter()
-                        .all(|t| reachability_disproven_for_path(t, parsed, r, deadline)),
-                    None => false,
-                };
-                if !disproven {
-                    out.push(Finding::abstain(
-                        path,
-                        0,
-                        "code_reach_unproven",
-                        "non-code file added or changed inside a Rust src tree or Python package; cannot prove no mod, #[path], include or build route reaches it",
-                    ));
+                let mut outcome = ReachOutcome::Disproven;
+                match root.as_deref_mut() {
+                    Some(r) => {
+                        for t in &reach_targets {
+                            match check_noncode_reach(t, parsed, r, deadline) {
+                                ReachOutcome::ProvenRoute => {
+                                    outcome = ReachOutcome::ProvenRoute;
+                                    break;
+                                }
+                                ReachOutcome::Unproven => {
+                                    outcome = ReachOutcome::Unproven;
+                                }
+                                ReachOutcome::Disproven => {}
+                            }
+                        }
+                    }
+                    None => outcome = ReachOutcome::Unproven,
+                }
+                match outcome {
+                    ReachOutcome::ProvenRoute => {
+                        out.push(Finding::abstain(
+                            path,
+                            0,
+                            "code_include",
+                            "non-code file is reached by a literal #[path] or include*! route in the parent tree (V4)",
+                        ));
+                    }
+                    ReachOutcome::Unproven => {
+                        out.push(Finding::abstain(
+                            path,
+                            0,
+                            "code_reach_unproven",
+                            "non-code file added or changed; cannot prove no Rust or Python route reaches it without --root or when referenced (S9)",
+                        ));
+                    }
+                    ReachOutcome::Disproven => {}
                 }
             }
         }
@@ -883,7 +1183,19 @@ pub fn verify_parsed(
         // Full-context contract: every touched code file with additions needs its complete
         // post-image (clean new file, or parent --root verified by blob id + exact apply).
         let post: Option<String> = if !code_langs.is_empty() && file.has_additions() {
-            match verified_post_image_checked(file, root.as_deref_mut()) {
+            let post_res = if let Some(ref pre) = pre_text {
+                if file.whole_image {
+                    PostImage::Verified(new_file_post_text(file))
+                } else {
+                    match apply_forward(pre, file).filter(|post| matches_post_image(post, file)) {
+                        Some(p) => PostImage::Verified(p),
+                        None => PostImage::PatchDoesNotApply,
+                    }
+                }
+            } else {
+                verified_post_image_checked(file, root.as_deref_mut())
+            };
+            match post_res {
                 PostImage::Verified(s) => Some(s),
                 PostImage::ContextMissing => {
                     out.push(Finding::abstain(
@@ -899,7 +1211,16 @@ pub fn verify_parsed(
                         path,
                         0,
                         "root_not_parent",
-                        "the --root file's git blob id does not match the diff's index <old> hash",
+                        ROOT_NOT_PARENT_MSG,
+                    ));
+                    None
+                }
+                PostImage::NewFileHunkShape => {
+                    out.push(Finding::abstain(
+                        path,
+                        0,
+                        "new_file_hunk_shape",
+                        "new file diff must have a single -0,0 +1,N hunk (D2)",
                     ));
                     None
                 }
@@ -934,6 +1255,7 @@ pub fn verify_parsed(
                             in_test,
                             path,
                             parsed,
+                            root.as_deref_mut(),
                             post_text,
                             deadline,
                             &mut out,
@@ -1004,6 +1326,7 @@ mod tests {
             false,
             "src/a.rs",
             &parsed,
+            None,
             "fn x() {}\nfn y() {}\n",
             &deadline,
             &mut out,
@@ -1024,7 +1347,13 @@ mod tests {
             python_cookie("  # vim: set fileencoding=latin-1 :"),
             Some("latin-1")
         );
+        assert_eq!(python_cookie("# coding:, coding=utf-7"), Some("utf-7"));
         assert_eq!(python_cookie("x = 1  # coding: utf-7"), None);
-        assert!(python_cookie_ok("UTF_8") && !python_cookie_ok("utf-7"));
+        assert!(python_cookie_ok("UTF_8"));
+        assert!(python_cookie_ok("utf-8-sig"));
+        assert!(python_cookie_ok("ASCII"));
+        assert!(!python_cookie_ok("utf-7"));
+        assert!(!python_cookie_ok("latin-1"));
+        assert!(!python_cookie_ok("iso-8859-1"));
     }
 }

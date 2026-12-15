@@ -1,5 +1,5 @@
 diff --git a/src/util.rs b/src/util.rs
-index 7cc51cf..b989e98 100644
+index 7cc51cfd51d0fc6f5ac62245b607b4bea6e174aa..b989e98b2e8666cab978b292189711d5d046ee7a 100644
 --- a/src/util.rs
 +++ b/src/util.rs
 @@ -1,3 +1,7 @@

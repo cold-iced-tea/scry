@@ -43,18 +43,69 @@ pub struct ContextRoot {
     reads: Vec<String>,
 }
 
+/// Error opening a [`ContextRoot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextOpenError {
+    /// The `--root` path itself is a symlink (S12: `root_not_parent`, exit 3).
+    SymlinkedRoot(String),
+    /// Any other open failure (missing path, not a directory, permissions: usage error, exit 2).
+    Other(String),
+}
+
+impl std::fmt::Display for ContextOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ContextOpenError::SymlinkedRoot(s) | ContextOpenError::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+/// Strip trailing `/` (except for `"/"` itself) so `symlink_metadata` inspects the path itself
+/// rather than following a symlinked directory on Linux.
+fn strip_trailing_slashes(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() && raw.starts_with('/') {
+        PathBuf::from("/")
+    } else if trimmed.len() == raw.len() {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
 impl ContextRoot {
-    /// Open a root. The root must be an existing directory.
-    pub fn open(root: &Path) -> Result<Self, String> {
-        let canon_root = std::fs::canonicalize(root)
-            .map_err(|e| format!("cannot open --root `{}`: {e}", root.display()))?;
+    /// Open a root, distinguishing a symlinked `--root` (S12 -> `root_not_parent`) from other
+    /// filesystem errors (usage error).
+    pub fn open_checked(root: &Path) -> Result<Self, ContextOpenError> {
+        let probe = strip_trailing_slashes(root);
+        let meta = std::fs::symlink_metadata(&probe).map_err(|e| {
+            ContextOpenError::Other(format!("cannot open --root `{}`: {e}", root.display()))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(ContextOpenError::SymlinkedRoot(format!(
+                "--root `{}` is a symlink",
+                root.display()
+            )));
+        }
+        let canon_root = std::fs::canonicalize(&probe).map_err(|e| {
+            ContextOpenError::Other(format!("cannot open --root `{}`: {e}", root.display()))
+        })?;
         if !canon_root.is_dir() {
-            return Err(format!("--root `{}` is not a directory", root.display()));
+            return Err(ContextOpenError::Other(format!(
+                "--root `{}` is not a directory",
+                root.display()
+            )));
         }
         Ok(ContextRoot {
             canon_root,
             reads: Vec::new(),
         })
+    }
+
+    /// Open a root. The root must be an existing non-symlink directory.
+    pub fn open(root: &Path) -> Result<Self, String> {
+        Self::open_checked(root).map_err(|e| e.to_string())
     }
 
     /// Repo-relative paths this root has read (audit trail for tests).
@@ -110,6 +161,65 @@ impl ContextRoot {
             }
             Err(_) => ReadOutcome::Refused,
         }
+    }
+
+    /// Confined raw-byte read of a file under `--root`, bounded by [`MAX_CONTEXT_FILE_BYTES`].
+    /// Used for git blob SHA-1 verification (S11) so binary files can also be verified.
+    pub fn read_bytes_checked(&mut self, diff_path: &str) -> ReadBytesOutcome {
+        use std::io::Read;
+        let Some(rel) = safe_rel_path(diff_path) else {
+            return ReadBytesOutcome::Refused;
+        };
+        let mut cur = self.canon_root.clone();
+        let comps: Vec<&str> = rel.split('/').collect();
+        for (i, comp) in comps.iter().enumerate() {
+            cur.push(comp);
+            let meta = match std::fs::symlink_metadata(&cur) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return ReadBytesOutcome::Absent;
+                }
+                Err(_) => return ReadBytesOutcome::Refused,
+            };
+            if meta.file_type().is_symlink() {
+                return ReadBytesOutcome::Refused;
+            }
+            let last = i + 1 == comps.len();
+            if last && !meta.is_file() {
+                return ReadBytesOutcome::Refused;
+            }
+            if !last && !meta.is_dir() {
+                return ReadBytesOutcome::Refused;
+            }
+        }
+        let Ok(canon) = std::fs::canonicalize(&cur) else {
+            return ReadBytesOutcome::Refused;
+        };
+        if !canon.starts_with(&self.canon_root) {
+            return ReadBytesOutcome::Refused;
+        }
+        let Ok(meta) = std::fs::metadata(&canon) else {
+            return ReadBytesOutcome::Refused;
+        };
+        if !meta.is_file() || meta.len() > MAX_CONTEXT_FILE_BYTES {
+            return ReadBytesOutcome::Refused;
+        }
+        let Ok(file) = std::fs::File::open(&canon) else {
+            return ReadBytesOutcome::Refused;
+        };
+        let mut buf = Vec::new();
+        if file
+            .take(MAX_CONTEXT_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            return ReadBytesOutcome::Refused;
+        }
+        if buf.len() as u64 > MAX_CONTEXT_FILE_BYTES {
+            return ReadBytesOutcome::Refused;
+        }
+        self.reads.push(rel);
+        ReadBytesOutcome::Bytes(buf)
     }
 
     /// Confined recursive listing of regular files ending with `ext` (e.g. `".rs"`) under
@@ -290,6 +400,16 @@ impl Sha1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOutcome {
     Text(String),
+    /// No such file under the root.
+    Absent,
+    /// The file exists (or the path is unsafe) but was not read.
+    Refused,
+}
+
+/// Outcome of one confined raw-byte read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadBytesOutcome {
+    Bytes(Vec<u8>),
     /// No such file under the root.
     Absent,
     /// The file exists (or the path is unsafe) but was not read.

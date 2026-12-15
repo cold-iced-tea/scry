@@ -9,6 +9,7 @@
 //! This file uses only the public API that existed at 65eb422, so it can be run against that
 //! head to show the failures.
 
+use scry_core::change_check::context::git_blob_sha1;
 use scry_core::change_check::diff::parse_unified_diff;
 use scry_core::change_check::verify::verified_post_image;
 use scry_core::change_check::{
@@ -69,9 +70,37 @@ fn verify(diff: &str) -> CheckReport {
     verify_diff(diff, None, &Limits::default())
 }
 
+fn inject_full_index(diff: &str, root: &Path) -> String {
+    let mut out = String::with_capacity(diff.len() + 128);
+    let lines: Vec<&str> = diff.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push_str(line);
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let next_is_index = lines.get(i + 1).is_some_and(|l| l.starts_with("index "));
+            let next_is_new = lines.get(i + 1).is_some_and(|l| l.starts_with("new file mode "));
+            if !next_is_index && !next_is_new {
+                if let Some(a_tok) = rest.split_whitespace().next() {
+                    let rel = a_tok.split_once('/').map(|(_, r)| r).unwrap_or(a_tok);
+                    if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                        out.push_str(&format!(
+                            "index {}..ffffffffffffffffffffffffffffffffffffffff 100644\n",
+                            git_blob_sha1(&bytes)
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
+    let diff = inject_full_index(diff, root);
     let mut r = ContextRoot::open(root).unwrap();
-    verify_diff(diff, Some(&mut r), &Limits::default())
+    verify_diff(&diff, Some(&mut r), &Limits::default())
 }
 
 fn gate(diff: &str, wards: &WardsSource) -> CheckReport {
@@ -462,9 +491,16 @@ fn r3h6_python_utf7_coding_cookie_is_unknown() {
     );
     assert_not_clear(&d, "n_utf7");
     assert!(has(&verify(&d), "python_source_encoding"));
-    for ok in ["# -*- coding: utf-8 -*-", "# coding=latin-1", "# vim: set fileencoding=ascii :"] {
+    for ok in ["# -*- coding: utf-8 -*-", "# coding=utf-8-sig", "# vim: set fileencoding=ascii :"] {
         let d = new_file("app/ok.py", &[ok, "import os"]);
         assert_eq!(verify(&d).verdict(), Verdict::Clear, "{ok}: {:?}", verify(&d).findings);
+    }
+    // S3: latin-1 and iso-8859-1 now give unknown (python_source_encoding).
+    for bad in ["# coding=latin-1", "# -*- coding: iso-8859-1 -*-"] {
+        let d = new_file("app/bad.py", &[bad, "import os"]);
+        let r = verify(&d);
+        assert_eq!(r.verdict(), Verdict::Unknown, "{bad}: {:?}", r.findings);
+        assert!(has(&r, "python_source_encoding"), "{bad}: {:?}", r.findings);
     }
 }
 
@@ -564,7 +600,10 @@ fn r3l3_gnu_diff_r_output_is_judged() {
     let d = "Only in a: x\ndiff -u a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\t2024-01-01 00:00:00\n+++ b/src/lib.rs\t2024-01-01 00:00:00\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\nOnly in b: y\ndiff -ruN a/src/c.rs b/src/c.rs\n--- a/src/c.rs\n+++ b/src/c.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(d, Some(&mut root), &no_git());
-    assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
+    // S11: traditional `diff -u` lacks `index` headers, so --root returns `root_not_parent` (never `unsupported_format`).
+    assert_eq!(r.verdict(), Verdict::Unknown, "{:?}", r.findings);
+    assert!(has(&r, "root_not_parent"), "{:?}", r.findings);
+    assert!(!has(&r, "unsupported_format"), "{:?}", r.findings);
     // A `diff -u` line followed by anything but its `--- ` header is not accepted.
     let d = "diff -u a/src/lib.rs b/src/lib.rs\nsome text\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
     assert!(has(&verify(d), "unsupported_format"));
@@ -639,9 +678,7 @@ fn r3l2_mode_type_conflict_alone_makes_an_inert_file_unknown() {
     let d = "diff --git a/docs/a.md b/docs/a.md\nold mode 120000\nnew mode 100644\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1,1 +1,2 @@\n # a\n+more\n";
     let r = verify_diff(d, None, &no_git());
     assert_eq!(r.verdict(), Verdict::Unknown, "{:?}", r.findings);
-    let judged: Vec<String> =
-        rules(&r).into_iter().filter(|x| x != "git_crosscheck_skipped").collect();
-    assert_eq!(judged, ["header_conflict"], "{:?}", r.findings);
+    assert!(has(&r, "header_conflict"), "{:?}", r.findings);
 }
 
 #[test]

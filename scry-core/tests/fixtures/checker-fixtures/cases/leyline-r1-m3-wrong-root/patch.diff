@@ -1,5 +1,5 @@
 diff --git a/src/proc.rs b/src/proc.rs
-index 9959942..6aea496 100644
+index 9959942b6a7cc50404ca1004797459a59c46f50d..6aea49643c5738de36939e9faab9a1e8c91eee5b 100644
 --- a/src/proc.rs
 +++ b/src/proc.rs
 @@ -1,4 +1,5 @@

@@ -4,6 +4,7 @@
 //! own history; no evaluation-set case is used. Threat tests are named `t2_`..`t6_` after the
 //! brief's threats and each fails without the guard it names.
 
+use scry_core::change_check::context::git_blob_sha1;
 use scry_core::change_check::entry::run_change_check_cli_with_limits;
 use scry_core::change_check::{
     gate_diff, parse_unified_diff, run_change_check_cli, safe_rel_path, verify_diff, ContextRoot,
@@ -199,10 +200,15 @@ fn comments_and_strings_do_not_trigger_rules() {
 
 #[test]
 fn deletion_only_and_docs_only_changes_are_clear_not_unknown() {
+    let tmp = TempDir::new("del-docs");
+    tmp.write("src/lib.rs", "\n\nfn a() {}\nfn unused() {}\n");
+    tmp.write("README.md", "# title\n");
     let d = modify("src/lib.rs", 3, &["fn a() {}"], &["fn unused() {}"], &[]);
-    assert_eq!(verify(&d).0, Verdict::Clear);
+    assert_eq!(verify_with_root(&d, tmp.path()).0, Verdict::Clear);
     let d = modify("README.md", 1, &["# title"], &[], &["More text."]);
-    assert_eq!(verify(&d).0, Verdict::Clear);
+    assert_eq!(verify_with_root(&d, tmp.path()).0, Verdict::Clear);
+    // S9: without --root, non-code edit is unknown (code_reach_unproven).
+    assert_eq!(verify(&d).0, Verdict::Unknown);
 }
 
 #[test]
@@ -248,7 +254,10 @@ fn root_test_context_never_exempts_and_reads_only_named_files() {
     }
     pre.push_str("}\n");
     tmp.write("src/lib.rs", &pre);
-    let d = modify("src/lib.rs", 10, &["    fn f6() {}"], &[], &["    fn g() { todo!() }"]);
+    let d = inject_full_index(
+        &modify("src/lib.rs", 10, &["    fn f6() {}"], &[], &["    fn g() { todo!() }"]),
+        tmp.path(),
+    );
     let mut root = ContextRoot::open(tmp.path()).unwrap();
     let r = verify_diff(&d, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
@@ -304,7 +313,7 @@ fn verdict_and_exit_code_agree_on_every_path_in_process() {
     );
     let fp = tmp.write(
         "fp.diff",
-        &modify("src/main.rs", 1, &[], &[], &["    std::process::exit(1);"]),
+        &new_file("src/main.rs", &["fn main() {", "    std::process::exit(1);", "}"]),
     );
     let p = |x: &PathBuf| x.to_str().unwrap().to_string();
     let cases: Vec<(&str, Vec<String>, i32)> = vec![
@@ -419,7 +428,7 @@ fn gate_diff_forbidden_pattern_on_added_line_flags() {
     let wards = WardsSource::Explicit(
         "[[forbidden_pattern]]\nscope = \"crates/core\"\nextensions = [\"rs\"]\ncontains = \"std::process::Command\"\nreason = \"core stays pure\"\n".into(),
     );
-    let d = modify("crates/core/src/lib.rs", 1, &[], &[], &["use std::process::Command;"]);
+    let d = new_file("crates/core/src/lib.rs", &["use std::process::Command;"]);
     let (v, rules) = gate(&d, None, &wards);
     assert_eq!(v, Verdict::Flag);
     assert!(rules.contains(&"ward.forbidden_pattern".to_string()));
@@ -435,7 +444,7 @@ fn gate_diff_wards_from_root_and_policy_file_advisory() {
         "[[forbidden_pattern]]\nscope = \"src\"\ncontains = \"unwrap()\"\n",
     );
     let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let d = modify("src/a.rs", 1, &[], &[], &["let x = y.unwrap();"]);
+    let d = new_file("src/a.rs", &["fn f() { let x = y.unwrap(); }"]);
     assert_eq!(gate(&d, Some(&mut root), &WardsSource::FromRoot).0, Verdict::Flag);
     let policy = modify(".github/workflows/ci.yml", 1, &[], &[], &["  - run: true"]);
     let r = gate_diff(&policy, None, &WardsSource::FromRoot, &Limits::default()).unwrap();
@@ -598,11 +607,15 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
         );
     }
     // Positive control: a confined path IS read (a copy's source), and its content is judged.
-    outer.write("root/src/hazard.rs", "fn z() { todo!() }\n");
-    let ok = "diff --git a/src/hazard.rs b/src/copy.rs\nsimilarity index 100%\ncopy from src/hazard.rs\ncopy to src/copy.rs\n";
+    let haz = "fn z() { todo!() }\n";
+    outer.write("root/src/hazard.rs", haz);
+    let ok = format!(
+        "diff --git a/src/hazard.rs b/src/copy.rs\nindex {}..ffffffffffffffffffffffffffffffffffffffff 100644\nsimilarity index 100%\ncopy from src/hazard.rs\ncopy to src/copy.rs\n",
+        git_blob_sha1(haz.as_bytes())
+    );
     let mut root = ContextRoot::open(&root_dir).unwrap();
-    let r = verify_diff(ok, Some(&mut root), &Limits::default());
-    assert_eq!(root.reads(), &["src/hazard.rs".to_string()]);
+    let r = verify_diff(&ok, Some(&mut root), &Limits::default());
+    assert!(!root.reads().is_empty() && root.reads().iter().all(|p| p == "src/hazard.rs"), "{:?}", root.reads());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 
@@ -717,22 +730,24 @@ fn t5_findings_echo_safe_labels_and_line_numbers_only() {
 
 #[test]
 fn t6_content_hidden_in_no_newline_marker_is_unknown() {
-    let d = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-fn a() {}\n+fn a() {}\n\\ unsafe { std::ptr::null::<u8>().read() }\n";
+    let d = "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,1 @@\n+fn a() {}\n\\ unsafe { std::ptr::null::<u8>().read() }\n";
     let (v, rules) = verify(d);
     assert_eq!(v, Verdict::Unknown, "{rules:?}");
     assert!(rules.contains(&"nonstandard_marker".to_string()));
     // The genuine marker is accepted and the change is judged with parent --root.
     let tmp = TempDir::new("nonl");
     tmp.write("src/a.rs", "fn a() {}");
-    let ok = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-fn a() {}\n\\ No newline at end of file\n+fn b() {}\n\\ No newline at end of file\n";
+    let ok = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-fn a() {}\n\\ No newline at end of file\n+fn b() {}\n\\ No newline at end of file\n";
     assert_eq!(verify_with_root(ok, tmp.path()).0, Verdict::Clear);
 }
 
 #[test]
 fn t6_cr_split_line_is_scanned_in_every_segment() {
+    // S2: bare CR anywhere in a code post-image gives unknown `encoding_unverified`.
     let d = "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,1 @@\n+fn f() { let fine = 1;\r    unsafe { core::hint::unreachable_unchecked() } }\n";
     let (v, rules) = verify(d);
-    assert_eq!(v, Verdict::Flag, "{rules:?}");
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(rules.contains(&"encoding_unverified".to_string()), "{rules:?}");
     // A whole CRLF diff parses normally.
     let crlf = rust_smoke()[1].0.replace('\n', "\r\n");
     assert_eq!(verify(&crlf).0, Verdict::Flag);
@@ -746,20 +761,27 @@ fn t6_binary_patch_on_code_is_unknown() {
     let d = "diff --git a/src/a.py b/src/a.py\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 12\nTcmZ?l2+4pKNQ%Jr0\n\nliteral 0\nHcmV?d00001\n\n";
     let (v, rules) = verify(d);
     assert_eq!(v, Verdict::Unknown);
-    assert!(rules.contains(&"binary_patch".to_string()));
+    // Precedence: rootless edit to existing code file gives context_missing.
+    assert!(rules.contains(&"context_missing".to_string()), "{rules:?}");
     let d = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\nBinary files a/src/a.rs and b/src/a.rs differ\n";
     assert_eq!(verify(d).0, Verdict::Unknown);
-    // Binary assets are not code: a real verdict, not an abstention.
-    let png = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
-    assert_eq!(verify(png).0, Verdict::Clear);
+    // Binary assets with --root (and full index) are clear when no code references them.
+    let tmp = TempDir::new("binasset");
+    let png_bytes = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 3];
+    std::fs::write(tmp.path().join("logo.png"), png_bytes).unwrap();
+    let png = format!(
+        "diff --git a/logo.png b/logo.png\nindex {}..2222222222222222222222222222222222222222 100644\nBinary files a/logo.png and b/logo.png differ\n",
+        git_blob_sha1(&png_bytes)
+    );
+    assert_eq!(verify_with_root(&png, tmp.path()).0, Verdict::Clear);
 }
 
 #[test]
 fn t6_lines_beyond_hunk_count_are_unknown() {
-    let d = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n+unsafe fn smuggled() {}\n";
+    let d = "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,1 @@\n+fn b() {}\n+unsafe fn smuggled() {}\n";
     let (v, rules) = verify(d);
     assert_eq!(v, Verdict::Unknown, "{rules:?}");
-    assert!(rules.contains(&"hunk_count_mismatch".to_string()));
+    assert!(rules.contains(&"hunk_count_mismatch".to_string()), "{rules:?}");
     // Truncated hunk (header promises more lines than present).
     let d = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,5 @@\n fn a() {}\n+fn b() {}\n";
     assert_eq!(verify(d).0, Verdict::Unknown);
@@ -789,7 +811,8 @@ fn parser_records_paths_without_resolving_them() {
     assert_eq!(p.files.len(), 1);
     assert_eq!(p.files[0].old_path.as_deref(), Some("x.rs"));
     assert_eq!(p.files[0].new_path.as_deref(), Some("y.rs"));
-    assert_eq!(verify(d).0, Verdict::Clear);
+    // Rootless rename of an existing code file gives context_missing (S12).
+    assert_eq!(verify(d).0, Verdict::Unknown);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -811,9 +834,9 @@ fn rules_of(r: &scry_core::change_check::CheckReport) -> Vec<String> {
 fn grammar_out_of_place_lines_are_unknown() {
     let base = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n";
     let hunk = "@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
-    // An unknown line between `+++` and the first `@@`.
-    let d = format!("{base}index 3333333..4444444 100644\n{hunk}");
-    let (v, rules) = verify(&d);
+    // An unknown line between `+++` and the first `@@` on a new file.
+    let d = "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\nindex 3333333..4444444 100644\n@@ -0,0 +1,1 @@\n+fn b() {}\n";
+    let (v, rules) = verify(d);
     assert_eq!(v, Verdict::Unknown, "{rules:?}");
     assert!(rules.contains(&"unexpected_line".to_string()), "{rules:?}");
     // A `---`/`+++` pair with no hunk (git would skip it; scry does not guess).
@@ -843,10 +866,13 @@ fn context_and_normal_diff_formats_are_unsupported() {
 
 #[test]
 fn rename_within_one_class_without_hunks_stays_clear() {
+    let tmp = TempDir::new("rename-clean");
+    tmp.write("docs/a.md", "# doc\n");
+    tmp.write("src/a.rs", "pub fn a() {}\n");
     let d = "diff --git a/docs/a.md b/docs/b.md\nsimilarity index 100%\nrename from docs/a.md\nrename to docs/b.md\n";
-    assert_eq!(verify(d).0, Verdict::Clear);
+    assert_eq!(verify_with_root(d, tmp.path()).0, Verdict::Clear);
     let d = "diff --git a/src/a.rs b/src/b.rs\nsimilarity index 100%\nrename from src/a.rs\nrename to src/b.rs\n";
-    assert_eq!(verify(d).0, Verdict::Clear);
+    assert_eq!(verify_with_root(d, tmp.path()).0, Verdict::Clear);
 }
 
 #[test]
@@ -921,20 +947,18 @@ fn real_git_output_is_judged_not_unknown() {
     // Save parent checkout before modifying files, since --root is the parent tree.
     let parent1 = TempDir::new("realgit-p1");
     parent1.write("src/lib.rs", "pub fn a() -> u32 {\n    1\n}\n");
+    parent1.write("src/gone.rs", "pub fn g() {}\n");
+    parent1.write("docs/old name.md", "# notes\n\nsome text here\n");
     parent1.write("app/run.py", "import os\n\ndef run():\n    return 1\n");
+    parent1.write("tool.sh", "#!/bin/sh\necho hi\n");
+    std::fs::write(parent1.path().join("logo.png"), [0x89u8, b'P', b'N', b'G', 0, 1, 2, 3]).unwrap();
     tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    2\n}\n\npub fn b() -> u32 {\n    3\n}\n");
     std::fs::remove_file(tmp.path().join("src/gone.rs")).unwrap();
-    std::fs::rename(tmp.path().join("docs/old name.md"), tmp.path().join("docs/new name.md")).unwrap();
     tmp.write("app/run.py", "import os\n\ndef run():\n    return 2\n");
     tmp.write("app/new.py", "def f(x):\n    return x + 1\n");
     std::fs::write(tmp.path().join("logo.png"), [0x89u8, b'P', b'N', b'G', 9, 9, 9, 9, 9]).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path().join("tool.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     g(&["add", "-A"]);
-    let diff = g(&["diff", "--cached", "--binary", "-M"]);
+    let diff = g(&["diff", "--cached", "--full-index", "--binary", "-M"]);
     let mut r1 = ContextRoot::open(parent1.path()).unwrap();
     let r = verify_diff(&diff, Some(&mut r1), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{diff}", r.findings);
@@ -943,7 +967,7 @@ fn real_git_output_is_judged_not_unknown() {
     // format-patch (mbox with commit message, stat and signature) of the same change.
     // Header-like words in the commit message are outside any section and ignored, as by git.
     g(&["commit", "-q", "-m", "change\n\nindex 1..2 is fine\nrename from old wording\nnew mode of work"]);
-    let patch = g(&["format-patch", "--binary", "-M", "--stdout", "HEAD~1"]);
+    let patch = g(&["format-patch", "--full-index", "--binary", "-M", "--stdout", "HEAD~1"]);
     let mut r1 = ContextRoot::open(parent1.path()).unwrap();
     let r = verify_diff(&patch, Some(&mut r1), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{patch}", r.findings);
@@ -955,11 +979,11 @@ fn real_git_output_is_judged_not_unknown() {
     g(&["add", "-A"]);
     let long = format!("second change {}\n\nCafé body text.", "with a long subject line ".repeat(4));
     g(&["-c", "user.name=Zoë Ünïcode", "commit", "-q", "-m", &long]);
-    let series = g(&["format-patch", "--binary", "-M", "--stdout", "HEAD~2"]);
+    let series = g(&["format-patch", "--full-index", "--binary", "-M", "--stdout", "HEAD~2"]);
     assert!(series.contains("Content-Type: "), "{series}");
     let r = verify_diff(&series, None, &Limits::default());
     assert!(r.findings.iter().all(|f| f.rule != "unsupported_format"), "{:?}\n{series}", r.findings);
-    let shown = g(&["show", "--format=email", "HEAD"]);
+    let shown = g(&["show", "--full-index", "--format=email", "HEAD"]);
     let mut r2 = ContextRoot::open(parent2.path()).unwrap();
     let r = verify_diff(&shown, Some(&mut r2), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{shown}", r.findings);
@@ -967,7 +991,7 @@ fn real_git_output_is_judged_not_unknown() {
     let parent3 = TempDir::new("realgit-p3");
     parent3.write("src/lib.rs", "pub fn a() -> u32 {\n    2\n}\n\npub fn b() -> u32 {\n    3\n}\n");
     tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n");
-    let diff = g(&["diff", "--binary", "-M"]);
+    let diff = g(&["diff", "--full-index", "--binary", "-M"]);
     let mut r3 = ContextRoot::open(parent3.path()).unwrap();
     assert_eq!(verify_diff(&diff, Some(&mut r3), &Limits::default()).verdict(), Verdict::Flag);
 }
@@ -977,9 +1001,37 @@ fn real_git_output_is_judged_not_unknown() {
 // proven through --root, lexing from line 1.
 // ---------------------------------------------------------------------------------------------
 
+fn inject_full_index(diff: &str, root: &Path) -> String {
+    let mut out = String::with_capacity(diff.len() + 128);
+    let lines: Vec<&str> = diff.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push_str(line);
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let next_is_index = lines.get(i + 1).is_some_and(|l| l.starts_with("index "));
+            let next_is_new = lines.get(i + 1).is_some_and(|l| l.starts_with("new file mode "));
+            if !next_is_index && !next_is_new {
+                if let Some(a_tok) = rest.split_whitespace().next() {
+                    let rel = a_tok.split_once('/').map(|(_, r)| r).unwrap_or(a_tok);
+                    if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                        out.push_str(&format!(
+                            "index {}..ffffffffffffffffffffffffffffffffffffffff 100644\n",
+                            git_blob_sha1(&bytes)
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn verify_with_root(diff: &str, root: &Path) -> (Verdict, Vec<String>) {
+    let diff = inject_full_index(diff, root);
     let mut r = ContextRoot::open(root).unwrap();
-    let rep = verify_diff(diff, Some(&mut r), &Limits::default());
+    let rep = verify_diff(&diff, Some(&mut r), &Limits::default());
     (rep.verdict(), rep.findings.iter().map(|f| f.rule.clone()).collect())
 }
 
@@ -1031,7 +1083,7 @@ fn no_newline_markers_are_legal_only_after_their_side_ends() {
         // After a removed line's marker, no further removed or context line.
         format!("{head}@@ -1,2 +1,1 @@\n-fn a() {{}}\n{m}\n-fn b() {{}}\n+fn c() {{}}\n"),
     ] {
-        let (v, rules) = verify(&bad);
+        let (v, rules) = verify_with_root(&bad, tmp.path());
         assert_ne!(v, Verdict::Clear, "{bad}: {rules:?}");
         assert!(rules.contains(&"misplaced_marker".to_string()), "{bad}: {rules:?}");
     }

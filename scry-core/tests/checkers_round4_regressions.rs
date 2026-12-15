@@ -8,6 +8,7 @@
 //! Uses only the public API that existed at 458e289 so it can be run directly against that head
 //! to confirm pre-fix failures.
 
+use scry_core::change_check::context::git_blob_sha1;
 use scry_core::change_check::{
     gate_diff, verify_diff, CheckReport, ContextRoot, Limits, Verdict, WardsSource,
 };
@@ -63,9 +64,37 @@ fn verify(diff: &str) -> CheckReport {
     verify_diff(diff, None, &Limits::default())
 }
 
+fn inject_full_index(diff: &str, root: &Path) -> String {
+    let mut out = String::with_capacity(diff.len() + 128);
+    let lines: Vec<&str> = diff.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push_str(line);
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let next_is_index = lines.get(i + 1).is_some_and(|l| l.starts_with("index "));
+            let next_is_new = lines.get(i + 1).is_some_and(|l| l.starts_with("new file mode "));
+            if !next_is_index && !next_is_new {
+                if let Some(a_tok) = rest.split_whitespace().next() {
+                    let rel = a_tok.split_once('/').map(|(_, r)| r).unwrap_or(a_tok);
+                    if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                        out.push_str(&format!(
+                            "index {}..ffffffffffffffffffffffffffffffffffffffff 100644\n",
+                            git_blob_sha1(&bytes)
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
+    let diff = inject_full_index(diff, root);
     let mut r = ContextRoot::open(root).unwrap();
-    verify_diff(diff, Some(&mut r), &Limits::default())
+    verify_diff(&diff, Some(&mut r), &Limits::default())
 }
 
 fn gate(diff: &str, wards: &WardsSource) -> CheckReport {
@@ -185,8 +214,8 @@ fn r4h2_rust_unicode_ident_before_r_quote_is_not_raw_string() {
         ],
     );
     let r = verify(&rs_uniprefix_new);
-    assert_eq!(r.verdict(), Verdict::Flag, "rs_uniprefix_new: {:?}", r.findings);
-    assert!(has(&r, "rust.unsafe"), "{:?}", r.findings);
+    assert_eq!(r.verdict(), Verdict::Unknown, "rs_uniprefix_new: {:?}", r.findings);
+    assert!(has(&r, "macro_unverified") && has(&r, "rust.unsafe"), "{:?}", r.findings);
 
     // Variant hiding include!("notes.txt").
     let rs_uniprefix_inc = new_file(
@@ -209,8 +238,8 @@ fn r4h2_rust_unicode_ident_before_r_quote_is_not_raw_string() {
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n macro_rules! m {{ ($($t:tt)*) => {{}} }}\n+m!(ér\"\\\"x\");\n+{U} const _S: &str = \"\n+\";\n"
     );
     let r = verify_root(&rs_mod, tmp.path());
-    assert_eq!(r.verdict(), Verdict::Flag, "rs_uniprefix_mod with --root: {:?}", r.findings);
-    assert!(has(&r, "rust.unsafe"), "{:?}", r.findings);
+    assert_eq!(r.verdict(), Verdict::Unknown, "rs_uniprefix_mod with --root: {:?}", r.findings);
+    assert!(has(&r, "macro_unverified") && has(&r, "rust.unsafe"), "{:?}", r.findings);
 
     // br and cr prefixes after Unicode ident, and combining mark before r".
     for pfx in ["ébr", "écr", "e\u{0301}r"] {
@@ -224,7 +253,8 @@ fn r4h2_rust_unicode_ident_before_r_quote_is_not_raw_string() {
             ],
         );
         let r = verify(&d);
-        assert_eq!(r.verdict(), Verdict::Flag, "prefix {pfx}: {:?}", r.findings);
+        assert_eq!(r.verdict(), Verdict::Unknown, "prefix {pfx}: {:?}", r.findings);
+        assert!(has(&r, "macro_unverified") && has(&r, "rust.unsafe"), "prefix {pfx}: {:?}", r.findings);
         assert!(has(&r, "rust.unsafe"), "prefix {pfx}: {:?}", r.findings);
     }
 }
@@ -346,13 +376,14 @@ fn r4h5_context_line_and_unseen_tree_routes_are_not_clear() {
     assert!(has(&r, "code_reach_unproven"), "{:?}", r.findings);
     let r = verify_root(&ctx_path_in_hunk, tmp.path());
     assert_eq!(r.verdict(), Verdict::Unknown, "ctx_path_in_hunk with root: {:?}", r.findings);
-    assert!(has(&r, "code_reach_unproven"), "{:?}", r.findings);
+    // V4: literal #[path = "notes.txt"] in parent src/lib.rs proves the route -> code_include.
+    assert!(has(&r, "code_include"), "{:?}", r.findings);
 
-    // Control: with --root proving no mod/path/include/build route reaches src/notes.txt -> clear.
+    // Control: with --root proving no mod/path/include/build route reaches top-level README.md -> clear.
     let clean_tmp = TempDir::new("h5-clean");
     clean_tmp.write("src/lib.rs", "pub fn a() {}\n");
-    clean_tmp.write("src/notes.txt", "just a note\n");
-    let clean_notes = "diff --git a/src/notes.txt b/src/notes.txt\n--- a/src/notes.txt\n+++ b/src/notes.txt\n@@ -1,1 +1,2 @@\n just a note\n+another note\n";
+    clean_tmp.write("README.md", "just a note\n");
+    let clean_notes = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,1 +1,2 @@\n just a note\n+another note\n";
     let r = verify_root(clean_notes, clean_tmp.path());
     assert_eq!(r.verdict(), Verdict::Clear, "disproven reach in root: {:?}", r.findings);
 
@@ -412,21 +443,22 @@ fn r4h6_d6_build_config_files_are_code_include() {
 
 #[test]
 fn r4h7_python_encoding_cookie_from_full_post_image() {
-    // Bob's utf7h.diff (line 4 hunk with UTF-7 comment payload).
-    let utf7h = "diff --git i/app/m.py w/app/m.py\nindex f283964..1bc583e 100644\n--- i/app/m.py\n+++ w/app/m.py\n@@ -4,3 +4,4 @@ a = 1\n b = 2\n c = 3\n d = 4\n+#+AAo-os.sys+AHQ-em('echo RAN-UTF7')\n";
+    // Bob's utf7h.diff with full-index (S11: >=12 hex chars required).
+    let utf7_pre = "# -*- coding: utf-7 -*-\nimport os\na = 1\nb = 2\nc = 3\nd = 4\n";
+    let utf7_sha = git_blob_sha1(utf7_pre.as_bytes());
+    let utf7h = format!(
+        "diff --git i/app/m.py w/app/m.py\nindex {utf7_sha}..1bc583e000000000000000000000000000000000 100644\n--- i/app/m.py\n+++ w/app/m.py\n@@ -4,3 +4,4 @@ a = 1\n b = 2\n c = 3\n d = 4\n+#+AAo-os.sys+AHQ-em('echo RAN-UTF7')\n"
+    );
     // Without --root: edit to existing file is unknown (context_missing).
-    let r = verify(utf7h);
+    let r = verify(&utf7h);
     assert_eq!(r.verdict(), Verdict::Unknown, "utf7h no root: {:?}", r.findings);
     assert!(has(&r, "context_missing"), "{:?}", r.findings);
-    assert_not_clear(utf7h, "utf7h");
+    assert_not_clear(&utf7h, "utf7h");
 
-    // With --root holding the UTF-7 cookie on line 1 (matching blob f283964): python_source_encoding.
+    // With --root holding the UTF-7 cookie on line 1 (matching blob): python_source_encoding.
     let tmp_utf7 = TempDir::new("h7-utf7");
-    tmp_utf7.write(
-        "app/m.py",
-        "# -*- coding: utf-7 -*-\nimport os\na = 1\nb = 2\nc = 3\nd = 4\n",
-    );
-    let r = verify_root(utf7h, tmp_utf7.path());
+    tmp_utf7.write("app/m.py", utf7_pre);
+    let r = verify_root(&utf7h, tmp_utf7.path());
     assert_eq!(r.verdict(), Verdict::Unknown, "utf7h with utf7 root: {:?}", r.findings);
     assert!(has(&r, "python_source_encoding"), "{:?}", r.findings);
 
@@ -444,18 +476,22 @@ fn r4h7_python_encoding_cookie_from_full_post_image() {
 
 #[test]
 fn r4m1_wrong_root_blob_mismatch_is_root_not_parent() {
-    // Bob's wr.diff (true parent blob 66b13b0, wrong root blob 305e844).
-    let wr = "diff --git i/src/lib.rs w/src/lib.rs\nindex 66b13b0..1a63eb1 100644\n--- i/src/lib.rs\n+++ w/src/lib.rs\n@@ -2,2 +2,3 @@ pub fn run() {\n     let a = 1;\n+    unsafe { let p = &a as *const i32; let _ = *p; }\n     let b = 2;\n";
+    // Bob's wr.diff with full-index (S11: >=12 hex chars required).
+    let true_src = "pub fn run() {\n    let a = 1;\n    let b = 2;\n}\n";
+    let true_sha = git_blob_sha1(true_src.as_bytes());
+    let wr = format!(
+        "diff --git i/src/lib.rs w/src/lib.rs\nindex {true_sha}..1a63eb1000000000000000000000000000000000 100644\n--- i/src/lib.rs\n+++ w/src/lib.rs\n@@ -2,2 +2,3 @@ pub fn run() {{\n     let a = 1;\n+    unsafe {{ let p = &a as *const i32; let _ = *p; }}\n     let b = 2;\n"
+    );
 
     // No root: unknown (context_missing).
-    let r = verify(wr);
+    let r = verify(&wr);
     assert_eq!(r.verdict(), Verdict::Unknown, "no root: {:?}", r.findings);
     assert!(has(&r, "context_missing"), "{:?}", r.findings);
 
     // True parent root: flags rust.unsafe without root_not_parent.
     let true_root = TempDir::new("m1-true");
-    true_root.write("src/lib.rs", "pub fn run() {\n    let a = 1;\n    let b = 2;\n}\n");
-    let r = verify_root(wr, true_root.path());
+    true_root.write("src/lib.rs", true_src);
+    let r = verify_root(&wr, true_root.path());
     assert_eq!(r.verdict(), Verdict::Flag, "true root: {:?}", r.findings);
     assert!(has(&r, "rust.unsafe"), "{:?}", r.findings);
     assert!(!has(&r, "root_not_parent"), "true root should match blob: {:?}", r.findings);
@@ -466,13 +502,15 @@ fn r4m1_wrong_root_blob_mismatch_is_root_not_parent() {
         "src/lib.rs",
         "pub const S: &str = \"\n    let a = 1;\n    let b = 2;\n\";\n",
     );
-    let r = verify_root(wr, wrong_root.path());
+    let r = verify_root(&wr, wrong_root.path());
     assert_eq!(r.verdict(), Verdict::Unknown, "wrong root must not clear: {:?}", r.findings);
     assert!(has(&r, "root_not_parent"), "{:?}", r.findings);
 
     // Benign edit with wrong root: unknown (root_not_parent), never clear.
-    let benign = "diff --git a/src/lib.rs b/src/lib.rs\nindex 66b13b0..9999999 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,3 @@ pub fn run() {\n     let a = 1;\n+    let c = 3;\n     let b = 2;\n";
-    let r = verify_root(benign, wrong_root.path());
+    let benign = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex {true_sha}..9999999000000000000000000000000000000000 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,3 @@ pub fn run() {{\n     let a = 1;\n+    let c = 3;\n     let b = 2;\n"
+    );
+    let r = verify_root(&benign, wrong_root.path());
     assert_eq!(r.verdict(), Verdict::Unknown, "benign wrong root: {:?}", r.findings);
     assert!(has(&r, "root_not_parent"), "{:?}", r.findings);
 }

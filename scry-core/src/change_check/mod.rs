@@ -19,7 +19,7 @@ pub mod rules;
 pub mod ts_scan;
 pub mod verify;
 
-pub use context::{safe_rel_path, ContextRoot, ReadOutcome};
+pub use context::{safe_rel_path, ContextOpenError, ContextRoot, ReadBytesOutcome, ReadOutcome};
 pub use contract::{
     safe_label, safe_text, CheckReport, Finding, FindingKind, FindingSink, Verdict, EXIT_USAGE,
     MAX_FINDINGS,

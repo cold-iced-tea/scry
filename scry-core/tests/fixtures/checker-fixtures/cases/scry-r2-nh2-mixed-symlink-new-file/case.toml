@@ -3,9 +3,16 @@ checker = "scry"
 round = 2
 finding = "N-H2"
 source_report = "stage3-scry-pr7-r2.md"
-checkers = ["summonr", "scry", "leyline"]
+applies_to = ["summonr", "scry", "leyline"]
+structural = true
 allowed_verdicts = ["flag", "unknown"]
-expected_reason = "header_conflict"
+checker_local_reason = "header_conflict"
 applier = "git"
 reconstructed = false
 description = "Conflicting new file mode 100644 and index 120000 tricks parser into Inert symlink while git writes regular file."
+
+[expect.rooted]
+verdicts = ["flag", "unknown"]
+
+[expect.rootless]
+verdicts = ["flag", "unknown"]

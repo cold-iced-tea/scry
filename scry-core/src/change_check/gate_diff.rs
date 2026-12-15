@@ -22,8 +22,8 @@ use super::diff::{
 use super::git_check::{cross_check, git_version};
 use super::ts_scan::rust_file_routes;
 use super::verify::{
-    all_binary_assets, changes_code_route, is_gate_file, transfer_post_image,
-    verified_post_image_checked, PostImage,
+    all_binary_assets, changes_code_route, check_noncode_reach, is_gate_file, section_classes,
+    transfer_post_image, verified_post_image_checked, FileClass, PostImage, ReachOutcome,
 };
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
@@ -213,8 +213,9 @@ fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
 /// include target counts as scanned: a scope can exclude it.
 fn code_route_findings(
     cfg: &WardConfig,
+    parsed: &super::diff::ParsedDiff,
     file: &FileDiff,
-    root: Option<&mut ContextRoot>,
+    mut root: Option<&mut ContextRoot>,
     deadline: &Deadline,
     out: &mut FindingSink,
 ) {
@@ -222,6 +223,15 @@ fn code_route_findings(
         return;
     }
     let path = normalize_rel_path(file.path());
+    if file.gitlink {
+        out.push(Finding::abstain(
+            &path,
+            0,
+            "code_include",
+            "submodule pointer (gitlink) change points to unscanned code (S10)",
+        ));
+        return;
+    }
     if changes_code_route(file) {
         out.push(Finding::abstain(
             &path,
@@ -229,6 +239,64 @@ fn code_route_findings(
             "code_include",
             "change touches a build configuration file (D6)",
         ));
+    }
+    let classes = section_classes(file);
+    let has_code = classes.iter().any(|c| matches!(c, FileClass::Code(_)));
+    let file_touched = !file.is_deleted()
+        && (file.has_additions()
+            || file.transfer.is_some()
+            || file.binary
+            || file.hunks.iter().any(|h| !h.lines.is_empty()));
+    if file_touched && !changes_code_route(file) && !has_code {
+        let starts_with_shebang = file.added_lines().next().is_some_and(|l| {
+            l.new_no == 1
+                && l.text
+                    .strip_prefix('\u{feff}')
+                    .unwrap_or(&l.text)
+                    .starts_with("#!")
+        });
+        if file.executable || starts_with_shebang {
+            out.push(Finding::abstain(
+                &path,
+                1,
+                "parse_error",
+                "executable or shebang non-code file cannot be verified (S1)",
+            ));
+        }
+        let reach_targets: Vec<&str> = file.all_names();
+        if !reach_targets.is_empty() {
+            let mut outcome = ReachOutcome::Disproven;
+            match root.as_deref_mut() {
+                Some(r) => {
+                    for t in &reach_targets {
+                        match check_noncode_reach(t, parsed, r, deadline) {
+                            ReachOutcome::ProvenRoute => {
+                                outcome = ReachOutcome::ProvenRoute;
+                                break;
+                            }
+                            ReachOutcome::Unproven => outcome = ReachOutcome::Unproven,
+                            ReachOutcome::Disproven => {}
+                        }
+                    }
+                }
+                None => outcome = ReachOutcome::Unproven,
+            }
+            match outcome {
+                ReachOutcome::ProvenRoute => out.push(Finding::abstain(
+                    &path,
+                    0,
+                    "code_include",
+                    "non-code file is reached by a literal #[path] or include*! route in the parent tree (V4)",
+                )),
+                ReachOutcome::Unproven => out.push(Finding::abstain(
+                    &path,
+                    0,
+                    "code_reach_unproven",
+                    "non-code file added or changed; cannot prove no Rust or Python route reaches it (S9)",
+                )),
+                ReachOutcome::Disproven => {}
+            }
+        }
     }
     if !file
         .all_names()
@@ -259,6 +327,12 @@ fn code_route_findings(
             0,
             "root_not_parent",
             "the --root file's git blob id does not match the diff's index <old> hash",
+        )),
+        PostImage::NewFileHunkShape => out.push(Finding::abstain(
+            &path,
+            0,
+            "new_file_hunk_shape",
+            "new file diff must have a single -0,0 +1,N hunk (D2)",
         )),
         PostImage::PatchDoesNotApply => out.push(Finding::abstain(
             &path,
@@ -417,7 +491,7 @@ pub fn gate_diff(
             ));
         }
         if let Some(cfg) = &ward_cfg {
-            code_route_findings(cfg, file, root.as_deref_mut(), &deadline, &mut out);
+            code_route_findings(cfg, &parsed, file, root.as_deref_mut(), &deadline, &mut out);
             if transfer_needs_scan(cfg, file) {
                 match transfer_post_image(file, root.as_deref_mut()) {
                     Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),
@@ -441,7 +515,9 @@ pub fn gate_diff(
                     "root_not_parent",
                     "the --root file's git blob id does not match the diff's index <old> hash; ignoring --root",
                 )),
-                PostImage::ContextMissing | PostImage::PatchDoesNotApply => out.push(Finding::abstain(
+                PostImage::ContextMissing
+                | PostImage::NewFileHunkShape
+                | PostImage::PatchDoesNotApply => out.push(Finding::abstain(
                     &path,
                     0,
                     "manifest_context_unavailable",

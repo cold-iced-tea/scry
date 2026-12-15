@@ -313,6 +313,8 @@ pub struct FileDiff {
     pub gitlink: bool,
     /// The section carries a binary payload or a `Binary files ... differ` line.
     pub binary: bool,
+    /// Any mode header in this section sets executable bits (e.g. `100755`).
+    pub executable: bool,
     pub transfer: Option<Transfer>,
     pub hunks: Vec<Hunk>,
     pub anomalies: Vec<Anomaly>,
@@ -1261,6 +1263,9 @@ impl Parser {
                     f.index_blobs = Some((old_hex, new_hex));
                     if let Some(m) = mode_opt {
                         f.mode_types.push(m & 0o170000);
+                        if m == 0o100755 {
+                            f.executable = true;
+                        }
                     }
                 }
                 None => ok = false,
@@ -1300,7 +1305,12 @@ impl Parser {
         }
         if let Some(m) = mode {
             match parse_mode(m) {
-                Some(m) => f.mode_types.push(m & 0o170000),
+                Some(m) => {
+                    f.mode_types.push(m & 0o170000);
+                    if m == 0o100755 {
+                        f.executable = true;
+                    }
+                }
                 None => ok = false,
             }
         }

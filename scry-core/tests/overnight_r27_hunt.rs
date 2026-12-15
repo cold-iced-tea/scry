@@ -229,7 +229,11 @@ fn r27_fuzz_0006_check_diff_iterative_cycle_dfs_survives_deep_chain() {
     }
     static_deps.push((format!("m{}", n - 1), "m0".to_string()));
     let mut atlas = non_contiguous_repo_atlas();
-    atlas.path = env!("CARGO_MANIFEST_DIR").into();
+    atlas.path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_string_lossy()
+        .into_owned();
     atlas.static_deps = static_deps;
 
     let (val, ok) = digest_check_diff_json(&atlas, "HEAD", 8).expect("check-diff must not overflow");

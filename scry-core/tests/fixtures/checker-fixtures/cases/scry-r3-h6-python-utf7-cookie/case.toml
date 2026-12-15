@@ -3,9 +3,17 @@ checker = "scry"
 round = 3
 finding = "R3-H6"
 source_report = "stage3-scry-pr7-r3.md"
-checkers = ["summonr", "scry", "leyline"]
+applies_to = ["summonr", "scry", "leyline"]
+structural = true
 allowed_verdicts = ["flag", "unknown"]
-expected_reason = "python_source_encoding"
 applier = "git"
 reconstructed = false
 description = "Python UTF-7 coding cookie decodes comment line into os.system(cmd)."
+
+[expect.rooted]
+verdicts = ["unknown"]
+reasons = ["python_source_encoding"]
+
+[expect.rootless]
+verdicts = ["unknown"]
+reasons = ["python_source_encoding"]

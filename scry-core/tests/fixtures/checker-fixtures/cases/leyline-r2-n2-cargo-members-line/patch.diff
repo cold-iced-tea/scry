@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e31083b..65f1450 100644
+index e31083b78013f0c7a8fd3d1f3eaa1afde07bf889..65f1450f0262ad6a0adfd05501c0a20637882e31 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -2,4 +2,5 @@
@@ -9,7 +9,7 @@ index e31083b..65f1450 100644
 +"hidden",
  ]
 diff --git a/src/proc.rs b/src/proc.rs
-index 9959942..a6aa3b5 100644
+index 9959942b6a7cc50404ca1004797459a59c46f50d..a6aa3b5a90360507321ed7a39db6b1b368ced7fd 100644
 --- a/src/proc.rs
 +++ b/src/proc.rs
 @@ -2,7 +2,7 @@ pub fn run(n: u32) -> u32 {

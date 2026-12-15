@@ -1,6 +1,6 @@
 diff --git a/src/lib.rs b/src/lib.rs
 new file mode 100644
-index 0000000..0df3761
+index 0000000000000000000000000000000000000000..0df37619f374466b9be0feffc194450441ff0f72
 --- /dev/null
 +++ b/src/lib.rs
 @@ -0,0 +1,5 @@
