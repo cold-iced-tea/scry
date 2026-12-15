@@ -1,5 +1,6 @@
 pub mod actuarial;
 pub mod boundary;
+pub mod change_check;
 pub mod chassis;
 pub mod cloister;
 pub mod color;

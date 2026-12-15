@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(crate) const VERSION: &str = concat!("scry ", env!("CARGO_PKG_VERSION"));
-pub(crate) const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
+pub(crate) const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH] | verify --diff FILE [--root DIR] | gate-diff --diff FILE [--root DIR] [--wards FILE]>";
 
 pub(crate) const HELP_MAIN: &str = concat!(
     "scry ",
@@ -36,6 +36,8 @@ HEADLESS COMMANDS (no display required):\n\
     dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
     query          Run counterfactual queries (e.g. `query blast-radius`)\n\
     watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
+    verify         Score a unified diff with built-in hazard rules (clear=0 | flag=1 | unknown=3)\n\
+    gate-diff      Apply the check-diff hard gates to a unified diff (clear=0 | flag=1 | unknown=3)\n\
     help           Print help for scry or a subcommand\n\
 \n\
 INTERACTIVE GUI COMMANDS (requires WAYLAND_DISPLAY or DISPLAY):\n\
@@ -333,6 +335,8 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 "lean" => Ok(CliMode::Help(HELP_LEAN)),
                 "raft" => Ok(CliMode::Help(HELP_RAFT)),
                 "siege" => Ok(CliMode::Help(HELP_SIEGE)),
+                "verify" => Ok(CliMode::Help(scry_core::change_check::entry::HELP_VERIFY)),
+                "gate-diff" => Ok(CliMode::Help(scry_core::change_check::entry::HELP_GATE_DIFF)),
                 _ => Err(USAGE.to_string()),
             },
             _ => Err(USAGE.to_string()),

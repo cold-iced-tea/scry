@@ -2,7 +2,7 @@ use super::{git_show_head, normalize_rel_path, ForbiddenPatternRule};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub(super) fn crate_matches(
+pub(crate) fn crate_matches(
     rule_crate: &str,
     mod_key: &str,
     mod_to_pkg: &HashMap<String, String>,
@@ -18,7 +18,7 @@ pub(super) fn crate_matches(
     false
 }
 
-pub(super) fn format_pattern_label(rule: &ForbiddenPatternRule) -> String {
+pub(crate) fn format_pattern_label(rule: &ForbiddenPatternRule) -> String {
     match (&rule.contains, rule.contains_all.is_empty()) {
         (Some(c), true) => c.clone(),
         (None, false) => rule.contains_all.join("*"),
@@ -27,7 +27,7 @@ pub(super) fn format_pattern_label(rule: &ForbiddenPatternRule) -> String {
     }
 }
 
-pub(super) fn statement_matches_pattern(canon_stmt: &str, rule: &ForbiddenPatternRule) -> bool {
+pub(crate) fn statement_matches_pattern(canon_stmt: &str, rule: &ForbiddenPatternRule) -> bool {
     if let Some(ref c) = rule.contains {
         let nc = canonicalize_rust_code(c);
         if !canon_stmt.contains(&nc) {
@@ -48,7 +48,7 @@ pub(super) fn statement_matches_pattern(canon_stmt: &str, rule: &ForbiddenPatter
     true
 }
 
-pub(super) fn line_matches_pattern(norm_line: &str, rule: &ForbiddenPatternRule) -> bool {
+pub(crate) fn line_matches_pattern(norm_line: &str, rule: &ForbiddenPatternRule) -> bool {
     if let Some(ref c) = rule.contains {
         let nc = collapse_ascii_ws(c);
         if !norm_line.contains(&nc) {
@@ -69,7 +69,7 @@ pub(super) fn line_matches_pattern(norm_line: &str, rule: &ForbiddenPatternRule)
     true
 }
 
-pub(super) fn collapse_ascii_ws(s: &str) -> String {
+pub(crate) fn collapse_ascii_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = true;
     for ch in s.chars() {
@@ -91,12 +91,13 @@ pub(super) fn collapse_ascii_ws(s: &str) -> String {
 
 /// Canonicalize whitespace and delimiters in a comment-stripped Rust statement/pattern so that
 /// multiline `use foo::\n *;`, `use foo :: { * };`, and `pub use foo::{*};` normalize cleanly.
-pub(super) fn canonicalize_rust_code(s: &str) -> String {
+pub(crate) fn canonicalize_rust_code(s: &str) -> String {
     let mut out = collapse_ascii_ws(s);
     loop {
         let next = out
             .replace(" ::", "::")
             .replace(":: ", "::")
+            .replace(" {", "{")
             .replace("{ ", "{")
             .replace(" }", "}")
             .replace(" ,", ",")
@@ -372,7 +373,7 @@ fn try_consume_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
 
 /// Strip `//` line comments and `/* ... */` block comments outside normal and raw string literals,
 /// preserving newline positions so reported line numbers remain exact.
-pub(super) fn strip_rust_like_comments(src: &str) -> String {
+pub(crate) fn strip_rust_like_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;

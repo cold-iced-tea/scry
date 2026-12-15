@@ -24,7 +24,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 const VERSION: &str = concat!("scry-cli ", env!("CARGO_PKG_VERSION"), " (headless)");
-const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | pierce [PATH] --source MOD --target MOD [--kind ward|crate|trust_domain|repo] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | pierce [PATH] --vows WARDS_FILE [--vow ID] [--commits N] [--format json] | pierce --before TRACE_A --after TRACE_B [--max-nodes N] [--format json] | fathom [PATH] --source MOD [--direction reverse|forward|both] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | watch [--threshold F] [--sock PATH]]";
+const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | pierce [PATH] --source MOD --target MOD [--kind ward|crate|trust_domain|repo] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | pierce [PATH] --vows WARDS_FILE [--vow ID] [--commits N] [--format json] | pierce --before TRACE_A --after TRACE_B [--max-nodes N] [--format json] | fathom [PATH] --source MOD [--direction reverse|forward|both] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | watch [--threshold F] [--sock PATH] | verify --diff FILE [--root DIR] | gate-diff --diff FILE [--root DIR] [--wards FILE]]";
 
 const HELP_MAIN: &str = concat!(
     "scry-cli ",
@@ -42,6 +42,8 @@ COMMANDS:\n\
     dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
     query          Run counterfactual queries (e.g. `query blast-radius`)\n\
     watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
+    verify         Score a unified diff with built-in hazard rules (clear=0 | flag=1 | unknown=3)\n\
+    gate-diff      Apply the check-diff hard gates to a unified diff (clear=0 | flag=1 | unknown=3)\n\
     help           Print help for scry-cli or a subcommand\n\
 \n\
 OPTIONS:\n\
@@ -947,6 +949,8 @@ fn dispatch(args: &[String]) -> Result<(String, i32), String> {
                 "query" => Ok((HELP_QUERY.to_string(), 0)),
                 "dom" | "digest" => Ok((HELP_DOM.to_string(), 0)),
                 "watch" => Ok((HELP_WATCH.to_string(), 0)),
+                "verify" => Ok((scry_core::change_check::entry::HELP_VERIFY.to_string(), 0)),
+                "gate-diff" => Ok((scry_core::change_check::entry::HELP_GATE_DIFF.to_string(), 0)),
                 _ => Err(USAGE.to_string()),
             },
             _ => Err(USAGE.to_string()),
@@ -1207,6 +1211,33 @@ fn dispatch(args: &[String]) -> Result<(String, i32), String> {
     }
 }
 
+/// `verify` / `gate-diff`: the shared diff-checker contract (stdout is one JSON object).
+fn run_change_check(args: &[String]) -> Option<scry_core::change_check::CliOutput> {
+    let (first, rest) = args.split_first()?;
+    if !scry_core::change_check::CHANGE_CHECK_COMMANDS.contains(&first.as_str()) {
+        return None;
+    }
+    Some(scry_core::change_check::run_change_check_cli(first, rest))
+}
+
+fn emit_change_check(out: &scry_core::change_check::CliOutput) {
+    if !out.stderr.is_empty() {
+        let _ = writeln!(std::io::stderr(), "{}", out.stderr);
+    }
+    if !out.stdout.is_empty() {
+        if let Err(e) = write_stdout_line(&out.stdout) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                let _ = writeln!(std::io::stderr(), "scry-cli: failed writing stdout: {e}");
+            }
+            // The verdict could not be delivered: never let a lost `clear` look like success.
+            std::process::exit(if out.exit_code == 0 { 3 } else { out.exit_code });
+        }
+    }
+    if out.exit_code != 0 {
+        std::process::exit(out.exit_code);
+    }
+}
+
 fn write_stdout_line(text: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     writeln!(out, "{text}")?;
@@ -1236,6 +1267,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(out) = run_change_check(&raw_args) {
+        emit_change_check(&out);
+        return;
+    }
     match dispatch(&raw_args) {
         Ok((out, exit_code)) => {
             if !out.is_empty() {

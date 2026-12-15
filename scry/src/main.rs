@@ -92,6 +92,24 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Headless diff checkers (`scry verify --diff`, `scry gate-diff --diff`): shared contract.
+    if let Some((first, rest)) = raw_args.split_first() {
+        if scry_core::change_check::CHANGE_CHECK_COMMANDS.contains(&first.as_str()) {
+            let out = scry_core::change_check::run_change_check_cli(first, rest);
+            if !out.stderr.is_empty() {
+                let _ = writeln!(std::io::stderr(), "{}", out.stderr);
+            }
+            if !out.stdout.is_empty() {
+                if let Err(e) = write_stdout_line(&out.stdout) {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        let _ = writeln!(std::io::stderr(), "scry: failed writing stdout: {e}");
+                    }
+                    std::process::exit(if out.exit_code == 0 { 3 } else { out.exit_code });
+                }
+            }
+            std::process::exit(out.exit_code);
+        }
+    }
     let mode = match parse_cli(&raw_args) {
         Ok(m) => m,
         Err(usage) => {
