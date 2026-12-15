@@ -25,7 +25,7 @@ fn run(g: &Gate, cap: usize, binary: bool) -> Result<Report, String> {
         symbolic: false,
     };
     if cap > 0 {
-        let root = g.evaluate(&vec![GAP; n]);
+        let root = g.evaluate(&vec![GAP; n])?;
         r.sweeps = 1;
         if root.yes != 0 || root.no != 0 {
             r.counts[usize::from(root.no != 0)] = radix.pow(n as u32);
@@ -95,7 +95,7 @@ fn run(g: &Gate, cap: usize, binary: bool) -> Result<Report, String> {
                 }
             }
         }
-        let result = g.evaluate(&pins);
+        let result = g.evaluate(&pins)?;
         r.sweeps += 1;
         for (lane, p) in children.into_iter().enumerate() {
             let bit = 1u64 << lane;

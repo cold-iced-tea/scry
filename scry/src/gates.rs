@@ -1,11 +1,11 @@
 use scry_core::{
-    gate::{crystallize_strand_to_gate, diff_gates, Gate},
+    gate::{crystallize_strand_to_gate, diff_gates, verify_gate_against_strand, Gate},
     ste,
 };
 use serde_json::{json, Value};
 use std::fs;
 const USAGE: &str =
-    "usage: scry crystallize TRACE --out FILE | verify FILE [--exhaustive] | diff BEFORE AFTER";
+    "usage: scry crystallize TRACE --out FILE | verify FILE [--exhaustive] [--against TRACE] | diff BEFORE AFTER";
 fn load(path: &str) -> Result<Gate, String> {
     Gate::parse(&fs::read(path).map_err(|e| e.to_string())?)
 }
@@ -34,16 +34,53 @@ pub fn run(args: &[String]) -> Result<Value, String> {
              "pins":g.pins.len(),
              "statements":g.statements.len()}))
         }
-        ["verify", file] | ["verify", file, "--exhaustive"] => {
+        ["verify", file, rest @ ..] => {
+            let mut requested_exhaustive = false;
+            let mut against: Option<&str> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--exhaustive" if !requested_exhaustive => {
+                        requested_exhaustive = true;
+                        i += 1;
+                    }
+                    "--against" if against.is_none() => {
+                        let Some(&trace) = rest.get(i + 1) else {
+                            return Err(USAGE.into());
+                        };
+                        against = Some(trace);
+                        i += 2;
+                    }
+                    _ => return Err(USAGE.into()),
+                }
+            }
             let g = load(file)?;
-            let r = ste::verify(&g, if args.len() == 3 { 4096 } else { 0 })?;
+            if let Some(trace) = against {
+                let raw = fs::read_to_string(trace).map_err(|e| e.to_string())?;
+                let p = scry_core::parse_scry_trace_json("policy", &raw)?;
+                verify_gate_against_strand(&g, &p)?;
+            }
+            let r = ste::verify(&g, if requested_exhaustive { 4096 } else { 0 })?;
+            let fell_back_to_symbolic = requested_exhaustive && r.symbolic;
+            if fell_back_to_symbolic {
+                eprintln!(
+                    "note: --exhaustive exceeded sweep budget ({} sweeps); fell back to symbolic decision-diagram counting",
+                    r.sweeps
+                );
+            }
             Ok(json!({
+             "format":g.format,
              "gate_hash":g.gate_hash,
+             "provenance":g.provenance,
+             "verified_against_trace": against.is_some(),
              "worlds":number(r.counts.iter().sum()),
              "outcomes":labels,
              "counts":r.counts.map(number),
              "sweeps":r.sweeps,
              "symbolic":r.symbolic,
+             "mode": if r.symbolic { "symbolic" } else { "exhaustive" },
+             "requested_exhaustive": requested_exhaustive,
+             "fell_back_to_symbolic": fell_back_to_symbolic,
              "redundant_pins":g.redundant()?,
              "unlatched_hazards":g.hazards(),
              "conflict_reachable":r.counts[3]!=0}))

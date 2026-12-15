@@ -4421,6 +4421,7 @@ dependencies = [
 name = "scry-core"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
  "serde",
  "serde_json",
 ]

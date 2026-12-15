@@ -163,6 +163,25 @@ impl DdArena {
         self.cache.insert(key, r);
         r
     }
+    /// Returns one satisfying variable assignment for a non-zero BDD, or `None`
+    /// if `i == 0`. Unmentioned variables may take any value (default `false`).
+    pub fn witness(&self, mut i: Id) -> Option<Vec<(u32, bool)>> {
+        if i == 0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        while i >= 2 {
+            let n = self.node(i);
+            if n.lo != 0 {
+                out.push((n.var, false));
+                i = n.lo;
+            } else {
+                out.push((n.var, true));
+                i = n.hi;
+            }
+        }
+        Some(out)
+    }
     // Integrate validity by taking exactly 00, 01 and 10 at each pin.
     pub fn count(&self, i: Id, pins: usize) -> Result<u128, String> {
         self.check()?;
