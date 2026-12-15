@@ -112,6 +112,8 @@ pub struct CheckReport {
     pub timing_ms: u64,
     /// Version of the `git` used for the cross-check (`None` when it did not run).
     pub git_version: Option<String>,
+    /// R35: verified 40-hex parent tree SHA-1 (from `--root-manifest` or git `HEAD`).
+    pub parent_tree: Option<String>,
 }
 
 impl CheckReport {
@@ -127,6 +129,7 @@ impl CheckReport {
             omitted: 0,
             timing_ms: 0,
             git_version: None,
+            parent_tree: None,
         }
     }
 
@@ -237,6 +240,7 @@ impl CheckReport {
             "rule_hits": rule_hits,
             "timing_ms": self.timing_ms,
             "git_version": self.git_version,
+            "parent_tree": self.parent_tree,
         })
     }
 

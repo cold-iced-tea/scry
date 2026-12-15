@@ -20,7 +20,7 @@ pub const HELP_VERIFY: &str = "\
 scry verify --diff — score a code change with scry's built-in hazard rules
 
 USAGE:
-    scry verify --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>]
+    scry verify --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>] [--parent-tree <OID>]
 
 Reads a unified diff as data and applies the built-in Rust and Python hazard rules to the
 added lines. A change that adds a scry-gate file is unknown (gate_verifier_unavailable).
@@ -39,7 +39,7 @@ pub const HELP_GATE_DIFF: &str = "\
 scry gate-diff --diff — the dom check-diff hard gates applied to a diff
 
 USAGE:
-    scry gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>] [--wards <FILE>]
+    scry gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>] [--parent-tree <OID>] [--wards <FILE>]
 
 Applies check-diff's gates to the change as data: crate cycles and test-support leaks among
 the changed Cargo manifests, [[ward]] dependency rules, [[forbidden_pattern]] rules on added
@@ -140,6 +140,7 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     let mut diff: Option<&str> = None;
     let mut root: Option<&str> = None;
     let mut root_manifest: Option<&str> = None;
+    let mut parent_tree: Option<&str> = None;
     let mut wards: Option<&str> = None;
     let mut i = 0;
     while i < args.len() {
@@ -149,6 +150,7 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
             "--diff" => &mut diff,
             "--root" => &mut root,
             "--root-manifest" => &mut root_manifest,
+            "--parent-tree" => &mut parent_tree,
             "--wards" if cmd == "gate-diff" => &mut wards,
             _ => return usage(cmd, &format!("unexpected argument `{}`; see --help", crate::change_check::safe_label(flag))),
         };
@@ -167,6 +169,9 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     if root_manifest.is_some() && root.is_none() {
         return usage(cmd, "--root-manifest requires --root");
     }
+    if parent_tree.is_some() && root.is_none() {
+        return usage(cmd, "--parent-tree requires --root");
+    }
     let manifest_text = match root_manifest {
         None => None,
         Some(path) => match crate::cloister::read_bounded_regular_file(
@@ -179,7 +184,11 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     };
     let mut symlinked_root = false;
     let mut ctx = match root.map(|r| {
-        ContextRoot::open_checked_with_manifest(Path::new(r), manifest_text.as_deref())
+        ContextRoot::open_checked_with_manifest_and_tree(
+            Path::new(r),
+            manifest_text.as_deref(),
+            parent_tree,
+        )
     }) {
         None => None,
         Some(Ok(c)) => Some(c),

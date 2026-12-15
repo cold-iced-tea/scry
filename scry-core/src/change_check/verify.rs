@@ -18,13 +18,14 @@ use super::diff::{
 };
 use super::git_check::{cross_check_bytes, git_version};
 use super::macros::{
-    collect_repo_build_graph_rs_files, find_crate_and_workspace_roots_exact, WorkspaceMacroIndex,
+    collect_repo_build_graph, compute_package_module_reach, find_crate_and_workspace_roots_exact,
+    validate_manifest_model, PackageModuleReach, WorkspaceMacroIndex,
 };
 use super::rules::{conflict_marker, RuleHit};
 use super::ts_scan::{
-    python_file_has_code_loading_route, resolve_cargo_route, rust_file_routes_for_s9_with_ws,
+    python_file_code_loading_routes, resolve_cargo_route, rust_file_routes_for_s9_with_ws,
     rust_parent_declares_only_cfg_test, scan_python_post_image, scan_rust_post_image, Lang,
-    ScanTimeout,
+    PyRouteAnalysis, S9RustRoute, ScanTimeout,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -104,6 +105,9 @@ fn cargo_manifest_proves_tests_dir_only(
     let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
         return false;
     };
+    if !validate_manifest_model(&doc) {
+        return false;
+    }
     if doc.get("package").and_then(|v| v.as_table()).is_none() {
         return false;
     }
@@ -192,36 +196,41 @@ fn is_proven_rust_test_file_cached(
     if comps.len() < 2 || comps.iter().any(|c| c.is_empty() || *c == "." || *c == "..") {
         return false;
     }
-    let dirs = &comps[..comps.len() - 1];
-    // Case 1: `<pkg_dir>/tests/...`
-    let mut tests_pkg_dir: Option<String> = None;
-    if dirs.first() == Some(&"tests") {
-        tests_pkg_dir = Some(String::new());
-    } else {
-        for (i, c) in dirs.iter().enumerate().skip(1) {
-            if *c == "tests" {
-                let candidate_pkg = dirs[..i].join("/");
-                let manifest = format!("{candidate_pkg}/Cargo.toml");
-                if matches!(r.read_checked(&manifest), ReadOutcome::Text(_)) {
-                    tests_pkg_dir = Some(candidate_pkg);
-                    break;
-                }
-            }
-        }
-    }
-    if let Some(pkg_dir) = tests_pkg_dir {
-        if cargo_manifest_proves_tests_dir_only(path, &pkg_dir, r)
-            && check_rust_reach_for_file_cached(path, parsed, r, ws_cache, s9_cache, deadline)
-                == ReachOutcome::Disproven
-        {
-            return true;
-        }
+    // R31: determine whether `.cargo/config*` rustflags or `build.rs` `rustc-cfg` could turn on
+    // `cfg(test)` for this file's crate.
+    let info = find_crate_and_workspace_roots_exact(path, r);
+    if !info.has_package || info.undecidable {
         return false;
     }
-    // Case 2: `#[cfg(test)] mod x;` with no other route reaching `path`.
-    declared_cfg_test(path, parsed, r, deadline)
-        && check_rust_reach_for_file_cached(path, parsed, r, ws_cache, s9_cache, deadline)
-            == ReachOutcome::Disproven
+    let cr = WorkspaceMacroIndex::ensure_cached(ws_cache, path, parsed, r, deadline);
+    let cfg_test_may_be_enabled = ws_cache
+        .get(&cr)
+        .is_none_or(|w| w.cfg_test_may_be_enabled);
+
+    // R32 (using R24-R26 and R31): verify EVERY module declaration in EVERY target of the package
+    // that reaches `path` is under a literal `#[cfg(test)]` (or `path` is exclusively a test-only
+    // target under `tests/` with no non-test `mod`/`#[path]`/`include!` reach).
+    let reach_key = (cr.clone(), cfg_test_may_be_enabled);
+    if !s9_cache.pkg_module_reach.contains_key(&reach_key) {
+        let computed = compute_package_module_reach(&cr, parsed, r, cfg_test_may_be_enabled, deadline);
+        s9_cache.pkg_module_reach.insert(reach_key.clone(), computed);
+    }
+    let proven_test_only = s9_cache
+        .pkg_module_reach
+        .get(&reach_key)
+        .and_then(|o| o.as_ref())
+        .is_some_and(|reach| reach.is_proven_test_only(path));
+    if !proven_test_only {
+        return false;
+    }
+    // Also check manifest `tests/` rules when under `tests/` (defensive R25 check).
+    let dirs = &comps[..comps.len() - 1];
+    if dirs.first() == Some(&"tests") && !cargo_manifest_proves_tests_dir_only(path, "", r) {
+        return false;
+    }
+    // Finally, verify no OTHER crate/file in the repository reaches `path` via `#[path]`/`include*!`.
+    check_rust_reach_for_file_cached(path, parsed, r, ws_cache, s9_cache, deadline)
+        == ReachOutcome::Disproven
 }
 
 /// Test files, where panicking placeholders and debug helpers would be acceptable. Under D1/R5:
@@ -786,8 +795,7 @@ pub(crate) enum ReachOutcome {
     Unproven,
 }
 
-type S9RustRoutes = Vec<(bool, Option<String>)>;
-type S9RustEntry = (String, String, bool, Option<S9RustRoutes>);
+type S9RustEntry = (String, String, Option<Vec<S9RustRoute>>);
 
 /// Cached repository-wide S9 reachability scan data (built at most ONCE per diff).
 /// Avoids O(N_diff * N_repo) redundant tree-sitter parses and Cargo workspace walks on large
@@ -796,12 +804,50 @@ type S9RustEntry = (String, String, bool, Option<S9RustRoutes>);
 pub(crate) struct S9ReachCache {
     rust_populated: bool,
     rust_incomplete: bool,
-    /// `(rs_path, rs_crate_root, is_build_rs, parsed_routes)`
+    /// R29: `(pkg_dir, may_read_files)` for every package with a build script.
+    pkg_build_script_reads: Vec<(String, bool)>,
+    /// `(rs_path, rs_crate_root, parsed_routes)`
     rust_entries: Vec<S9RustEntry>,
     py_populated: bool,
     py_incomplete: bool,
-    py_has_global_code_sink: bool,
-    py_entries: Vec<(String, String)>,
+    /// `(py_path, R34 route analysis)`
+    py_entries: Vec<(String, PyRouteAnalysis)>,
+    /// R32: Cached package module-tree reachability per `(pkg_dir, cfg_test_may_be_enabled)`.
+    pkg_module_reach: HashMap<(String, bool), Option<PackageModuleReach>>,
+}
+
+/// Ancestor package root directories (those containing `__init__.py` in `root` or `parsed`)
+/// for a Python file at `py_path` (for R34 literal route resolution).
+fn python_pkg_roots_for_file(
+    py_path: &str,
+    parsed: &ParsedDiff,
+    root: &mut ContextRoot,
+) -> Vec<String> {
+    let comps: Vec<&str> = py_path.split('/').collect();
+    if comps.len() < 2 {
+        return Vec::new();
+    }
+    let dirs = &comps[..comps.len() - 1];
+    let mut pkg_roots = Vec::new();
+    for i in 1..=dirs.len() {
+        let dir = dirs[..i].join("/");
+        let init = format!("{dir}/__init__.py");
+        let exists = root.exists_regular_file(&init)
+            || parsed
+                .files
+                .iter()
+                .any(|f| !f.is_deleted() && f.all_names().iter().any(|n| *n == init));
+        if exists {
+            pkg_roots.push(dir);
+            if i > 1 {
+                let parent = dirs[..i - 1].join("/");
+                if !pkg_roots.contains(&parent) {
+                    pkg_roots.push(parent);
+                }
+            }
+        }
+    }
+    pkg_roots
 }
 
 impl S9ReachCache {
@@ -816,10 +862,10 @@ impl S9ReachCache {
             return;
         }
         self.rust_populated = true;
-        let (rs_files, bg_incomplete) = collect_repo_build_graph_rs_files(parsed, root, deadline);
-        self.rust_incomplete = bg_incomplete;
-        let mut ws_by_wsroot: HashMap<String, String> = HashMap::new();
-        for rs in rs_files {
+        let bg = collect_repo_build_graph(parsed, root, deadline);
+        self.rust_incomplete = bg.incomplete;
+        self.pkg_build_script_reads = bg.pkg_build_script_reads;
+        for (rs, is_target_root) in bg.rs_files {
             if deadline.expired() {
                 self.rust_incomplete = true;
                 return;
@@ -831,40 +877,28 @@ impl S9ReachCache {
             if touched.is_some_and(|f| f.is_deleted()) {
                 continue;
             }
-            let rs_base = rs.rsplit('/').next().unwrap_or(&rs);
-            if rs_base.eq_ignore_ascii_case("build.rs") {
-                self.rust_entries.push((rs, String::new(), true, None));
-                continue;
-            }
             let text = match touched {
                 Some(f) => match verified_post_image(f, Some(&mut *root)) {
                     Some(t) => t,
                     None => {
-                        self.rust_entries.push((rs, String::new(), false, None));
+                        self.rust_entries.push((rs, String::new(), None));
                         continue;
                     }
                 },
                 None => match root.read_checked(&rs) {
                     ReadOutcome::Text(t) => t,
                     _ => {
-                        self.rust_entries.push((rs, String::new(), false, None));
+                        self.rust_entries.push((rs, String::new(), None));
                         continue;
                     }
                 },
             };
-            let info = find_crate_and_workspace_roots_exact(&rs, root);
-            let rs_crate_root = info.crate_root;
-            let cache_key = ws_by_wsroot
-                .entry(info.workspace_root)
-                .or_insert_with(|| rs_crate_root.clone())
-                .clone();
-            if !ws_cache.contains_key(&cache_key) {
-                let idx = WorkspaceMacroIndex::build(&rs, parsed, root, deadline);
-                ws_cache.insert(cache_key.clone(), idx);
-            }
-            let ws_macros = ws_cache.get(&cache_key);
-            let routes = rust_file_routes_for_s9_with_ws(&text, ws_macros, deadline);
-            self.rust_entries.push((rs, rs_crate_root, false, routes));
+            let rs_crate_root =
+                WorkspaceMacroIndex::ensure_cached(ws_cache, &rs, parsed, root, deadline);
+            let ws_macros = ws_cache.get(&rs_crate_root);
+            let routes =
+                rust_file_routes_for_s9_with_ws(&text, &rs, is_target_root, ws_macros, deadline);
+            self.rust_entries.push((rs, rs_crate_root, routes));
         }
     }
 
@@ -901,28 +935,27 @@ impl S9ReachCache {
                     Some(t) => t,
                     None => {
                         self.py_incomplete = true;
-                        return;
+                        continue;
                     }
                 },
                 None => match root.read_checked(&py) {
                     ReadOutcome::Text(t) => t,
                     _ => {
                         self.py_incomplete = true;
-                        return;
+                        continue;
                     }
                 },
             };
-            if python_file_has_code_loading_route(&text, "", deadline) {
-                self.py_has_global_code_sink = true;
-                return;
-            }
-            self.py_entries.push((py, text));
+            let pkg_roots = python_pkg_roots_for_file(&py, parsed, root);
+            let analysis = python_file_code_loading_routes(&text, &py, &pkg_roots, deadline);
+            self.py_entries.push((py, analysis));
         }
     }
 }
 
-/// R11 / S9: Search every build-graph `.rs` file under `--root` (plus any new `.rs` files in
-/// `parsed`) for a route naming `target_path` (or any unresolved route under S9 addendum + R10).
+/// R11 / S9 / R24 / R29 / R30: Search every build-graph `.rs` file under `--root` (plus any new
+/// `.rs` files in `parsed`) for a route naming `target_path` (or any unresolved route under S9
+/// addendum + R10 + R29).
 pub(crate) fn check_rust_reach_for_file_cached(
     target_path: &str,
     parsed: &ParsedDiff,
@@ -934,42 +967,58 @@ pub(crate) fn check_rust_reach_for_file_cached(
     let base = target_path.rsplit('/').next().unwrap_or(target_path);
     s9_cache.ensure_rust(parsed, root, ws_cache, deadline);
     let mut unproven = s9_cache.rust_incomplete;
-    for (rs, rs_crate_root, is_build_rs, routes_opt) in &s9_cache.rust_entries {
-        if rs == target_path {
-            continue;
+    // R29: a package with a build script not proven to read no files makes every changed non-code
+    // file in that package `code_reach_unproven`.
+    let target_is_rust = classify_path(target_path) == FileClass::Code(Lang::Rust);
+    if !target_is_rust {
+        for (pkg_dir, may_read_files) in &s9_cache.pkg_build_script_reads {
+            if *may_read_files
+                && (pkg_dir.is_empty() || target_path.starts_with(&format!("{pkg_dir}/")))
+            {
+                unproven = true;
+            }
         }
-        if *is_build_rs {
-            unproven = true;
+    }
+    for (rs, rs_crate_root, routes_opt) in &s9_cache.rust_entries {
+        if rs == target_path {
             continue;
         }
         let Some(routes) = routes_opt else {
             unproven = true;
             continue;
         };
-        for (is_path, target) in routes {
-            let Some(t) = target else {
-                unproven = true;
-                continue;
-            };
-            let primary = resolve_cargo_route(rs, t, *is_path);
-            let crate_rel = if !*is_path {
-                join_rel(rs_crate_root, t)
-            } else {
-                None
-            };
-            if primary.is_none() && crate_rel.is_none() {
-                unproven = true;
-                continue;
-            }
-            if primary.into_iter().chain(crate_rel).any(|resolved| {
-                resolved == target_path
-                    || (!resolved.is_empty() && target_path.starts_with(&format!("{resolved}/")))
-                    || (resolved.is_empty() && (t == "." || t == "./"))
-            }) {
-                return ReachOutcome::ProvenRoute;
-            }
-            if t == base || t.ends_with(&format!("/{base}")) {
-                unproven = true;
+        for route in routes {
+            match route {
+                S9RustRoute::Unresolved => {
+                    unproven = true;
+                }
+                S9RustRoute::ResolvedPath(resolved) => {
+                    if resolved == target_path
+                        || (!resolved.is_empty()
+                            && target_path.starts_with(&format!("{resolved}/")))
+                    {
+                        return ReachOutcome::ProvenRoute;
+                    }
+                }
+                S9RustRoute::MacroStringArg(t) => {
+                    let primary = resolve_cargo_route(rs, t, false);
+                    let crate_rel = join_rel(rs_crate_root, t);
+                    if primary.is_none() && crate_rel.is_none() {
+                        unproven = true;
+                        continue;
+                    }
+                    if primary.into_iter().chain(crate_rel).any(|resolved| {
+                        resolved == target_path
+                            || (!resolved.is_empty()
+                                && target_path.starts_with(&format!("{resolved}/")))
+                            || (resolved.is_empty() && (t == "." || t == "./"))
+                    }) {
+                        return ReachOutcome::ProvenRoute;
+                    }
+                    if t == base || t.ends_with(&format!("/{base}")) {
+                        unproven = true;
+                    }
+                }
             }
         }
     }
@@ -1002,26 +1051,38 @@ pub(crate) fn check_rust_reach_in_diff_only(
             unproven = true;
             continue;
         };
-        let Some(routes) = rust_file_routes_for_s9_with_ws(&text, None, deadline) else {
+        let Some(routes) = rust_file_routes_for_s9_with_ws(&text, rs, false, None, deadline) else {
             unproven = true;
             continue;
         };
-        for (is_path, target) in routes {
-            let Some(t) = target else {
-                unproven = true;
-                continue;
-            };
-            let Some(resolved) = resolve_cargo_route(rs, &t, is_path) else {
-                unproven = true;
-                continue;
-            };
-            if resolved == target_path
-                || (!resolved.is_empty() && target_path.starts_with(&format!("{resolved}/")))
-            {
-                return ReachOutcome::ProvenRoute;
-            }
-            if t == base || t.ends_with(&format!("/{base}")) {
-                unproven = true;
+        for route in routes {
+            match route {
+                S9RustRoute::Unresolved => {
+                    unproven = true;
+                }
+                S9RustRoute::ResolvedPath(resolved) => {
+                    if resolved == target_path
+                        || (!resolved.is_empty()
+                            && target_path.starts_with(&format!("{resolved}/")))
+                    {
+                        return ReachOutcome::ProvenRoute;
+                    }
+                }
+                S9RustRoute::MacroStringArg(t) => {
+                    let Some(resolved) = resolve_cargo_route(rs, &t, false) else {
+                        unproven = true;
+                        continue;
+                    };
+                    if resolved == target_path
+                        || (!resolved.is_empty()
+                            && target_path.starts_with(&format!("{resolved}/")))
+                    {
+                        return ReachOutcome::ProvenRoute;
+                    }
+                    if t == base || t.ends_with(&format!("/{base}")) {
+                        unproven = true;
+                    }
+                }
             }
         }
     }
@@ -1034,7 +1095,7 @@ pub(crate) fn check_rust_reach_in_diff_only(
 
 /// Check whether `--root` proves a literal route reaches `target_path` (`ProvenRoute` -> V4
 /// `code_include`), proves no route reaches it (`Disproven`), or cannot rule out reach
-/// (`Unproven` -> `code_reach_unproven`) (S9, V4, R10, R16).
+/// (`Unproven` -> `code_reach_unproven`) (S9, V4, R10, R16, R23, R24, R29, R30, R34).
 pub(crate) fn check_noncode_reach_cached(
     target_path: &str,
     parsed: &ParsedDiff,
@@ -1046,27 +1107,50 @@ pub(crate) fn check_noncode_reach_cached(
     let base = target_path.rsplit('/').next().unwrap_or(target_path);
 
     // 1. Search EVERY build-graph `.rs` file under the root (plus any new `.rs` files in the diff)
-    //    FIRST so a proven literal `#[path]` / `include*!` route reports `code_include` (V4).
-    match check_rust_reach_for_file_cached(
+    //    FIRST so a proven literal `#[path]` / `include*!` / external-macro route reports
+    //    `code_include` (V4).
+    let rust_reach = check_rust_reach_for_file_cached(
         target_path,
         parsed,
         root,
         ws_cache,
         s9_cache,
         deadline,
-    ) {
-        ReachOutcome::ProvenRoute => return ReachOutcome::ProvenRoute,
-        ReachOutcome::Unproven => return ReachOutcome::Unproven,
-        ReachOutcome::Disproven => {}
+    );
+    if rust_reach == ReachOutcome::ProvenRoute {
+        return ReachOutcome::ProvenRoute;
     }
 
-    // 2. Non-code files inside a Rust `src/` tree or a Python package cannot be proven unreachable
+    // 2. R34: Check EVERY `.py` file under the root + touched `.py` post-images for literal
+    //    code-loading routes FIRST so a proven Python literal route reports `code_include` (V4).
+    s9_cache.ensure_py(parsed, root, deadline);
+    let mut py_unresolved = s9_cache.py_incomplete;
+    for (_py, analysis) in &s9_cache.py_entries {
+        if analysis.literal_targets.iter().any(|t| {
+            t == target_path || (!t.is_empty() && target_path.starts_with(&format!("{t}/")))
+        }) || analysis.literal_dirs.iter().any(|d| {
+            d == target_path
+                || (!d.is_empty() && target_path.starts_with(&format!("{d}/")))
+                || d.is_empty()
+        }) {
+            return ReachOutcome::ProvenRoute;
+        }
+        if analysis.has_unresolved_route {
+            py_unresolved = true;
+        }
+    }
+
+    if rust_reach == ReachOutcome::Unproven || py_unresolved {
+        return ReachOutcome::Unproven;
+    }
+
+    // 3. Non-code files inside a Rust `src/` tree or a Python package cannot be proven unreachable
     //    from dynamic loaders / proc-macros / package resources (S9).
     if is_in_rust_src(target_path) || is_in_python_pkg(target_path, parsed, root) {
         return ReachOutcome::Unproven;
     }
 
-    // 3. Check Cargo manifests and .cargo/config* at root and ancestor directories.
+    // 4. Check Cargo manifests and .cargo/config* at root and ancestor directories.
     let mut manifest_paths: Vec<String> = vec!["Cargo.toml".to_string()];
     let comps: Vec<&str> = target_path.split('/').collect();
     if comps.len() >= 2 {
@@ -1089,25 +1173,12 @@ pub(crate) fn check_noncode_reach_cached(
         }
     }
 
-    // 4. Check Python packaging configs and EVERY `.py` file under the root + touched `.py`
-    //    post-images (S9 + R23 code-loading sinks).
+    // 5. Check Python packaging configs.
     for cfg in ["pyproject.toml", "setup.py", "setup.cfg"] {
         match root.read_checked(cfg) {
             ReadOutcome::Text(t) if t.contains(base) => return ReachOutcome::Unproven,
             ReadOutcome::Refused => return ReachOutcome::Unproven,
             _ => {}
-        }
-    }
-    s9_cache.ensure_py(parsed, root, deadline);
-    if s9_cache.py_incomplete || s9_cache.py_has_global_code_sink {
-        return ReachOutcome::Unproven;
-    }
-    for (_py, text) in &s9_cache.py_entries {
-        if deadline.expired() {
-            return ReachOutcome::Unproven;
-        }
-        if text.contains(base) && python_file_has_code_loading_route(text, base, deadline) {
-            return ReachOutcome::Unproven;
         }
     }
     ReachOutcome::Disproven
@@ -1443,15 +1514,8 @@ fn scan_code_file(
         false
     };
     let ws_key = if complete_root {
-        root.as_deref_mut().map(|r| {
-            let info = find_crate_and_workspace_roots_exact(path, r);
-            let cr = info.crate_root;
-            if !ws_cache.contains_key(&cr) {
-                let idx = WorkspaceMacroIndex::build(path, parsed, r, deadline);
-                ws_cache.insert(cr.clone(), idx);
-            }
-            cr
-        })
+        root.as_deref_mut()
+            .map(|r| WorkspaceMacroIndex::ensure_cached(ws_cache, path, parsed, r, deadline))
     } else {
         None
     };
@@ -1557,14 +1621,16 @@ fn verify_parsed_with_cap(
     deadline: &Deadline,
 ) -> FindingSink {
     let mut out = FindingSink::new();
-    // R15: if `--root-manifest` was explicitly supplied and did not match `--root`, fail closed
-    // immediately with `root_not_parent` while preserving C3 inventory.
-    if root.as_deref().is_some_and(|r| r.manifest_failed()) {
+    // R15 / R28 / R35: if `--root` failed mandatory verification (manifest mismatch, wrong
+    // `--parent-tree`, tracked symlink `120000`, sparse/skip-worktree/assume-unchanged git root,
+    // or modified/missing tracked file in git mode), fail closed immediately with `root_not_parent`
+    // while preserving C3 inventory.
+    if root.as_deref().is_some_and(|r| r.root_failed()) {
         out.push(Finding::abstain(
             "",
             0,
             "root_not_parent",
-            "--root does not match --root-manifest (R15)",
+            "--root failed completeness/symlink/parent-tree verification (R15/R28/R35)",
         ));
         out.set_files(build_unscanned_inventory(parsed));
         return out;
@@ -2209,7 +2275,7 @@ pub fn verify_diff(diff_text: &str, root: Option<&mut ContextRoot>, limits: &Lim
 /// `scry verify --diff`: parse and judge raw `diff_bytes` (preserving invalid UTF-8 for R17).
 pub fn verify_diff_bytes(
     diff_bytes: &[u8],
-    root: Option<&mut ContextRoot>,
+    mut root: Option<&mut ContextRoot>,
     limits: &Limits,
 ) -> CheckReport {
     let deadline = Deadline::start(limits);
@@ -2217,13 +2283,14 @@ pub fn verify_diff_bytes(
         Ok(parsed) => {
             let mut sink = verify_parsed_with_cap(
                 &parsed,
-                root,
+                root.as_deref_mut(),
                 limits.max_total_post_image_bytes,
                 &deadline,
             );
             sink.extend(cross_check_bytes(diff_bytes, &parsed, limits.git, &deadline));
             let mut report = sink.into_report(VERIFY_CHECKER);
             report.git_version = git_version(limits.git, &deadline);
+            report.parent_tree = root.as_deref().and_then(|r| r.verified_parent_tree());
             report
         }
         Err(abort) => CheckReport::new(

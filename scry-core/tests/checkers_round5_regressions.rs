@@ -272,6 +272,10 @@ fn r5_h5_s5_raw_identifier_routes_and_hazards() {
 #[test]
 fn r5_h4_s6_macro_token_trees_and_fragment_attr_routes() {
     let tmp_s6 = TempDir::new("s6-root");
+    tmp_s6.write(
+        "Cargo.toml",
+        "[package]\nname = \"s6\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
     for (name, line, expected_rule) in [
         ("vec-unsafe", "pub fn f(p: *const u8) -> Vec<u8> { vec![unsafe { *p }] }", "rust.unsafe"),
         ("println-unsafe", "pub fn f(p: *const u8) { println!(\"{}\", unsafe { *p }); }", "rust.unsafe"),

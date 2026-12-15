@@ -28,13 +28,18 @@ use super::verify::{classify_path, join_rel, verified_post_image, FileClass};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tree_sitter::Node;
 
-/// R6 / R23: pinned external declarative macros audited at an exact `Cargo.lock` checksum whose
-/// bodies never expand to `include*!` or proc macros (`external-macros-noread.tsv`).
+/// R6 / R6a / R23: pinned external declarative macros audited at an exact `Cargo.lock` checksum
+/// whose bodies never expand to `include*!` or proc macros (`external-macros-noread.tsv`).
 pub const EXTERNAL_MACROS_NOREAD: &[(&str, &str, &str)] = &[
     (
         "serde_json",
         "json",
         "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+    ),
+    (
+        "serde_json",
+        "json",
+        "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
     ),
     (
         "rusqlite",
@@ -569,13 +574,33 @@ pub struct WorkspaceMacroIndex {
     pub build_graph_unreadable: bool,
     /// True if `.cargo/config*` has any source replacement or could not be read.
     pub has_source_replacement: bool,
+    /// R30 / R33: `#[macro_use] extern crate <c>;` declarations found in any target root of
+    /// `self.crate_root` (crate-wide macro prelude).
+    pub crate_root_macro_use_extern_crates: Vec<String>,
+    /// R31: True if `.cargo/config*` sets `rustflags`/`rustdocflags` (or `[env]` rustflags) OR
+    /// the package's build script may emit `rustc-cfg` (or config/build script is unreadable).
+    pub cfg_test_may_be_enabled: bool,
+    /// All package directories indexed into this workspace snapshot (used for O(1) cross-crate
+    /// retargeting within the same governing workspace).
+    pub(crate) package_dirs: HashSet<String>,
+    /// Per-crate `#[macro_use] extern crate` lists collected across the workspace.
+    pub(crate) crate_root_macro_use_by_crate: HashMap<String, Vec<String>>,
+    /// True if `.cargo/config*` sets any rustflags/rustdocflags.
+    pub(crate) cargo_config_sets_rustflags: bool,
+    /// Per-crate R31 `may_emit_rustc_cfg` result from `analyze_package_build_script`.
+    pub(crate) pkg_build_script_emits_cfg: HashMap<String, bool>,
+    /// True if a `.cargo/config*` existed strictly between `crate_root` and `workspace_root`
+    /// (prevents sharing this crate's config-specific index with sibling crates).
+    pub(crate) has_local_cargo_config: bool,
 }
 
-/// R12: Result of exact Cargo crate + governing workspace discovery.
+/// R12 / R26: Result of exact Cargo crate + governing workspace discovery.
 #[derive(Debug, Clone)]
 pub struct CrateWorkspaceInfo {
     pub crate_root: String,
     pub workspace_root: String,
+    /// R26: true iff an ancestor `Cargo.toml` with `[package]` was found for the file.
+    pub has_package: bool,
     pub undecidable: bool,
 }
 
@@ -761,6 +786,7 @@ pub fn find_crate_and_workspace_roots_exact(
                         return CrateWorkspaceInfo {
                             crate_root: dir.clone(),
                             workspace_root: dir,
+                            has_package: false,
                             undecidable,
                         };
                     }
@@ -772,6 +798,7 @@ pub fn find_crate_and_workspace_roots_exact(
         return CrateWorkspaceInfo {
             crate_root: String::new(),
             workspace_root: String::new(),
+            has_package: false,
             undecidable,
         };
     };
@@ -792,6 +819,7 @@ pub fn find_crate_and_workspace_roots_exact(
                         return CrateWorkspaceInfo {
                             crate_root: cr,
                             workspace_root: ws_dir,
+                            has_package: true,
                             undecidable,
                         };
                     }
@@ -801,6 +829,7 @@ pub fn find_crate_and_workspace_roots_exact(
         return CrateWorkspaceInfo {
             crate_root: cr.clone(),
             workspace_root: cr,
+            has_package: true,
             undecidable: true,
         };
     }
@@ -810,6 +839,7 @@ pub fn find_crate_and_workspace_roots_exact(
         return CrateWorkspaceInfo {
             crate_root: cr.clone(),
             workspace_root: cr,
+            has_package: true,
             undecidable,
         };
     }
@@ -843,6 +873,7 @@ pub fn find_crate_and_workspace_roots_exact(
                             return CrateWorkspaceInfo {
                                 crate_root: cr,
                                 workspace_root: anc,
+                                has_package: true,
                                 undecidable,
                             };
                         }
@@ -862,6 +893,7 @@ pub fn find_crate_and_workspace_roots_exact(
     CrateWorkspaceInfo {
         crate_root: cr.clone(),
         workspace_root: cr,
+        has_package: true,
         undecidable,
     }
 }
@@ -875,16 +907,173 @@ pub fn find_crate_and_workspace_roots(
     (info.crate_root, info.workspace_root)
 }
 
+/// R25: Validate that target, workspace, and dependency keys in a parsed `Cargo.toml` are in forms
+/// the reader models; any unmodeled form (e.g. non-string `path`, non-array `bin`, non-table `lib`,
+/// non-string/non-table dependency value) returns `false` so the build graph fails closed.
+pub(crate) fn validate_manifest_model(doc: &toml::Value) -> bool {
+    let Some(root_tbl) = doc.as_table() else {
+        return false;
+    };
+    if let Some(pkg_val) = root_tbl.get("package") {
+        let Some(pkg) = pkg_val.as_table() else {
+            return false;
+        };
+        if let Some(b) = pkg.get("build") {
+            if !b.is_bool() && !b.is_str() {
+                return false;
+            }
+        }
+        for auto_k in ["autolib", "autobins", "autoexamples", "autotests", "autobenches"] {
+            if let Some(v) = pkg.get(auto_k) {
+                if !v.is_bool() {
+                    return false;
+                }
+            }
+        }
+        if let Some(ws_ref) = pkg.get("workspace") {
+            if !ws_ref.is_str() {
+                return false;
+            }
+        }
+    }
+    if let Some(lib_val) = root_tbl.get("lib") {
+        let Some(lib) = lib_val.as_table() else {
+            return false;
+        };
+        if let Some(p) = lib.get("path") {
+            if !p.is_str() {
+                return false;
+            }
+        }
+        if let Some(n) = lib.get("name") {
+            if !n.is_str() {
+                return false;
+            }
+        }
+    }
+    for arr_key in ["bin", "example", "test", "bench"] {
+        if let Some(val) = root_tbl.get(arr_key) {
+            let Some(arr) = val.as_array() else {
+                return false;
+            };
+            for item in arr {
+                let Some(tbl) = item.as_table() else {
+                    return false;
+                };
+                if let Some(p) = tbl.get("path") {
+                    if !p.is_str() {
+                        return false;
+                    }
+                }
+                if let Some(n) = tbl.get("name") {
+                    if !n.is_str() {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    let check_dep_tbl = |v: &toml::Value| -> bool {
+        let Some(tbl) = v.as_table() else {
+            return false;
+        };
+        for dep_val in tbl.values() {
+            if dep_val.is_str() {
+                continue;
+            }
+            let Some(dt) = dep_val.as_table() else {
+                return false;
+            };
+            if let Some(p) = dt.get("path") {
+                if !p.is_str() {
+                    return false;
+                }
+            }
+            if let Some(pkg) = dt.get("package") {
+                if !pkg.is_str() {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    for sec in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(v) = root_tbl.get(sec) {
+            if !check_dep_tbl(v) {
+                return false;
+            }
+        }
+    }
+    if let Some(ws_val) = root_tbl.get("workspace") {
+        let Some(ws) = ws_val.as_table() else {
+            return false;
+        };
+        for list_k in ["members", "exclude"] {
+            if let Some(v) = ws.get(list_k) {
+                let Some(arr) = v.as_array() else {
+                    return false;
+                };
+                if !arr.iter().all(|x| x.is_str()) {
+                    return false;
+                }
+            }
+        }
+        if let Some(v) = ws.get("dependencies") {
+            if !check_dep_tbl(v) {
+                return false;
+            }
+        }
+    }
+    if let Some(target_val) = root_tbl.get("target") {
+        let Some(target_tbl) = target_val.as_table() else {
+            return false;
+        };
+        for cfg_val in target_tbl.values() {
+            let Some(ct) = cfg_val.as_table() else {
+                return false;
+            };
+            for sec in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(v) = ct.get(sec) {
+                    if !check_dep_tbl(v) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(patch_val) = root_tbl.get("patch") {
+        let Some(patch_tbl) = patch_val.as_table() else {
+            return false;
+        };
+        for entries in patch_tbl.values() {
+            if !check_dep_tbl(entries) {
+                return false;
+            }
+        }
+    }
+    if let Some(rep_val) = root_tbl.get("replace") {
+        if !check_dep_tbl(rep_val) {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_dep_table(
     tbl: &toml::map::Map<String, toml::Value>,
     manifest_dir: &str,
     workspace_crates: &mut HashSet<String>,
     dep_aliases: &mut HashMap<String, String>,
     extra_manifest_dirs: &mut VecDeque<String>,
-) {
+) -> bool {
+    let mut ok = true;
     for (dep_key, dep_val) in tbl {
         let alias = norm_crate_name(dep_key);
+        if dep_val.is_str() {
+            continue;
+        }
         let Some(dt) = dep_val.as_table() else {
+            ok = false;
             continue;
         };
         let pkg = dt
@@ -892,16 +1081,23 @@ fn parse_dep_table(
             .and_then(|v| v.as_str())
             .map(norm_crate_name)
             .unwrap_or_else(|| alias.clone());
-        if let Some(p) = dt.get("path").and_then(|v| v.as_str()) {
+        if let Some(path_val) = dt.get("path") {
+            let Some(p) = path_val.as_str() else {
+                ok = false;
+                continue;
+            };
             workspace_crates.insert(alias);
             workspace_crates.insert(pkg);
             if let Some(resolved) = join_rel(manifest_dir, p) {
                 extra_manifest_dirs.push_back(resolved);
+            } else {
+                ok = false;
             }
         } else if alias != pkg {
             dep_aliases.insert(alias, pkg);
         }
     }
+    ok
 }
 
 fn is_valid_registry_entry(source: Option<&str>, checksum: Option<&str>) -> bool {
@@ -937,16 +1133,44 @@ fn parse_replace_spec_name(spec: &str) -> String {
     norm_crate_name(name)
 }
 
+/// True when any directory strictly below `workspace_root` along the path to `crate_root`
+/// contains `.cargo/config` or `.cargo/config.toml`.
+fn has_cargo_config_below(crate_root: &str, workspace_root: &str, root: &ContextRoot) -> bool {
+    if crate_root == workspace_root || crate_root.is_empty() {
+        return false;
+    }
+    let comps: Vec<&str> = crate_root.split('/').collect();
+    let ws_depth = if workspace_root.is_empty() {
+        0
+    } else {
+        workspace_root.split('/').count()
+    };
+    for depth in (ws_depth + 1)..=comps.len() {
+        let d = comps[..depth].join("/");
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            let p = manifest_join(&d, name);
+            if root.exists_file_or_dir(&p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Inspect `.cargo/config` and `.cargo/config.toml` at every ancestor of `crate_root` and
-/// `workspace_root` up to `""`. Returns `(has_source_replacement, config_incomplete)`.
+/// `workspace_root` up to `""`. Returns `(has_source_replacement, config_incomplete, sets_rustflags)`.
 /// R13: also collects `paths = [...]` override directories into `extra_path_dirs`.
+/// R31: `sets_rustflags` is true if any config sets `rustflags`, `rustdocflags`,
+/// `build.rustflags`, `build.rustdocflags`, `target.*.rustflags`, `target.*.rustdocflags`, or
+/// `[env]` `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`/`RUSTDOCFLAGS`/`CARGO_TARGET_*_RUSTFLAGS`, or
+/// cannot be read/parsed.
 fn scan_cargo_configs(
     crate_root: &str,
     workspace_root: &str,
     root: &mut ContextRoot,
     workspace_crates: &mut HashSet<String>,
     extra_path_dirs: &mut VecDeque<String>,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     let mut dirs_to_check: Vec<String> = vec![String::new()];
     for base in [crate_root, workspace_root] {
         if base.is_empty() {
@@ -962,16 +1186,69 @@ fn scan_cargo_configs(
     }
     let mut has_source_replacement = false;
     let mut config_incomplete = false;
+    let mut sets_rustflags = false;
     for dir in dirs_to_check {
         for cfg_name in [".cargo/config", ".cargo/config.toml"] {
             let path = manifest_join(&dir, cfg_name);
             match root.read_checked(&path) {
                 ReadOutcome::Absent => continue,
-                ReadOutcome::Refused => return (true, true), // fail closed
+                ReadOutcome::Refused => return (true, true, true), // fail closed
                 ReadOutcome::Text(text) => {
                     let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
-                        return (true, true); // fail closed on unparseable cargo config
+                        return (true, true, true); // fail closed on unparseable cargo config
                     };
+                    // R31: detect any rustflags / rustdocflags setting in `.cargo/config*`.
+                    if doc.get("rustflags").is_some() || doc.get("rustdocflags").is_some() {
+                        sets_rustflags = true;
+                    }
+                    if let Some(build_val) = doc.get("build") {
+                        match build_val.as_table() {
+                            Some(bt) => {
+                                if bt.get("rustflags").is_some()
+                                    || bt.get("rustdocflags").is_some()
+                                {
+                                    sets_rustflags = true;
+                                }
+                            }
+                            None => sets_rustflags = true,
+                        }
+                    }
+                    if let Some(target_val) = doc.get("target") {
+                        match target_val.as_table() {
+                            Some(tt) => {
+                                for entry in tt.values() {
+                                    match entry.as_table() {
+                                        Some(et) => {
+                                            if et.get("rustflags").is_some()
+                                                || et.get("rustdocflags").is_some()
+                                            {
+                                                sets_rustflags = true;
+                                            }
+                                        }
+                                        None => sets_rustflags = true,
+                                    }
+                                }
+                            }
+                            None => sets_rustflags = true,
+                        }
+                    }
+                    if let Some(env_tbl) = doc.get("env").and_then(|v| v.as_table()) {
+                        for k in env_tbl.keys() {
+                            let ku = k.to_ascii_uppercase();
+                            if matches!(
+                                ku.as_str(),
+                                "RUSTFLAGS"
+                                    | "CARGO_ENCODED_RUSTFLAGS"
+                                    | "RUSTDOCFLAGS"
+                                    | "CARGO_ENCODED_RUSTDOCFLAGS"
+                                    | "CARGO_BUILD_RUSTFLAGS"
+                                    | "CARGO_BUILD_RUSTDOCFLAGS"
+                            ) || (ku.starts_with("CARGO_TARGET_") && ku.ends_with("_RUSTFLAGS"))
+                            {
+                                sets_rustflags = true;
+                            }
+                        }
+                    }
                     if let Some(src_tbl) = doc.get("source").and_then(|v| v.as_table()) {
                         if !src_tbl.is_empty() {
                             // Any [source.*] table (replace-with, directory, local-registry, etc.)
@@ -1047,7 +1324,7 @@ fn scan_cargo_configs(
             }
         }
     }
-    (has_source_replacement, config_incomplete)
+    (has_source_replacement, config_incomplete, sets_rustflags)
 }
 
 /// Collect workspace `#[proc_macro]`, `#[proc_macro_attribute]`, and `#[proc_macro_derive(...)]`
@@ -1243,25 +1520,44 @@ fn file_exists_in_post(rel_path: &str, parsed: &ParsedDiff, root: &ContextRoot) 
     root.exists_file_or_dir(rel_path)
 }
 
-/// R21: Discover all Cargo target roots for a package directory `dir` whose `Cargo.toml` parsed
-/// into `doc`. Returns `(path, is_explicit)` pairs, or `None` if target discovery hits a symlink,
-/// path escape, or unreadable directory (fail closed).
-fn collect_package_target_roots(
+/// R21 / R25: Discover all Cargo target roots for a package directory `dir` whose `Cargo.toml`
+/// parsed into `doc`. Returns `(path, is_explicit, is_test_target)` tuples, or `None` if the
+/// manifest is unmodeled or target discovery hits a symlink, path escape, or unreadable directory
+/// (fail closed).
+///
+/// A target is marked `is_test_target = true` ONLY when it is a `[[test]]` / auto-discovered
+/// `tests/` target AND is NOT also a non-test target (`[lib]`, `[[bin]]`, `[[example]]`,
+/// `[[bench]]`, `build`).
+fn collect_package_target_roots_classified(
     doc: &toml::Value,
     dir: &str,
     parsed: &ParsedDiff,
     root: &ContextRoot,
-) -> Option<Vec<(String, bool)>> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut push_target = |p: String, explicit: bool| {
-        if seen.insert(p.clone()) {
-            out.push((p, explicit));
+) -> Option<Vec<(String, bool, bool)>> {
+    if !validate_manifest_model(doc) {
+        return None;
+    }
+    let mut non_test: Vec<(String, bool)> = Vec::new();
+    let mut non_test_set: HashSet<String> = HashSet::new();
+    let mut push_non_test = |p: String, explicit: bool| {
+        if non_test_set.insert(p.clone()) {
+            non_test.push((p, explicit));
+        }
+    };
+    let mut test_only: Vec<(String, bool)> = Vec::new();
+    let mut test_only_set: HashSet<String> = HashSet::new();
+    let mut push_test = |p: String, explicit: bool| {
+        if test_only_set.insert(p.clone()) {
+            test_only.push((p, explicit));
         }
     };
 
     let pkg = doc.get("package").and_then(|v| v.as_table());
     let pkg_name = pkg.and_then(|p| p.get("name")).and_then(|v| v.as_str());
+    let autolib = pkg
+        .and_then(|p| p.get("autolib"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let autobins = pkg
         .and_then(|p| p.get("autobins"))
         .and_then(|v| v.as_bool())
@@ -1284,56 +1580,63 @@ fn collect_package_target_roots(
         Some(toml::Value::Boolean(false)) => {}
         Some(toml::Value::String(s)) => {
             let p = join_rel(dir, s)?;
-            push_target(p, true);
+            push_non_test(p, true);
         }
         _ => {
             let b = manifest_join(dir, "build.rs");
             if file_exists_in_post(&b, parsed, root) {
-                push_target(b, false);
+                push_non_test(b, false);
             }
         }
     }
 
-    // 2. `[lib]`: explicit `path` or default `src/lib.rs`.
+    // 2. `[lib]`: explicit `path` or default `src/lib.rs` (when `autolib` or `[lib]` present).
     if let Some(lib_path) = doc
         .get("lib")
         .and_then(|v| v.get("path"))
         .and_then(|v| v.as_str())
     {
         let p = join_rel(dir, lib_path)?;
-        push_target(p, true);
-    } else {
+        push_non_test(p, true);
+    } else if autolib || doc.get("lib").is_some() {
         let lib_rs = manifest_join(dir, "src/lib.rs");
         if file_exists_in_post(&lib_rs, parsed, root) {
-            push_target(lib_rs, false);
+            push_non_test(lib_rs, false);
         }
     }
 
     // 3. Explicit `[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]` entries.
-    for (arr_key, default_sub) in [
-        ("bin", "src/bin"),
-        ("example", "examples"),
-        ("test", "tests"),
-        ("bench", "benches"),
+    for (arr_key, default_sub, is_test_sec) in [
+        ("bin", "src/bin", false),
+        ("example", "examples", false),
+        ("bench", "benches", false),
+        ("test", "tests", true),
     ] {
         if let Some(arr) = doc.get(arr_key).and_then(|v| v.as_array()) {
             for entry in arr {
+                let mut add_target = |p: String| {
+                    if is_test_sec {
+                        push_test(p, true);
+                    } else {
+                        push_non_test(p, true);
+                    }
+                };
                 if let Some(tp) = entry.get("path").and_then(|v| v.as_str()) {
                     let p = join_rel(dir, tp)?;
-                    push_target(p, true);
+                    add_target(p);
                 } else if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
                     let c1 = manifest_join(dir, &format!("{default_sub}/{name}.rs"));
                     if file_exists_in_post(&c1, parsed, root) {
-                        push_target(c1, true);
+                        add_target(c1);
                     }
                     let c2 = manifest_join(dir, &format!("{default_sub}/{name}/main.rs"));
                     if file_exists_in_post(&c2, parsed, root) {
-                        push_target(c2, true);
+                        add_target(c2);
                     }
                     if arr_key == "bin" && pkg_name == Some(name) {
                         let c3 = manifest_join(dir, "src/main.rs");
                         if file_exists_in_post(&c3, parsed, root) {
-                            push_target(c3, true);
+                            add_target(c3);
                         }
                     }
                 }
@@ -1367,31 +1670,60 @@ fn collect_package_target_roots(
     if autobins {
         let main_rs = manifest_join(dir, "src/main.rs");
         if file_exists_in_post(&main_rs, parsed, root) {
-            push_target(main_rs, false);
+            push_non_test(main_rs, false);
         }
         let bin_dir = manifest_join(dir, "src/bin");
         let mut found = root.list_cargo_target_rs(&bin_dir)?;
         collect_diff_auto_targets(&bin_dir, &mut found);
         for p in found {
-            push_target(p, false);
+            push_non_test(p, false);
         }
     }
-    for (enabled, sub_name) in [
-        (autoexamples, "examples"),
-        (autotests, "tests"),
-        (autobenches, "benches"),
+    for (enabled, sub_name, is_test_sec) in [
+        (autoexamples, "examples", false),
+        (autobenches, "benches", false),
+        (autotests, "tests", true),
     ] {
         if enabled {
             let sub_rel = manifest_join(dir, sub_name);
             let mut found = root.list_cargo_target_rs(&sub_rel)?;
             collect_diff_auto_targets(&sub_rel, &mut found);
             for p in found {
-                push_target(p, false);
+                if is_test_sec {
+                    push_test(p, false);
+                } else {
+                    push_non_test(p, false);
+                }
             }
         }
     }
 
+    let mut out: Vec<(String, bool, bool)> = Vec::new();
+    for (p, explicit) in non_test {
+        out.push((p, explicit, false));
+    }
+    for (p, explicit) in test_only {
+        if !non_test_set.contains(&p) {
+            out.push((p, explicit, true));
+        }
+    }
     Some(out)
+}
+
+/// R21 / R25: Discover all Cargo target roots for a package directory `dir` whose `Cargo.toml`
+/// parsed into `doc`. Returns `(path, is_explicit)` pairs, or `None` if unmodeled or unreadable.
+fn collect_package_target_roots(
+    doc: &toml::Value,
+    dir: &str,
+    parsed: &ParsedDiff,
+    root: &ContextRoot,
+) -> Option<Vec<(String, bool)>> {
+    Some(
+        collect_package_target_roots_classified(doc, dir, parsed, root)?
+            .into_iter()
+            .map(|(p, exp, _)| (p, exp))
+            .collect(),
+    )
 }
 
 /// Map a `.rs` file path inside `crate_dir` to its Rust module path (e.g. `src/lib.rs` -> `[]`,
@@ -1539,7 +1871,7 @@ fn collect_rust_module_children(
 
         for child in children {
             match child.kind() {
-                "line_comment" | "block_comment" => continue,
+                "line_comment" | "block_comment" | "macro_definition" => continue,
                 "attribute_item" => {
                     pending_path_attrs.extend(extract_attr_path_literals(child, source));
                     // Also check for `include!` inside attributes (e.g. `#[doc = include!(...)]`).
@@ -1641,11 +1973,18 @@ fn collect_rust_module_children(
                         } else {
                             format!("{mod_dir}/{mod_name}/mod.rs")
                         };
-                        if file_exists_in_post(&c1, parsed, root) {
+                        let has_c1 = file_exists_in_post(&c1, parsed, root);
+                        let has_c2 = file_exists_in_post(&c2, parsed, root);
+                        if has_c1 {
                             targets.push(c1);
                         }
-                        if file_exists_in_post(&c2, parsed, root) {
+                        if has_c2 {
                             targets.push(c2);
+                        }
+                        // R29: a `mod x;` in a build-graph file whose target file is missing from
+                        // the parent tree makes the build graph incomplete.
+                        if !has_c1 && !has_c2 {
+                            *unresolved = true;
                         }
                     }
                 }
@@ -1694,7 +2033,8 @@ fn collect_rust_module_children(
         let mut stack = vec![start];
         while let Some(node) = stack.pop() {
             match node.kind() {
-                "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" => {
+                "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+                | "macro_definition" => {
                     continue
                 }
                 "block" => {
@@ -2043,15 +2383,17 @@ impl WorkspaceMacroIndex {
         let info = find_crate_and_workspace_roots_exact(file_path, root);
         let crate_root = info.crate_root;
         let workspace_root = info.workspace_root;
-        let mut workspace_incomplete = info.undecidable;
+        // R26: a touched `.rs` file with no ancestor `Cargo.toml` `[package]` gives `macro_unverified`.
+        let mut workspace_incomplete = info.undecidable || (!file_path.is_empty() && !info.has_package);
 
         let mut workspace_crates: HashSet<String> = HashSet::new();
         let mut crate_name_to_dir: HashMap<String, String> = HashMap::new();
         let mut dep_aliases: HashMap<String, String> = HashMap::new();
         let mut extra_path_dirs: VecDeque<String> = VecDeque::new();
 
-        // 1. Check .cargo/config and .cargo/config.toml for source replacements and R13 `paths`.
-        let (has_source_replacement, config_incomplete) = scan_cargo_configs(
+        // 1. Check .cargo/config and .cargo/config.toml for source replacements, R13 `paths`,
+        //    and R31 `rustflags` / `rustdocflags`.
+        let (has_source_replacement, config_incomplete, config_sets_rustflags) = scan_cargo_configs(
             &crate_root,
             &workspace_root,
             root,
@@ -2061,6 +2403,7 @@ impl WorkspaceMacroIndex {
         if config_incomplete {
             workspace_incomplete = true;
         }
+        let mut cfg_test_may_be_enabled = config_sets_rustflags;
 
         // 2. Discover and parse build-graph Cargo.toml manifests (R1 + R12 + R13).
         let mut visited_manifests: HashSet<String> = HashSet::new();
@@ -2113,8 +2456,18 @@ impl WorkspaceMacroIndex {
             };
             let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
                 workspace_incomplete = true;
+                if dir == crate_root {
+                    cfg_test_may_be_enabled = true;
+                }
                 continue;
             };
+            // R25: unmodeled target or dependency keys make the build graph incomplete.
+            if !validate_manifest_model(&doc) {
+                workspace_incomplete = true;
+                if dir == crate_root {
+                    cfg_test_may_be_enabled = true;
+                }
+            }
             if let Some(pkg) = doc.get("package").and_then(|v| v.as_table()) {
                 package_dirs.insert(dir.clone());
                 package_docs.insert(dir.clone(), doc.clone());
@@ -2182,24 +2535,28 @@ impl WorkspaceMacroIndex {
                     }
                 }
                 if let Some(ws_deps) = ws.get("dependencies").and_then(|v| v.as_table()) {
-                    parse_dep_table(
+                    if !parse_dep_table(
                         ws_deps,
                         &dir,
                         &mut workspace_crates,
                         &mut dep_aliases,
                         &mut queue,
-                    );
+                    ) {
+                        workspace_incomplete = true;
+                    }
                 }
             }
             for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                 if let Some(tbl) = doc.get(section).and_then(|v| v.as_table()) {
-                    parse_dep_table(
+                    if !parse_dep_table(
                         tbl,
                         &dir,
                         &mut workspace_crates,
                         &mut dep_aliases,
                         &mut queue,
-                    );
+                    ) {
+                        workspace_incomplete = true;
+                    }
                 }
             }
             if let Some(target_tbl) = doc.get("target").and_then(|v| v.as_table()) {
@@ -2207,13 +2564,15 @@ impl WorkspaceMacroIndex {
                     if let Some(tt) = target_cfg.as_table() {
                         for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                             if let Some(tbl) = tt.get(section).and_then(|v| v.as_table()) {
-                                parse_dep_table(
+                                if !parse_dep_table(
                                     tbl,
                                     &dir,
                                     &mut workspace_crates,
                                     &mut dep_aliases,
                                     &mut queue,
-                                );
+                                ) {
+                                    workspace_incomplete = true;
+                                }
                             }
                         }
                     }
@@ -2262,6 +2621,21 @@ impl WorkspaceMacroIndex {
         if package_dirs.is_empty() && all_manifests.is_empty() {
             package_dirs.insert(crate_root.clone());
         }
+        // R31: compute per-package `may_emit_rustc_cfg` across indexed workspace packages so
+        // sibling crates in the same workspace can retarget this index in O(1).
+        let mut pkg_build_script_emits_cfg: HashMap<String, bool> = HashMap::new();
+        for (pkg_dir, pkg_doc) in &package_docs {
+            let bs = analyze_package_build_script(pkg_dir, pkg_doc, parsed, root, deadline);
+            pkg_build_script_emits_cfg.insert(pkg_dir.clone(), bs.may_emit_rustc_cfg);
+        }
+        if let Some(&emits) = pkg_build_script_emits_cfg.get(&crate_root) {
+            if emits {
+                cfg_test_may_be_enabled = true;
+            }
+        } else if !all_manifests.is_empty() {
+            cfg_test_may_be_enabled = true;
+        }
+        let has_local_cargo_config = has_cargo_config_below(&crate_root, &workspace_root, root);
 
         // 3. Dependencies with files touched in the diff are workspace code.
         let mut lockfile_touched_in_diff = false;
@@ -2402,6 +2776,7 @@ impl WorkspaceMacroIndex {
         let mut rs_queue: VecDeque<(String, String, bool)> = VecDeque::new(); // (owner_crate_dir, rs_path, is_target_root)
         let mut seen_rs: HashSet<String> = HashSet::new();
         let mut build_graph_unreadable = false;
+        let mut crate_root_macro_use_by_crate: HashMap<String, Vec<String>> = HashMap::new();
 
         let mut sorted_pkg_dirs: Vec<String> = package_dirs.iter().cloned().collect();
         sorted_pkg_dirs.sort();
@@ -2530,10 +2905,29 @@ impl WorkspaceMacroIndex {
             file_to_mod_key.insert(rs.clone(), (owner_dir.clone(), mod_path.clone()));
             collect_module_summaries(troot, &text, &owner_dir, &mod_path, &mut modules);
 
-            if !text.contains("macro_rules") && !text.contains("proc_macro") {
+            // R30 / R33: collect crate-root `#[macro_use] extern crate <c>;` bindings even when the
+            // target root contains no `macro_rules!` or `proc_macro` definitions.
+            let need_imports = is_target_root
+                || text.contains("macro_rules")
+                || text.contains("proc_macro")
+                || text.contains("macro_use");
+            if !need_imports {
                 continue;
             }
             let file_imports = FileImportScope::from_tree(troot, &text);
+            if is_target_root && !file_imports.macro_use_extern_crates.is_empty() {
+                let entry = crate_root_macro_use_by_crate
+                    .entry(owner_dir.clone())
+                    .or_default();
+                for c in &file_imports.macro_use_extern_crates {
+                    if !entry.contains(c) {
+                        entry.push(c.clone());
+                    }
+                }
+            }
+            if !text.contains("macro_rules") && !text.contains("proc_macro") {
+                continue;
+            }
             collect_proc_macros_from_tree(troot, &text, &mut workspace_proc_macros);
 
             // Collect every `macro_definition` in this file.
@@ -2578,28 +2972,87 @@ impl WorkspaceMacroIndex {
             }
         }
 
-        // Finalize R2 `has_unscanned_item_macro` on each module summary now that `workspace_macros`
-        // is populated.
-        for summary in modules.values_mut() {
+        // Finalize R2 / R2a `has_unscanned_item_macro` on each module summary now that
+        // `workspace_macros` and crate-root `#[macro_use] extern crate` are populated.
+        for ((mod_crate_dir, _), summary) in modules.iter_mut() {
+            let crate_has_macro_use_extern = crate_root_macro_use_by_crate
+                .get(mod_crate_dir)
+                .is_some_and(|v| !v.is_empty());
             for item_mac in &summary.item_macros {
-                let (_, segs) = split_rust_path(item_mac);
+                let (leading, segs) = split_rust_path(item_mac);
                 let last = segs.last().map(String::as_str).unwrap_or("");
-                // Safe std item macros that cannot emit macro definitions.
-                if is_safe_stdlib_macro(item_mac)
-                    && matches!(last, "thread_local" | "compile_error")
-                {
+                if matches!(last, "include" | "include_str" | "include_bytes") {
+                    summary.has_unscanned_item_macro = true;
+                    break;
+                }
+                // R2a: item-position std/core macro (other than include*) does NOT poison a glob
+                // source ONLY when it resolves to std under R9 (no shadowing `use`, workspace def,
+                // or crate-root `#[macro_use] extern crate`).
+                let resolves_to_std = is_safe_stdlib_macro(item_mac)
+                    && if leading && segs.len() >= 2 && matches!(segs[0].as_str(), "std" | "core" | "alloc") {
+                        true
+                    } else if segs.len() >= 2 && matches!(segs[0].as_str(), "std" | "core" | "alloc") {
+                        !summary.reexports.contains_key(&segs[0])
+                            && !summary.defined_macros.contains(&segs[0])
+                            && !workspace_crates.contains(&segs[0])
+                    } else if segs.len() == 1 {
+                        !crate_has_macro_use_extern
+                            && !workspace_macros.contains_key(last)
+                            && !workspace_proc_macros.contains(last)
+                            && !summary.defined_macros.contains(last)
+                            && match summary.reexports.get(last) {
+                                None => true,
+                                Some(paths) => !paths.is_empty()
+                                    && paths.iter().all(|rp| {
+                                        rp.first().is_some_and(|r| {
+                                            matches!(r.as_str(), "std" | "core" | "alloc")
+                                        }) && is_safe_stdlib_macro(&rp.join("::"))
+                                    }),
+                            }
+                    } else {
+                        false
+                    };
+                if resolves_to_std {
                     continue;
                 }
-                // Scanned workspace macro whose body emits no macro definitions.
-                if let Some(defs) = workspace_macros.get(last) {
-                    if !defs.is_empty() && defs.iter().all(|d| !d.emits_macro_def && !d.has_route) {
-                        continue;
+                // Scanned workspace macro whose body emits no macro definitions (following R9 alias).
+                let target_ws_name: Option<&str> = if segs.len() == 1 {
+                    match summary.reexports.get(last) {
+                        Some(paths) if paths.len() == 1 => {
+                            let rp = &paths[0];
+                            let orig = rp.last().map(String::as_str).unwrap_or("");
+                            if workspace_proc_macros.contains(orig) {
+                                None
+                            } else {
+                                Some(orig)
+                            }
+                        }
+                        Some(_) => None,
+                        None => Some(last),
+                    }
+                } else {
+                    Some(last)
+                };
+                if let Some(ws_name) = target_ws_name {
+                    if !workspace_proc_macros.contains(ws_name) {
+                        if let Some(defs) = workspace_macros.get(ws_name) {
+                            if !defs.is_empty()
+                                && defs.iter().all(|d| !d.emits_macro_def && !d.has_route)
+                            {
+                                continue;
+                            }
+                        }
                     }
                 }
                 summary.has_unscanned_item_macro = true;
                 break;
             }
         }
+
+        let crate_root_macro_use_extern_crates = crate_root_macro_use_by_crate
+            .get(&crate_root)
+            .cloned()
+            .unwrap_or_default();
 
         WorkspaceMacroIndex {
             crate_root,
@@ -2616,7 +3069,66 @@ impl WorkspaceMacroIndex {
             workspace_incomplete,
             build_graph_unreadable,
             has_source_replacement,
+            crate_root_macro_use_extern_crates,
+            cfg_test_may_be_enabled,
+            package_dirs,
+            crate_root_macro_use_by_crate,
+            cargo_config_sets_rustflags: config_sets_rustflags,
+            pkg_build_script_emits_cfg,
+            has_local_cargo_config,
         }
+    }
+
+    /// Reuse an already-built `WorkspaceMacroIndex` from `ws_cache` for another crate in the same
+    /// governing workspace (O(1) instead of re-parsing the whole workspace per crate), falling back
+    /// to [`WorkspaceMacroIndex::build`] when no compatible workspace index is cached or when the
+    /// crate has its own `.cargo/config*`.
+    pub fn ensure_cached(
+        ws_cache: &mut HashMap<String, WorkspaceMacroIndex>,
+        file_path: &str,
+        parsed: &ParsedDiff,
+        root: &mut ContextRoot,
+        deadline: &Deadline,
+    ) -> String {
+        let info = find_crate_and_workspace_roots_exact(file_path, root);
+        let cr = info.crate_root.clone();
+        if ws_cache.contains_key(&cr) {
+            return cr;
+        }
+        if info.has_package
+            && !info.undecidable
+            && !has_cargo_config_below(&cr, &info.workspace_root, root)
+        {
+            if let Some(retargeted) = ws_cache.values().find_map(|existing| {
+                if existing.workspace_root == info.workspace_root
+                    && !existing.has_local_cargo_config
+                    && existing.package_dirs.contains(&cr)
+                {
+                    let mut view = existing.clone();
+                    view.crate_root = cr.clone();
+                    view.crate_root_macro_use_extern_crates = existing
+                        .crate_root_macro_use_by_crate
+                        .get(&cr)
+                        .cloned()
+                        .unwrap_or_default();
+                    view.cfg_test_may_be_enabled = existing.cargo_config_sets_rustflags
+                        || existing
+                            .pkg_build_script_emits_cfg
+                            .get(&cr)
+                            .copied()
+                            .unwrap_or(true);
+                    Some(view)
+                } else {
+                    None
+                }
+            }) {
+                ws_cache.insert(cr.clone(), retargeted);
+                return cr;
+            }
+        }
+        let idx = WorkspaceMacroIndex::build(file_path, parsed, root, deadline);
+        ws_cache.insert(cr.clone(), idx);
+        cr
     }
 
     /// R6: True when `full_path` (resolved through `file_scope` aliases) names a pinned external
@@ -2705,7 +3217,11 @@ impl WorkspaceMacroIndex {
         if file_scope.has_workspace_macro_use {
             return GlobOutcome::Unverified;
         }
-        for ext_crate in &file_scope.macro_use_extern_crates {
+        for ext_crate in file_scope
+            .macro_use_extern_crates
+            .iter()
+            .chain(self.crate_root_macro_use_extern_crates.iter())
+        {
             if !self.external_crates.contains(ext_crate) {
                 return GlobOutcome::Unverified;
             }
@@ -2868,8 +3384,8 @@ impl WorkspaceMacroIndex {
         }
     }
 
-    /// True when `file_scope` brings in at least one verified external crate via glob or
-    /// `#[macro_use] extern crate`.
+    /// True when `file_scope` (or the crate root) brings in at least one verified external crate
+    /// via glob or `#[macro_use] extern crate`.
     pub fn has_verified_external_glob_or_macro_use(&self, file_scope: &FileImportScope) -> bool {
         file_scope
             .glob_roots
@@ -2878,6 +3394,7 @@ impl WorkspaceMacroIndex {
             || file_scope
                 .macro_use_extern_crates
                 .iter()
+                .chain(self.crate_root_macro_use_extern_crates.iter())
                 .any(|c| self.external_crates.contains(c))
     }
 }
@@ -3059,12 +3576,30 @@ pub fn resolve_macro_invocation_in_mod(
         return MacroResolution::StdCore;
     }
 
-    // 3. Single-segment std macro: resolve globs under R2 without poisoning.
+    // 3. Single-segment std macro: resolve through crate-root/file `#[macro_use] extern crate`
+    //    (R30) and globs (R2) without poisoning.
     if segs.len() == 1 && is_safe_stdlib_macro(full_path) {
         if ws.workspace_incomplete {
             // Even when incomplete, only fail if a glob/macro_use could shadow it OR workspace
             // build graph couldn't be enumerated (which could hide a #[macro_export] macro).
             return MacroResolution::Unresolved;
+        }
+        // R30: `#[macro_use] extern crate <c>;` in the crate root (or file) brings all of `<c>`'s
+        // `#[macro_export]` macros into the macro prelude, shadowing std prelude macros like `vec!`.
+        let mut has_pinned_macro_use_extern = false;
+        for ext_crate in file_scope
+            .macro_use_extern_crates
+            .iter()
+            .chain(ws.crate_root_macro_use_extern_crates.iter())
+        {
+            if ws.external_crates.contains(ext_crate) {
+                has_pinned_macro_use_extern = true;
+            } else {
+                return MacroResolution::Unresolved;
+            }
+        }
+        if has_pinned_macro_use_extern {
+            return MacroResolution::External;
         }
         match ws.resolve_name_through_globs(calling_file, enclosing_mod, file_scope, name) {
             GlobOutcome::Clean | GlobOutcome::External => return MacroResolution::StdCore,
@@ -3308,10 +3843,20 @@ pub fn resolve_attribute_path_in_mod(
     // 2. Built-in Rust compiler/tool attribute.
     if is_builtin_attribute(attr_path) {
         if segs.len() == 1 {
-            // Check if a glob could shadow a built-in attribute (like `#[test]`).
+            // Check if a glob or crate-root `#[macro_use] extern crate` could shadow a built-in
+            // attribute (like `#[test]`) (R2 / R33).
             if matches!(name, "test" | "bench" | "derive") {
                 if ws.workspace_incomplete {
                     return MacroResolution::Unresolved;
+                }
+                for ext_crate in file_scope
+                    .macro_use_extern_crates
+                    .iter()
+                    .chain(ws.crate_root_macro_use_extern_crates.iter())
+                {
+                    if !ws.external_crates.contains(ext_crate) {
+                        return MacroResolution::Unresolved;
+                    }
                 }
                 match ws.resolve_name_through_globs(calling_file, enclosing_mod, file_scope, name) {
                     GlobOutcome::Clean | GlobOutcome::External => {}
@@ -3699,44 +4244,744 @@ pub fn string_arg_resolves_to_file_or_dir(
     false
 }
 
-/// R1 / R21: Collect every `.rs` file in the repository's Cargo build-graph module tree(s)
-/// (target roots of build-graph crates + files reached via `mod`, `#[path]`, and `include!`),
-/// plus any non-deleted touched `.rs` files in `parsed`.
-///
-/// Returns `(rs_files, build_graph_incomplete)`. When there is no `Cargo.toml` anywhere under
-/// `root`, falls back to listing all `.rs` files under `root`. Unreferenced fixture `.rs` files
-/// (e.g. `examples/x/fixtures/bad.rs`) are NOT visited and cannot make the scan incomplete.
-pub(crate) fn collect_repo_build_graph_rs_files(
+/// R29 / R31: Summary of a Cargo package's build script (`package.build` or default `build.rs`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BuildScriptReport {
+    pub has_build_script: bool,
+    /// R29: true unless the build script is proven to read no files.
+    pub may_read_files: bool,
+    /// R31: true if the build script may emit `rustc-cfg`.
+    pub may_emit_rustc_cfg: bool,
+}
+
+fn build_script_ast_may_read_files(root: Node<'_>, source: &str) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if matches!(
+            kind,
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
+        ) {
+            continue;
+        }
+        match kind {
+            "macro_definition" => return true,
+            "use_declaration" => {
+                let txt = source.get(node.byte_range()).unwrap_or("");
+                let mut tmp = FileImportScope::default();
+                if let Some(arg) = node.child_by_field_name("argument") {
+                    collect_use_tree(arg, source, &mut Vec::new(), &[], &mut tmp);
+                }
+                for paths in tmp.imported_paths.values() {
+                    for segs in paths {
+                        if segs.iter().any(|s| {
+                            matches!(
+                                s.as_str(),
+                                "fs"
+                                    | "io"
+                                    | "process"
+                                    | "Command"
+                                    | "File"
+                                    | "OpenOptions"
+                                    | "BufReader"
+                                    | "BufWriter"
+                                    | "ReadDir"
+                                    | "DirBuilder"
+                                    | "include"
+                                    | "include_str"
+                                    | "include_bytes"
+                                    | "env"
+                                    | "option_env"
+                            )
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+                for (_, gsegs) in &tmp.scoped_globs {
+                    if gsegs
+                        .iter()
+                        .any(|s| matches!(s.as_str(), "fs" | "io" | "process" | "env"))
+                    {
+                        return true;
+                    }
+                }
+                if txt.contains("include") && (txt.contains("include_str") || txt.contains("include_bytes")) {
+                    return true;
+                }
+            }
+            "macro_invocation" => {
+                let raw = node
+                    .child_by_field_name("macro")
+                    .and_then(|m| source.get(m.byte_range()))
+                    .unwrap_or("");
+                let (_, segs) = split_rust_path(raw);
+                let last = segs.last().map(String::as_str).unwrap_or("");
+                if matches!(
+                    last,
+                    "include" | "include_str" | "include_bytes" | "env" | "option_env"
+                ) {
+                    return true;
+                }
+                if !is_safe_stdlib_macro(raw) {
+                    return true;
+                }
+                // Inspect token_tree for nested `env!`, `option_env!`, `include*!`, `fs`, `io`, `Command`.
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    stack.push(ch);
+                }
+                continue;
+            }
+            "scoped_identifier" | "scoped_type_identifier" => {
+                let raw = source.get(node.byte_range()).unwrap_or("");
+                let (_, segs) = split_rust_path(raw);
+                if segs.iter().any(|s| {
+                    matches!(
+                        s.as_str(),
+                        "fs"
+                            | "io"
+                            | "process"
+                            | "Command"
+                            | "File"
+                            | "OpenOptions"
+                            | "BufReader"
+                            | "BufWriter"
+                            | "ReadDir"
+                            | "DirBuilder"
+                    )
+                }) {
+                    return true;
+                }
+            }
+            "identifier" | "type_identifier" => {
+                let id = strip_raw_ident(source.get(node.byte_range()).unwrap_or("").trim());
+                if matches!(
+                    id,
+                    "Command"
+                        | "File"
+                        | "OpenOptions"
+                        | "BufReader"
+                        | "BufWriter"
+                        | "ReadDir"
+                        | "DirBuilder"
+                ) {
+                    return true;
+                }
+                // Catch `env!` / `option_env!` / `include*!` nested inside a macro `token_tree`.
+                if matches!(
+                    id,
+                    "include" | "include_str" | "include_bytes" | "env" | "option_env"
+                ) && node.next_sibling().is_some_and(|n| n.kind() == "!")
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    false
+}
+
+fn build_script_ast_may_emit_rustc_cfg(root: Node<'_>, source: &str) -> bool {
+    if source.contains("rustc-cfg") {
+        return true;
+    }
+    // Check string literals & tokens outside comments for `rustc-cfg` or split `rustc` + `cfg`.
+    let mut saw_rustc = false;
+    let mut saw_cfg = false;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if matches!(kind, "line_comment" | "block_comment") {
+            continue;
+        }
+        if kind == "macro_definition" {
+            return true;
+        }
+        if kind == "macro_invocation" {
+            let raw = node
+                .child_by_field_name("macro")
+                .and_then(|m| source.get(m.byte_range()))
+                .unwrap_or("");
+            if !is_safe_stdlib_macro(raw) {
+                return true;
+            }
+        }
+        if matches!(kind, "string_literal" | "raw_string_literal") {
+            let txt = source.get(node.byte_range()).unwrap_or("");
+            if txt.contains("rustc-cfg") {
+                return true;
+            }
+            if txt.contains("rustc") {
+                saw_rustc = true;
+            }
+            if txt.contains("cfg") {
+                saw_cfg = true;
+            }
+            continue;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    saw_rustc && saw_cfg
+}
+
+/// R29 / R31: Analyze a package's build script and its ENTIRE module tree (following `mod`,
+/// `#[path]`, and `include!`), plus `[build-dependencies]`.
+pub(crate) fn analyze_package_build_script(
+    pkg_dir: &str,
+    doc: &toml::Value,
     parsed: &ParsedDiff,
     root: &mut ContextRoot,
     deadline: &Deadline,
-) -> (Vec<String>, bool) {
+) -> BuildScriptReport {
+    let pkg = doc.get("package").and_then(|v| v.as_table());
+    let build_script_path = match pkg.and_then(|p| p.get("build")) {
+        Some(toml::Value::Boolean(false)) => return BuildScriptReport::default(),
+        Some(toml::Value::String(s)) => match join_rel(pkg_dir, s) {
+            Some(p) => p,
+            None => {
+                return BuildScriptReport {
+                    has_build_script: true,
+                    may_read_files: true,
+                    may_emit_rustc_cfg: true,
+                };
+            }
+        },
+        Some(toml::Value::Boolean(true)) | None => {
+            let b = manifest_join(pkg_dir, "build.rs");
+            if file_exists_in_post(&b, parsed, root) {
+                b
+            } else {
+                return BuildScriptReport::default();
+            }
+        }
+        Some(_) => {
+            return BuildScriptReport {
+                has_build_script: true,
+                may_read_files: true,
+                may_emit_rustc_cfg: true,
+            };
+        }
+    };
+
+    // Check `[build-dependencies]` and `[target.*.build-dependencies]`.
+    let mut has_build_deps = match doc.get("build-dependencies") {
+        None => false,
+        Some(v) => match v.as_table() {
+            Some(t) => !t.is_empty(),
+            None => true,
+        },
+    };
+    if !has_build_deps {
+        if let Some(target_tbl) = doc.get("target").and_then(|v| v.as_table()) {
+            for cfg in target_tbl.values() {
+                if let Some(bd) = cfg.as_table().and_then(|t| t.get("build-dependencies")) {
+                    if bd.as_table().is_none_or(|t| !t.is_empty()) {
+                        has_build_deps = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut may_read_files = has_build_deps;
+    let mut may_emit_rustc_cfg = has_build_deps;
+
+    let mut queue: VecDeque<(String, bool)> = VecDeque::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(build_script_path.clone());
+    queue.push_back((build_script_path, true));
+
+    while let Some((rs, is_target_root)) = queue.pop_front() {
+        if deadline.expired() {
+            return BuildScriptReport {
+                has_build_script: true,
+                may_read_files: true,
+                may_emit_rustc_cfg: true,
+            };
+        }
+        let touched = parsed
+            .files
+            .iter()
+            .find(|f| f.all_names().iter().any(|n| *n == rs));
+        if touched.is_some_and(|f| f.is_deleted()) {
+            may_read_files = true;
+            may_emit_rustc_cfg = true;
+            continue;
+        }
+        let text = match touched {
+            Some(f) => match verified_post_image(f, Some(&mut *root)) {
+                Some(t) => t,
+                None => {
+                    may_read_files = true;
+                    may_emit_rustc_cfg = true;
+                    continue;
+                }
+            },
+            None => match root.read_checked(&rs) {
+                ReadOutcome::Text(t) => t,
+                _ => {
+                    may_read_files = true;
+                    may_emit_rustc_cfg = true;
+                    continue;
+                }
+            },
+        };
+        let Ok(tree) = parse_tree(Lang::Rust, &text, deadline) else {
+            may_read_files = true;
+            may_emit_rustc_cfg = true;
+            continue;
+        };
+        let troot = tree.root_node();
+        if troot.has_error() {
+            may_read_files = true;
+            may_emit_rustc_cfg = true;
+        }
+        if build_script_ast_may_read_files(troot, &text) {
+            may_read_files = true;
+        }
+        if build_script_ast_may_emit_rustc_cfg(troot, &text) {
+            may_emit_rustc_cfg = true;
+        }
+        let (children, has_unresolved) =
+            collect_rust_module_children(troot, &text, &rs, is_target_root, parsed, root);
+        if has_unresolved {
+            may_read_files = true;
+            may_emit_rustc_cfg = true;
+        }
+        for ch in children {
+            if seen.insert(ch.clone()) {
+                queue.push_back((ch, false));
+            }
+        }
+    }
+
+    BuildScriptReport {
+        has_build_script: true,
+        may_read_files,
+        may_emit_rustc_cfg,
+    }
+}
+
+/// R32: Cached result of a package's complete module-tree reachability BFS.
+#[derive(Debug, Clone)]
+pub(crate) struct PackageModuleReach {
+    pub non_test_reached: HashSet<String>,
+    pub test_only_reached: HashSet<String>,
+}
+
+impl PackageModuleReach {
+    pub fn is_proven_test_only(&self, target_path: &str) -> bool {
+        !self.non_test_reached.contains(target_path)
+            && self.test_only_reached.contains(target_path)
+    }
+}
+
+/// R32 (using R24-R26 and R31): Compute complete non-test vs test-only module-tree reachability
+/// for a Cargo package `pkg_dir`. Returns `None` if manifest/module resolution is incomplete.
+pub(crate) fn compute_package_module_reach(
+    pkg_dir: &str,
+    parsed: &ParsedDiff,
+    root: &mut ContextRoot,
+    cfg_test_may_be_enabled: bool,
+    deadline: &Deadline,
+) -> Option<PackageModuleReach> {
+    let manifest_path = manifest_join(pkg_dir, "Cargo.toml");
+    let ReadOutcome::Text(manifest_text) = root.read_checked(&manifest_path) else {
+        return None;
+    };
+    let Ok(doc) = toml::from_str::<toml::Value>(&manifest_text) else {
+        return None;
+    };
+    let target_roots = collect_package_target_roots_classified(&doc, pkg_dir, parsed, root)?;
+
+    let mut non_test_reached: HashSet<String> = HashSet::new();
+    let mut test_only_reached: HashSet<String> = HashSet::new();
+    let mut visited: HashSet<(String, bool)> = HashSet::new();
+    let mut queue: VecDeque<(String, bool, bool)> = VecDeque::new(); // (rs, is_target_root, via_test_only)
+
+    for (rs, _is_explicit, is_test_target) in target_roots {
+        if is_test_target {
+            test_only_reached.insert(rs.clone());
+        } else {
+            non_test_reached.insert(rs.clone());
+        }
+        if visited.insert((rs.clone(), is_test_target)) {
+            queue.push_back((rs, true, is_test_target));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_mod_reach(
+        container: Node<'_>,
+        source: &str,
+        file_dir: &str,
+        mod_dir: &str,
+        in_inline_mod: bool,
+        via_test_only: bool,
+        cfg_test_may_be_enabled: bool,
+        parsed: &ParsedDiff,
+        root: &ContextRoot,
+        out_children: &mut Vec<(String, bool)>,
+        incomplete: &mut bool,
+    ) {
+        let path_attr_base = if in_inline_mod { mod_dir } else { file_dir };
+        let mut cursor = container.walk();
+        let children: Vec<Node<'_>> = container.children(&mut cursor).collect();
+        let mut pending_path_attrs: Vec<Option<String>> = Vec::new();
+        let mut pending_literal_cfg_test = false;
+        let mut pending_has_cfg_attr = false;
+
+        for child in children {
+            match child.kind() {
+                "line_comment" | "block_comment" | "macro_definition" => continue,
+                "attribute_item" => {
+                    pending_path_attrs.extend(extract_attr_path_literals(child, source));
+                    let sq: String = source
+                        .get(child.byte_range())
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|c| !c.is_ascii_whitespace())
+                        .collect();
+                    if (sq == "#[cfg(test)]" || sq == "#[r#cfg(test)]") && !cfg_test_may_be_enabled
+                    {
+                        pending_literal_cfg_test = true;
+                    }
+                    if sq.contains("cfg_attr") {
+                        pending_has_cfg_attr = true;
+                    }
+                }
+                "mod_item" => {
+                    let path_attrs = std::mem::take(&mut pending_path_attrs);
+                    let item_test_only = via_test_only
+                        || (pending_literal_cfg_test && !pending_has_cfg_attr);
+                    pending_literal_cfg_test = false;
+                    pending_has_cfg_attr = false;
+
+                    let mod_name = child
+                        .child_by_field_name("name")
+                        .and_then(|n| source.get(n.byte_range()))
+                        .map(|s| strip_raw_ident(s.trim()))
+                        .unwrap_or("");
+                    if let Some(body_node) = child.child_by_field_name("body") {
+                        if !path_attrs.is_empty() {
+                            for p in path_attrs {
+                                if let Some(rel) = p {
+                                    if let Some(sub_dir) = join_rel(path_attr_base, &rel) {
+                                        walk_mod_reach(
+                                            body_node,
+                                            source,
+                                            file_dir,
+                                            &sub_dir,
+                                            true,
+                                            item_test_only,
+                                            cfg_test_may_be_enabled,
+                                            parsed,
+                                            root,
+                                            out_children,
+                                            incomplete,
+                                        );
+                                    } else {
+                                        *incomplete = true;
+                                    }
+                                } else {
+                                    *incomplete = true;
+                                }
+                            }
+                        } else {
+                            let sub_dir = if mod_dir.is_empty() {
+                                mod_name.to_string()
+                            } else {
+                                format!("{mod_dir}/{mod_name}")
+                            };
+                            walk_mod_reach(
+                                body_node,
+                                source,
+                                file_dir,
+                                &sub_dir,
+                                true,
+                                item_test_only,
+                                cfg_test_may_be_enabled,
+                                parsed,
+                                root,
+                                out_children,
+                                incomplete,
+                            );
+                        }
+                    } else if !path_attrs.is_empty() {
+                        for p in path_attrs {
+                            if let Some(rel) = p {
+                                if let Some(resolved) = join_rel(path_attr_base, &rel) {
+                                    out_children.push((resolved, item_test_only));
+                                } else {
+                                    *incomplete = true;
+                                }
+                            } else {
+                                *incomplete = true;
+                            }
+                        }
+                    } else if !mod_name.is_empty() {
+                        let c1 = if mod_dir.is_empty() {
+                            format!("{mod_name}.rs")
+                        } else {
+                            format!("{mod_dir}/{mod_name}.rs")
+                        };
+                        let c2 = if mod_dir.is_empty() {
+                            format!("{mod_name}/mod.rs")
+                        } else {
+                            format!("{mod_dir}/{mod_name}/mod.rs")
+                        };
+                        let has_c1 = file_exists_in_post(&c1, parsed, root);
+                        let has_c2 = file_exists_in_post(&c2, parsed, root);
+                        if has_c1 {
+                            out_children.push((c1, item_test_only));
+                        }
+                        if has_c2 {
+                            out_children.push((c2, item_test_only));
+                        }
+                        if !has_c1 && !has_c2 {
+                            *incomplete = true;
+                        }
+                    }
+                }
+                _ => {
+                    let item_test_only = via_test_only
+                        || (pending_literal_cfg_test && !pending_has_cfg_attr);
+                    pending_literal_cfg_test = false;
+                    pending_has_cfg_attr = false;
+                    for p in pending_path_attrs.drain(..) {
+                        if let Some(rel) = p {
+                            if let Some(resolved) = join_rel(path_attr_base, &rel) {
+                                out_children.push((resolved, item_test_only));
+                            } else {
+                                *incomplete = true;
+                            }
+                        } else {
+                            *incomplete = true;
+                        }
+                    }
+                    // Also follow `include!("...")` and `mod` inside blocks.
+                    let mut estack = vec![child];
+                    while let Some(en) = estack.pop() {
+                        match en.kind() {
+                            "line_comment" | "block_comment" | "string_literal"
+                            | "raw_string_literal" | "macro_definition" => continue,
+                            "block" => {
+                                walk_mod_reach(
+                                    en,
+                                    source,
+                                    file_dir,
+                                    mod_dir,
+                                    in_inline_mod,
+                                    item_test_only,
+                                    cfg_test_may_be_enabled,
+                                    parsed,
+                                    root,
+                                    out_children,
+                                    incomplete,
+                                );
+                            }
+                            "macro_invocation" => {
+                                if let Some(mn) = en.child_by_field_name("macro") {
+                                    let raw = source.get(mn.byte_range()).unwrap_or("");
+                                    let last =
+                                        strip_raw_ident(raw.rsplit("::").next().unwrap_or(raw).trim());
+                                    if last == "include" {
+                                        let mut c = en.walk();
+                                        let tt_opt =
+                                            en.children(&mut c).find(|x| x.kind() == "token_tree");
+                                        let mut resolved_one = false;
+                                        if let Some(tt) = tt_opt {
+                                            let mut tc = tt.walk();
+                                            let inner: Vec<Node<'_>> = tt
+                                                .children(&mut tc)
+                                                .filter(|x| {
+                                                    x.is_named()
+                                                        && !matches!(
+                                                            x.kind(),
+                                                            "line_comment" | "block_comment"
+                                                        )
+                                                })
+                                                .collect();
+                                            if inner.len() == 1 {
+                                                if let Some(rel) =
+                                                    plain_rust_string_literal(inner[0], source)
+                                                {
+                                                    if let Some(resolved) = join_rel(file_dir, &rel) {
+                                                        out_children.push((resolved, item_test_only));
+                                                        resolved_one = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !resolved_one {
+                                            *incomplete = true;
+                                        }
+                                        continue;
+                                    }
+                                }
+                                let mut c = en.walk();
+                                for ch in en.children(&mut c) {
+                                    estack.push(ch);
+                                }
+                            }
+                            _ => {
+                                let mut c = en.walk();
+                                for ch in en.children(&mut c) {
+                                    estack.push(ch);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut incomplete = false;
+    while let Some((rs, is_target_root, via_test_only)) = queue.pop_front() {
+        if deadline.expired() {
+            return None;
+        }
+        let touched = parsed
+            .files
+            .iter()
+            .find(|f| f.all_names().iter().any(|n| *n == rs));
+        if touched.is_some_and(|f| f.is_deleted()) {
+            continue;
+        }
+        let text = match touched {
+            Some(f) => verified_post_image(f, Some(&mut *root))?,
+            None => match root.read_checked(&rs) {
+                ReadOutcome::Text(t) => t,
+                _ => return None,
+            },
+        };
+        let Ok(tree) = parse_tree(Lang::Rust, &text, deadline) else {
+            return None;
+        };
+        let troot = tree.root_node();
+        if troot.has_error() {
+            return None;
+        }
+        let (file_dir, fname) = rs.rsplit_once('/').unwrap_or(("", rs.as_str()));
+        let initial_mod_dir = if is_target_root
+            || matches!(fname, "lib.rs" | "main.rs" | "mod.rs" | "build.rs")
+        {
+            file_dir.to_string()
+        } else if let Some(stem) = fname.strip_suffix(".rs") {
+            if file_dir.is_empty() {
+                stem.to_string()
+            } else {
+                format!("{file_dir}/{stem}")
+            }
+        } else {
+            file_dir.to_string()
+        };
+        let mut children: Vec<(String, bool)> = Vec::new();
+        walk_mod_reach(
+            troot,
+            &text,
+            file_dir,
+            &initial_mod_dir,
+            false,
+            via_test_only,
+            cfg_test_may_be_enabled,
+            parsed,
+            root,
+            &mut children,
+            &mut incomplete,
+        );
+        if incomplete {
+            return None;
+        }
+        for (child_path, child_test_only) in children {
+            if child_test_only {
+                test_only_reached.insert(child_path.clone());
+            } else {
+                non_test_reached.insert(child_path.clone());
+            }
+            if visited.insert((child_path.clone(), child_test_only)) {
+                queue.push_back((child_path, false, child_test_only));
+            }
+        }
+    }
+
+    Some(PackageModuleReach {
+        non_test_reached,
+        test_only_reached,
+    })
+}
+
+/// R1 / R21 / R26 / R29: Result of walking every Cargo package's build-graph module tree under
+/// `--root` for repository-wide S9 reachability.
+#[derive(Debug, Default)]
+pub(crate) struct RepoBuildGraph {
+    /// `(rs_path, is_target_root)` for every `.rs` file reached in the build graph(s).
+    pub rs_files: Vec<(String, bool)>,
+    /// True if any manifest, target root, module target, or file read/parse failed (fail closed).
+    pub incomplete: bool,
+    /// R29: `(pkg_dir, may_read_files)` for every package with a build script that may read files.
+    pub pkg_build_script_reads: Vec<(String, bool)>,
+}
+
+/// R1 / R21 / R25 / R26 / R29: Collect every `.rs` file in the repository's Cargo build-graph
+/// module tree(s) (including non-member packages like `tools/gen/`), plus any non-deleted touched
+/// `.rs` files in `parsed`, and analyze each package's build script under R29.
+pub(crate) fn collect_repo_build_graph(
+    parsed: &ParsedDiff,
+    root: &mut ContextRoot,
+    deadline: &Deadline,
+) -> RepoBuildGraph {
     let mut incomplete = false;
     let all_manifests: Vec<String> = match root.list_files_with_ext("", "Cargo.toml", 512) {
         Some(list) => list
             .into_iter()
             .filter(|p| p == "Cargo.toml" || p.ends_with("/Cargo.toml"))
             .collect(),
-        None => return (Vec::new(), true),
+        None => {
+            return RepoBuildGraph {
+                incomplete: true,
+                ..Default::default()
+            };
+        }
     };
 
     if all_manifests.is_empty() {
-        let mut rs_files = match root.list_files_with_ext("", ".rs", 2048) {
-            Some(f) => f,
-            None => return (Vec::new(), true),
+        let mut rs_files: Vec<(String, bool)> = match root.list_files_with_ext("", ".rs", 2048) {
+            Some(f) => f.into_iter().map(|p| (p, true)).collect(),
+            None => {
+                return RepoBuildGraph {
+                    incomplete: true,
+                    ..Default::default()
+                };
+            }
         };
         for f in &parsed.files {
             if !f.is_deleted() {
                 if let Some(np) = f.new_path.as_deref() {
                     if classify_path(np) == FileClass::Code(Lang::Rust)
-                        && !rs_files.iter().any(|x| x == np)
+                        && !rs_files.iter().any(|(x, _)| x == np)
                     {
-                        rs_files.push(np.to_string());
+                        rs_files.push((np.to_string(), false));
                     }
                 }
             }
         }
-        return (rs_files, false);
+        return RepoBuildGraph {
+            rs_files,
+            incomplete: false,
+            pkg_build_script_reads: Vec::new(),
+        };
     }
 
     let all_manifest_dirs: HashSet<String> = all_manifests
@@ -3764,11 +5009,14 @@ pub(crate) fn collect_repo_build_graph_rs_files(
     let mut dummy_aliases: HashMap<String, String> = HashMap::new();
     let mut extra_path_dirs: VecDeque<String> = VecDeque::new();
 
-    if all_manifest_dirs.contains("") {
-        queue.push_back(String::new());
-        let (_, cfg_inc) = scan_cargo_configs(
-            "",
-            "",
+    // R26: seed EVERY manifest directory in the repo so non-member packages (e.g. `tools/gen/`)
+    // also contribute their own target roots to the S9 reach search.
+    let mut sorted_manifest_dirs: Vec<String> = all_manifest_dirs.iter().cloned().collect();
+    sorted_manifest_dirs.sort();
+    for d in sorted_manifest_dirs {
+        let (_, cfg_inc, _) = scan_cargo_configs(
+            &d,
+            &d,
             root,
             &mut dummy_ws_crates,
             &mut extra_path_dirs,
@@ -3776,30 +5024,7 @@ pub(crate) fn collect_repo_build_graph_rs_files(
         if cfg_inc {
             incomplete = true;
         }
-    } else {
-        // Multi-crate repo with no root Cargo.toml: seed top-level manifests.
-        let mut top_dirs: Vec<String> = all_manifest_dirs
-            .iter()
-            .filter(|d| {
-                let comps: Vec<&str> = d.split('/').collect();
-                !(1..comps.len()).any(|i| all_manifest_dirs.contains(&comps[..i].join("/")))
-            })
-            .cloned()
-            .collect();
-        top_dirs.sort();
-        for d in top_dirs {
-            let (_, cfg_inc) = scan_cargo_configs(
-                &d,
-                &d,
-                root,
-                &mut dummy_ws_crates,
-                &mut extra_path_dirs,
-            );
-            if cfg_inc {
-                incomplete = true;
-            }
-            queue.push_back(d);
-        }
+        queue.push_back(d);
     }
     // Also seed the governing workspace of any touched `.rs` file in `parsed`.
     for f in &parsed.files {
@@ -3829,7 +5054,10 @@ pub(crate) fn collect_repo_build_graph_rs_files(
 
     while let Some(dir) = queue.pop_front() {
         if deadline.expired() {
-            return (Vec::new(), true);
+            return RepoBuildGraph {
+                incomplete: true,
+                ..Default::default()
+            };
         }
         if !visited_manifests.insert(dir.clone()) {
             continue;
@@ -3846,6 +5074,9 @@ pub(crate) fn collect_repo_build_graph_rs_files(
             incomplete = true;
             continue;
         };
+        if !validate_manifest_model(&doc) {
+            incomplete = true;
+        }
         if doc.get("package").and_then(|v| v.as_table()).is_some() {
             package_dirs.insert(dir.clone());
             package_docs.insert(dir.clone(), doc.clone());
@@ -3902,24 +5133,28 @@ pub(crate) fn collect_repo_build_graph_rs_files(
                 }
             }
             if let Some(ws_deps) = ws.get("dependencies").and_then(|v| v.as_table()) {
-                parse_dep_table(
+                if !parse_dep_table(
                     ws_deps,
                     &dir,
                     &mut dummy_ws_crates,
                     &mut dummy_aliases,
                     &mut queue,
-                );
+                ) {
+                    incomplete = true;
+                }
             }
         }
         for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
             if let Some(tbl) = doc.get(section).and_then(|v| v.as_table()) {
-                parse_dep_table(
+                if !parse_dep_table(
                     tbl,
                     &dir,
                     &mut dummy_ws_crates,
                     &mut dummy_aliases,
                     &mut queue,
-                );
+                ) {
+                    incomplete = true;
+                }
             }
         }
         if let Some(target_tbl) = doc.get("target").and_then(|v| v.as_table()) {
@@ -3927,13 +5162,15 @@ pub(crate) fn collect_repo_build_graph_rs_files(
                 if let Some(tt) = target_cfg.as_table() {
                     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                         if let Some(tbl) = tt.get(section).and_then(|v| v.as_table()) {
-                            parse_dep_table(
+                            if !parse_dep_table(
                                 tbl,
                                 &dir,
                                 &mut dummy_ws_crates,
                                 &mut dummy_aliases,
                                 &mut queue,
-                            );
+                            ) {
+                                incomplete = true;
+                            }
                         }
                     }
                 }
@@ -3977,7 +5214,8 @@ pub(crate) fn collect_repo_build_graph_rs_files(
 
     let mut rs_queue: VecDeque<(String, bool)> = VecDeque::new();
     let mut seen_rs: HashSet<String> = HashSet::new();
-    let mut visited_out: Vec<String> = Vec::new();
+    let mut visited_out: Vec<(String, bool)> = Vec::new();
+    let mut pkg_build_script_reads: Vec<(String, bool)> = Vec::new();
 
     let mut sorted_pkg_dirs: Vec<String> = package_dirs.into_iter().collect();
     sorted_pkg_dirs.sort();
@@ -3986,6 +5224,11 @@ pub(crate) fn collect_repo_build_graph_rs_files(
             incomplete = true;
             continue;
         };
+        // R29: analyze each package's build script (if any) across its whole module tree.
+        let bs = analyze_package_build_script(pkg_dir, doc, parsed, root, deadline);
+        if bs.has_build_script {
+            pkg_build_script_reads.push((pkg_dir.clone(), bs.may_read_files));
+        }
         match collect_package_target_roots(doc, pkg_dir, parsed, root) {
             Some(target_roots) => {
                 for (rs, is_explicit) in target_roots {
@@ -4028,7 +5271,11 @@ pub(crate) fn collect_repo_build_graph_rs_files(
 
     while let Some((rs, is_target_root)) = rs_queue.pop_front() {
         if deadline.expired() {
-            return (visited_out, true);
+            return RepoBuildGraph {
+                rs_files: visited_out,
+                incomplete: true,
+                pkg_build_script_reads,
+            };
         }
         let touched = parsed
             .files
@@ -4037,7 +5284,7 @@ pub(crate) fn collect_repo_build_graph_rs_files(
         if touched.is_some_and(|f| f.is_deleted()) {
             continue;
         }
-        visited_out.push(rs.clone());
+        visited_out.push((rs.clone(), is_target_root));
         let text = match touched {
             Some(f) => match verified_post_image(f, Some(&mut *root)) {
                 Some(t) => t,
@@ -4074,5 +5321,9 @@ pub(crate) fn collect_repo_build_graph_rs_files(
         }
     }
 
-    (visited_out, incomplete)
+    RepoBuildGraph {
+        rs_files: visited_out,
+        incomplete,
+        pkg_build_script_reads,
+    }
 }

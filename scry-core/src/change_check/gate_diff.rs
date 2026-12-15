@@ -21,7 +21,7 @@ use super::diff::{
     FileDiff, LineKind, Limits, Transfer,
 };
 use super::git_check::{cross_check_bytes, git_version};
-use super::macros::{find_crate_and_workspace_roots_exact, WorkspaceMacroIndex};
+use super::macros::WorkspaceMacroIndex;
 use super::ts_scan::{
     rust_code_lines_for_gate_diff, scan_python_structural_for_gate_diff,
     scan_rust_s7_routes_for_gate_diff, Lang, ScanTimeout,
@@ -592,13 +592,7 @@ fn code_route_findings(
                 };
                 let ws_key = if complete_root {
                     root.as_deref_mut().map(|r| {
-                        let info = find_crate_and_workspace_roots_exact(&path, r);
-                        let key = info.crate_root;
-                        if !ws_cache.contains_key(&key) {
-                            let idx = WorkspaceMacroIndex::build(&path, parsed, r, deadline);
-                            ws_cache.insert(key.clone(), idx);
-                        }
-                        key
+                        WorkspaceMacroIndex::ensure_cached(ws_cache, &path, parsed, r, deadline)
                     })
                 } else {
                     None
@@ -728,16 +722,18 @@ pub fn gate_diff_bytes(
             ))
         }
     };
-    // R15: if `--root-manifest` was explicitly supplied and did not match `--root`, fail closed
-    // immediately with `root_not_parent` while preserving C3 inventory.
-    if root.as_deref().is_some_and(|r| r.manifest_failed()) {
+    // R15 / R28 / R35: if `--root` failed mandatory verification (manifest mismatch, wrong
+    // `--parent-tree`, tracked symlink `120000`, sparse/skip-worktree/assume-unchanged git root,
+    // or modified/missing tracked file in git mode), fail closed immediately with `root_not_parent`
+    // while preserving C3 inventory.
+    if root.as_deref().is_some_and(|r| r.root_failed()) {
         let mut report = CheckReport::new(
             GATE_DIFF_CHECKER,
             vec![Finding::abstain(
                 "",
                 0,
                 "root_not_parent",
-                "--root does not match --root-manifest (R15)",
+                "--root failed completeness/symlink/parent-tree verification (R15/R28/R35)",
             )],
         );
         report.files = build_unscanned_inventory(&parsed);
@@ -1224,5 +1220,6 @@ pub fn gate_diff_bytes(
     out.set_files(file_reports);
     let mut report = out.into_report(GATE_DIFF_CHECKER);
     report.git_version = git_version(limits.git, &deadline);
+    report.parent_tree = root.as_deref().and_then(|r| r.verified_parent_tree());
     Ok(report)
 }

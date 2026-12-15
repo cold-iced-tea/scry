@@ -289,7 +289,7 @@ fn assert_contract(out_stdout: &str, exit: i32, ctx: &str) {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["checker", "files", "findings", "git_version", "reasons", "rule_hits", "timing_ms", "verdict"],
+        ["checker", "files", "findings", "git_version", "parent_tree", "reasons", "rule_hits", "timing_ms", "verdict"],
         "{ctx}"
     );
     for f in obj["findings"].as_array().unwrap() {
@@ -619,13 +619,15 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
         );
     }
     // Positive control: a confined path IS read (a copy's source), and its content is judged.
+    // Uses a clean root without tracked symlinks (R28 refuses any symlink anywhere in the root).
+    let clean_ctrl = TempDir::new("t3ok");
     let haz = "fn z() { todo!() }\n";
-    outer.write("root/src/hazard.rs", haz);
+    clean_ctrl.write("src/hazard.rs", haz);
     let ok = format!(
         "diff --git a/src/hazard.rs b/src/copy.rs\nindex {}..ffffffffffffffffffffffffffffffffffffffff 100644\nsimilarity index 100%\ncopy from src/hazard.rs\ncopy to src/copy.rs\n",
         git_blob_sha1(haz.as_bytes())
     );
-    let mut root = open_verified_root(&root_dir);
+    let mut root = open_verified_root(clean_ctrl.path());
     let r = verify_diff(&ok, Some(&mut root), &Limits::default());
     assert!(!root.reads().is_empty() && root.reads().iter().all(|p| p == "src/hazard.rs"), "{:?}", root.reads());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
@@ -1156,8 +1158,13 @@ fn rust_test_exemption_needs_a_target_dir_or_a_cfg_test_declaration() {
     assert!(exempt(verify_with_root(&uns("crates/x/tests/a.rs"), tmp.path())));
     assert_eq!(verify_with_root(&todo("crates/y/tests/a.rs"), tmp.path()).0, Verdict::Flag);
 
-    // src/: only a `#[cfg(test)] mod x;` declaration in the parent, read through --root.
+    // src/: only a `#[cfg(test)] mod x;` declaration in the parent, read through --root (R26/R32:
+    // requires a package Cargo.toml so all target roots of the package can be enumerated).
     let tmp = TempDir::new("cfgmod");
+    tmp.write(
+        "Cargo.toml",
+        "[package]\nname = \"cfgmod\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
     tmp.write("src/lib.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests;\n");
     tmp.write("src/net.rs", "// mod helpers is not declared here\npub mod helpers;\n");
     assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Clear);
