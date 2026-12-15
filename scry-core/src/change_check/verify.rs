@@ -7,7 +7,7 @@ use super::diff::{
     Hunk, HunkLine, LineKind, Limits, ParsedDiff, Transfer,
 };
 use super::git_check::{cross_check, git_version};
-use super::lexer::{code_of_line, squash_ws, Lang, LexState};
+use super::lexer::{code_of_line, has_token, squash_ws, Lang, LexState};
 use super::rules::{conflict_marker, scan_code_line, RuleHit};
 
 pub const VERIFY_CHECKER: &str = "scry-verify";
@@ -65,8 +65,10 @@ pub fn classify_path(path: &str) -> FileClass {
     }
 }
 
-/// Test files, where panicking placeholders and debug helpers are acceptable. The exemption
-/// comes from where the file sits, never from hunk-header text or markers inside the diff, which
+/// Test files, where panicking placeholders and debug helpers would be acceptable. Since round 3
+/// (D1) the exemption never makes a hit clear: a hit it would drop is `unknown`
+/// (`test_path_hit`), so code reached from production through a test path is never passed. The
+/// exemption comes from where the file sits, never from hunk-header text or markers inside the diff, which
 /// a diff can forge or which `git apply` does not check.
 ///
 /// - Rust: only a crate-level `tests/`, `benches/` or `examples/` directory, which cargo builds
@@ -200,11 +202,16 @@ pub fn declared_cfg_test(path: &str, parsed: &ParsedDiff, root: &mut ContextRoot
     found
 }
 
-/// The whole post-image of a file, verified against the hunks: the new file's own lines, the
-/// root's copy when it already holds every hunk's new side at its stated position, or the
-/// root's copy with the hunks applied. `None` when no verified post-image is available.
+/// The whole post-image of a file, verified against the hunks: a clean new file's own lines
+/// (one `-0,0 +1,N` hunk), the root's copy when it already holds every hunk's new side at its
+/// stated position, or the root's copy with the hunks applied. `None` when no verified
+/// post-image is available. A new file with any other hunk shape has none: an applier places
+/// its lines by offset.
 pub fn verified_post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<String> {
     if file.is_new() {
+        if !file.is_clean_new() {
+            return None;
+        }
         let lines: Vec<&str> = file
             .hunks
             .iter()
@@ -332,6 +339,7 @@ pub fn transfer_post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> O
         .collect();
     let mut out = file.clone();
     out.anomalies.clear();
+    out.whole_image = true;
     out.hunks = vec![Hunk {
         old_start: 0,
         old_len: 0,
@@ -349,24 +357,236 @@ fn push_hits(out: &mut FindingSink, file: &str, line: usize, hits: &[RuleHit]) {
     }
 }
 
+/// How a reading's hits count toward the verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The file lexed from a known start (line 1, or the default state of a hunk): hits flag.
+    Primary,
+    /// The added text with strings and comments left in: hits flag. Code routes and
+    /// non-ASCII are not judged on it (string and comment text is in it).
+    Raw,
+    /// A hunk lexed from another start state that could be the true one (see
+    /// [`LexState::alternate_starts`]): any hit is `unknown` (`lex_state_unverified`).
+    Alternate,
+}
+
+/// Per-file scanning context.
+struct CodeScan<'a> {
+    lang: Lang,
+    in_test: bool,
+    path: &'a str,
+    parsed: &'a ParsedDiff,
+    out: &'a mut FindingSink,
+}
+
+impl CodeScan<'_> {
+    fn abstain(&mut self, line: usize, rule: &str, message: &str) {
+        self.out.push(Finding::abstain(self.path, line, rule, message));
+    }
+
+    /// Judge one reading of one added line segment.
+    fn judge(&mut self, line: usize, code: &str, raw: &str, reading: Reading) {
+        let mut hits = Vec::new();
+        scan_code_line(self.lang, code, false, &mut hits);
+        if reading == Reading::Alternate {
+            if !hits.is_empty() {
+                self.abstain(
+                    line,
+                    "lex_state_unverified",
+                    "a hunk read from another possible string or comment start state has a hit; needs --root",
+                );
+            }
+        } else {
+            // A test path never makes a hit clear: a hit that only the test exemption would
+            // drop is `unknown` (test_path_hit). Test-weakening rules still flag.
+            let mut kept = Vec::new();
+            if self.in_test {
+                scan_code_line(self.lang, code, true, &mut kept);
+            }
+            for h in &hits {
+                if !self.in_test || kept.contains(h) {
+                    self.out.push(Finding::hazard(self.path, line, h.rule, h.message));
+                } else {
+                    self.abstain(
+                        line,
+                        "test_path_hit",
+                        "hit in a test path or test module; test exemptions never make a hit clear",
+                    );
+                }
+            }
+        }
+        if reading == Reading::Raw {
+            return;
+        }
+        let (route, non_ascii) = match self.lang {
+            Lang::Rust => (
+                rust_routes(code, raw).into_iter().any(|(is_path, target)| {
+                    !target.is_some_and(|t| route_target_scanned(self.parsed, self.path, &t, is_path))
+                }),
+                false,
+            ),
+            Lang::Python => (false, !code.is_ascii()),
+        };
+        if reading == Reading::Alternate {
+            if route || non_ascii {
+                self.abstain(
+                    line,
+                    "lex_state_unverified",
+                    "a hunk read from another possible string or comment start state has a hit; needs --root",
+                );
+            }
+            return;
+        }
+        if route {
+            self.abstain(
+                line,
+                "code_include",
+                "#[path] or include! brings in code that is not a .rs file scanned in this diff",
+            );
+        }
+        if non_ascii {
+            self.abstain(
+                line,
+                "python_non_ascii_code",
+                "non-ASCII character in Python code outside strings and comments (NFKC identifiers)",
+            );
+        }
+    }
+}
+
+/// Code-arrival routes in one lexed Rust reading: `#[path = ..]` (also through `cfg_attr`) and
+/// any use of `include!`, `include_str!` or `include_bytes!` (a use, so an alias is caught too).
+/// Each comes with its target string when one can be read from `raw`, and whether it is a
+/// `#[path]`.
+pub fn rust_routes(code: &str, raw: &str) -> Vec<(bool, Option<String>)> {
+    let sq = squash_ws(code);
+    let mut v = Vec::new();
+    if sq.contains("#[path") || sq.contains("#![path") || (sq.contains("cfg_attr") && sq.contains("path="))
+    {
+        v.push((true, literal_after(raw, "path")));
+    }
+    for tok in ["include", "include_str", "include_bytes"] {
+        if has_token(code, tok) {
+            v.push((false, literal_after(raw, tok)));
+        }
+    }
+    v
+}
+
+/// The first plain string literal after `tok` in `raw`.
+fn literal_after(raw: &str, tok: &str) -> Option<String> {
+    let rest = &raw[raw.find(tok)? + tok.len()..];
+    let after = &rest[rest.find('"')? + 1..];
+    let t = &after[..after.find('"')?];
+    (!t.contains('\\') && !t.is_empty()).then(|| t.to_string())
+}
+
+/// `base` joined with the relative `rel`, with `.` and `..` resolved. `None` when it leaves
+/// the top or `rel` is absolute.
+fn join_rel(base: &str, rel: &str) -> Option<String> {
+    if rel.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
+    for c in rel.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// True when a `#[path]` or `include!` target named in `from` resolves to a `.rs` file that
+/// this diff adds or changes, so it is scanned as Rust here.
+fn route_target_scanned(parsed: &ParsedDiff, from: &str, target: &str, is_path: bool) -> bool {
+    if !target.ends_with(".rs") {
+        return false;
+    }
+    let (dir, base) = from.rsplit_once('/').unwrap_or(("", from));
+    let mut bases = vec![dir.to_string()];
+    if let Some(stem) = base.strip_suffix(".rs") {
+        if is_path && !matches!(stem, "mod" | "lib" | "main") {
+            bases.push(if dir.is_empty() { stem.to_string() } else { format!("{dir}/{stem}") });
+        }
+    }
+    bases.iter().filter_map(|b| join_rel(b, target)).any(|n| {
+        parsed.files.iter().any(|f| {
+            !f.is_deleted()
+                && f.new_path.as_deref() == Some(n.as_str())
+                && section_classes(f).contains(&FileClass::Code(Lang::Rust))
+        })
+    })
+}
+
+/// A section that changes how code reaches the build: any change to a `build.rs`, or a
+/// `Cargo.toml` change to a target path (`path =`, `build =`, `[[bin]]`, `[lib]`), to workspace
+/// `members`, or to a bare string array element (which may be a `members` entry).
+pub fn changes_code_route(file: &FileDiff) -> bool {
+    let base = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+    let names = file.all_names();
+    let changed = || {
+        file.hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.kind != LineKind::Context)
+    };
+    if names.iter().any(|n| base(n) == "build.rs")
+        && (changed().next().is_some() || file.transfer.is_some() || file.binary)
+    {
+        return true;
+    }
+    names.iter().any(|n| base(n) == "Cargo.toml")
+        && changed().any(|l| {
+            let sq = squash_ws(&l.text);
+            sq.contains("path=")
+                || sq.contains("build=")
+                || sq.starts_with("[[bin]]")
+                || sq.starts_with("[lib]")
+                || sq.contains("members")
+                || sq.starts_with('"')
+        })
+}
+
+/// The encoding a Python coding cookie names (`# -*- coding: NAME -*-`), as Python's own
+/// `^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)` reads it.
+fn python_cookie(line: &str) -> Option<&str> {
+    let s = line.trim_start_matches([' ', '\t', '\x0c']).strip_prefix('#')?;
+    let (pos, _) = s
+        .match_indices("coding")
+        .find(|(p, _)| matches!(s.as_bytes().get(p + 6), Some(b':' | b'=')))?;
+    let v = s[pos + 7..].trim_start_matches([' ', '\t']);
+    let end = v
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .unwrap_or(v.len());
+    (end > 0).then(|| &v[..end])
+}
+
+/// Source encodings that read ASCII text as ASCII.
+fn python_cookie_ok(name: &str) -> bool {
+    let n = name.to_ascii_lowercase().replace('_', "-");
+    matches!(n.as_str(), "utf-8" | "utf8" | "ascii" | "latin-1" | "iso-8859-1")
+}
+
 /// Scan one code file's added lines with one language's rules (conflict markers are scanned
 /// once per file by [`scan_text_file`]). Returns `Err(())` on timeout.
 ///
 /// The lexer carries string and comment state across lines, as Rust and Python do. With a
 /// verified post-image (`post`), it reads the file from line 1, so every added line is lexed in
-/// its true state. Without one, a hunk that starts at line 1 is lexed from its first line; any
-/// other hunk may start inside a string or comment, so each added line is also scanned raw
-/// (strings and comments left in), and a hit under either reading counts.
+/// its true state. A clean new file (one `-0,0 +1,N` hunk) is lexed from its first line. Any
+/// other hunk's numbers prove nothing about where it lands, so each hunk is read three ways:
+/// from the default state, raw (strings and comments left in), and from every other start
+/// state that could be the true one. A hit in the first two flags; a hit only in the third is
+/// `unknown` (`lex_state_unverified`).
 fn scan_code_file(
     file: &FileDiff,
-    lang: Lang,
-    in_test: bool,
+    scan: &mut CodeScan<'_>,
     post: Option<&str>,
     deadline: &Deadline,
-    out: &mut FindingSink,
 ) -> Result<(), ()> {
-    let path = file.path();
-    let mut hits: Vec<RuleHit> = Vec::new();
     let mut seen = 0usize;
     let mut tick = || {
         seen += 1;
@@ -376,47 +596,88 @@ fn scan_code_file(
             Ok(())
         }
     };
+    let line1 = file.starts_at_line_1();
+    if scan.lang == Lang::Python {
+        let cookie_lines: Vec<(usize, &str)> = match post {
+            Some(p) => split_text_lines(p).into_iter().take(2).enumerate().map(|(i, l)| (i + 1, l)).collect(),
+            None => file
+                .hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .filter(|l| l.kind != LineKind::Removed && (!line1 || l.new_no <= 2))
+                .map(|l| (l.new_no, l.text.as_str()))
+                .collect(),
+        };
+        for (no, text) in cookie_lines {
+            if python_cookie(text).is_some_and(|c| !python_cookie_ok(c)) {
+                scan.abstain(
+                    no,
+                    "python_source_encoding",
+                    "Python coding cookie names an encoding that reads the source differently",
+                );
+            }
+        }
+    }
     if let Some(post) = post {
         let last = file.added_lines().map(|l| l.new_no).max().unwrap_or(0);
         let mut st = LexState::default();
         let mut lexed: Vec<Vec<String>> = Vec::with_capacity(last);
         for line in split_text_lines(post).into_iter().take(last) {
             tick()?;
-            lexed.push(line.split('\r').map(|seg| code_of_line(lang, seg, &mut st)).collect());
+            lexed.push(line.split('\r').map(|seg| code_of_line(scan.lang, seg, &mut st)).collect());
         }
         for line in file.added_lines() {
             tick()?;
             let Some(segs) = line.new_no.checked_sub(1).and_then(|i| lexed.get(i)) else {
+                scan.abstain(
+                    line.new_no,
+                    "post_image_line_missing",
+                    "added line is not in the verified post-image",
+                );
                 continue;
             };
-            for code in segs {
-                hits.clear();
-                scan_code_line(lang, code, in_test, &mut hits);
-                push_hits(out, path, line.new_no, &hits);
+            for (code, raw) in segs.iter().zip(line.text.split('\r')) {
+                scan.judge(line.new_no, code, raw, Reading::Primary);
             }
         }
         return Ok(());
     }
     for hunk in &file.hunks {
-        let mut state = LexState::default();
-        let both_readings = hunk.new_start > 1;
-        for line in &hunk.lines {
-            if line.kind == LineKind::Removed {
-                continue;
+        let texts: Vec<&str> = hunk
+            .lines
+            .iter()
+            .filter(|l| l.kind != LineKind::Removed)
+            .map(|l| l.text.as_str())
+            .collect();
+        let mut starts = vec![(LexState::default(), Reading::Primary)];
+        if !line1 {
+            match LexState::alternate_starts(scan.lang, &texts) {
+                Some(alts) => starts.extend(alts.into_iter().map(|s| (s, Reading::Alternate))),
+                None => scan.abstain(
+                    hunk.new_start,
+                    "lex_state_unverified",
+                    "too many possible string or comment start states to read the hunk; needs --root",
+                ),
             }
-            tick()?;
-            // Threat T6: a bare CR inside a line splits it visually; scan every segment.
-            for seg in line.text.split('\r') {
-                let code = code_of_line(lang, seg, &mut state);
-                if line.kind != LineKind::Added {
+        }
+        for (start, reading) in starts {
+            let mut state = start;
+            for line in &hunk.lines {
+                if line.kind == LineKind::Removed {
                     continue;
                 }
-                hits.clear();
-                scan_code_line(lang, &code, in_test, &mut hits);
-                if both_readings {
-                    scan_code_line(lang, seg, in_test, &mut hits);
+                tick()?;
+                // Threat T6: a bare CR inside a line splits it visually; scan every segment.
+                for seg in line.text.split('\r') {
+                    let code = code_of_line(scan.lang, seg, &mut state);
+                    if line.kind != LineKind::Added {
+                        continue;
+                    }
+                    scan.judge(line.new_no, &code, seg, reading);
+                    if reading == Reading::Primary && !line1 {
+                        scan.judge(line.new_no, seg, seg, Reading::Raw);
+                    }
                 }
-                push_hits(out, path, line.new_no, &hits);
             }
         }
     }
@@ -504,24 +765,35 @@ pub fn verify_parsed(
                 _ => None,
             })
             .collect();
-        // With --root, lex the verified post-image from line 1. A section whose hunks all
-        // start at line 1 (a new file, or a copy or rename target expanded to its whole
-        // post-image) is already lexed from line 1.
-        let post: Option<String> = if !code_langs.is_empty()
-            && file.has_additions()
-            && file.hunks.iter().any(|h| h.new_start > 1)
-        {
-            verified_post_image(file, root.as_deref_mut())
-        } else {
-            None
-        };
+        if changes_code_route(file) {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "code_include",
+                "change to build.rs or to a Cargo.toml target path or workspace members",
+            ));
+        }
+        // With --root, lex the verified post-image from line 1, whatever the hunk numbers say.
+        // A section whose hunks hold the whole file from line 1 (a clean new file, or a copy
+        // or rename target expanded to its whole post-image) is already lexed from line 1.
+        let post: Option<String> =
+            if !code_langs.is_empty() && file.has_additions() && !file.starts_at_line_1() {
+                verified_post_image(file, root.as_deref_mut())
+            } else {
+                None
+            };
         for class in &classes {
             match class {
                 FileClass::Code(lang) => {
                     let in_test = section_is_test_path(file, *lang, parsed, root.as_deref_mut());
-                    if scan_code_file(file, *lang, in_test, post.as_deref(), deadline, &mut out)
-                        .is_err()
-                    {
+                    let mut scan = CodeScan {
+                        lang: *lang,
+                        in_test,
+                        path,
+                        parsed,
+                        out: &mut out,
+                    };
+                    if scan_code_file(file, &mut scan, post.as_deref(), deadline).is_err() {
                         let mut t = FindingSink::new();
                         t.push(timeout());
                         return t;
@@ -558,5 +830,43 @@ pub fn verify_diff(diff_text: &str, root: Option<&mut ContextRoot>, limits: &Lim
             VERIFY_CHECKER,
             vec![Finding::abstain("", abort.line(), abort.rule(), abort.message())],
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R3-H1 layer: an added line the post-image does not hold is `unknown`, never skipped.
+    #[test]
+    fn post_image_lookup_miss_is_unknown() {
+        let d = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,1 +3,2 @@\n fn a() {}\n+fn b() {}\n";
+        let limits = Limits::default();
+        let deadline = Deadline::start(&limits);
+        let parsed = parse_unified_diff(d, &limits, &deadline).unwrap();
+        let mut out = FindingSink::new();
+        let mut scan = CodeScan {
+            lang: Lang::Rust,
+            in_test: false,
+            path: "src/a.rs",
+            parsed: &parsed,
+            out: &mut out,
+        };
+        // A post-image two lines long cannot hold line 4.
+        scan_code_file(&parsed.files[0], &mut scan, Some("x\ny\n"), &deadline).unwrap();
+        let r = out.into_report(VERIFY_CHECKER);
+        assert!(
+            r.findings.iter().any(|f| f.rule == "post_image_line_missing"),
+            "{:?}",
+            r.findings
+        );
+    }
+
+    #[test]
+    fn python_cookie_reads_like_python() {
+        assert_eq!(python_cookie("# -*- coding: utf-7 -*-"), Some("utf-7"));
+        assert_eq!(python_cookie("  # vim: set fileencoding=latin-1 :"), Some("latin-1"));
+        assert_eq!(python_cookie("x = 1  # coding: utf-7"), None);
+        assert!(python_cookie_ok("UTF_8") && !python_cookie_ok("utf-7"));
     }
 }

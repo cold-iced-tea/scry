@@ -20,7 +20,9 @@ use super::diff::{
     Transfer,
 };
 use super::git_check::{cross_check, git_version};
-use super::verify::{all_binary_assets, is_gate_file, transfer_post_image};
+use super::verify::{
+    all_binary_assets, changes_code_route, is_gate_file, rust_routes, transfer_post_image,
+};
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
 use crate::wards::{
@@ -78,7 +80,8 @@ fn new_file_text(file: &FileDiff) -> String {
 
 fn post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<String> {
     if file.is_new() {
-        return Some(new_file_text(file));
+        // Only one `-0,0 +1,N` hunk is a whole file; any other shape is placed by offset.
+        return file.is_clean_new().then(|| new_file_text(file));
     }
     let root = root?;
     let old = file.old_path.as_deref()?;
@@ -173,6 +176,40 @@ fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
             cfg.forbidden_patterns.iter().any(|r| {
                 in_scope(&from, &r.scope, &r.extensions) != in_scope(&to, &r.scope, &r.extensions)
             })
+        }
+    }
+}
+
+/// Code that reaches the build by another route (`#[path]`, `include!`, a `build.rs` or a
+/// `Cargo.toml` target change) can land outside every `[[forbidden_pattern]]` scope, so it is
+/// `unknown` (`code_include`) while any forbidden pattern is configured. In gate-diff no
+/// include target counts as scanned: a scope can exclude it.
+fn code_route_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink) {
+    if cfg.forbidden_patterns.is_empty() {
+        return;
+    }
+    let path = normalize_rel_path(file.path());
+    if changes_code_route(file) {
+        out.push(Finding::abstain(
+            &path,
+            0,
+            "code_include",
+            "change to build.rs or to a Cargo.toml target path or workspace members",
+        ));
+    }
+    if !file.all_names().iter().any(|n| n.to_ascii_lowercase().ends_with(".rs")) {
+        return;
+    }
+    for line in file.added_lines() {
+        for seg in line.text.split('\r') {
+            if !rust_routes(&strip_rust_like_comments(seg), seg).is_empty() {
+                out.push(Finding::abstain(
+                    &path,
+                    line.new_no,
+                    "code_include",
+                    "#[path] or include! brings in code from another file",
+                ));
+            }
         }
     }
 }
@@ -325,6 +362,7 @@ pub fn gate_diff(
             ));
         }
         if let Some(cfg) = &ward_cfg {
+            code_route_findings(cfg, file, &mut out);
             if transfer_needs_scan(cfg, file) {
                 match transfer_post_image(file, root.as_deref_mut()) {
                     Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),

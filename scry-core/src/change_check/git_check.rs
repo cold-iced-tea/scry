@@ -134,12 +134,31 @@ pub fn git_version(program: Option<&str>, deadline: &Deadline) -> Option<String>
     (!v.is_empty()).then(|| super::contract::safe_label(&v))
 }
 
+/// Kill git and everything it started: git runs as the leader of its own process group, so a
+/// child it leaves behind (holding stdout open) dies with it.
+fn kill_group(child: &mut std::process::Child) {
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) with a negative pid signals that process group; it touches no memory.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run git, bounded by the deadline in every step: git exiting, and its stdout reaching EOF
+/// (a child git leaves behind can hold stdout open after git exits). On timeout the whole
+/// process group is killed and the reader and writer threads are left to finish on their own;
+/// nothing waits on them.
 fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline) -> GitRun {
+    use std::os::unix::process::CommandExt;
     let child = git_command(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn();
     let mut child = match child {
         Ok(c) => c,
@@ -147,7 +166,7 @@ fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline)
     };
     let mut stdin = child.stdin.take();
     let input = stdin_text.as_bytes().to_vec();
-    let writer = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         if let Some(s) = stdin.as_mut() {
             // git may stop reading early when it refuses the diff; a broken pipe is fine.
             let _ = s.write_all(&input);
@@ -155,12 +174,13 @@ fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline)
         drop(stdin);
     });
     let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(s) = stdout.as_mut() {
             let _ = s.read_to_end(&mut buf);
         }
-        buf
+        let _ = tx.send(buf);
     });
     let status = loop {
         match child.try_wait() {
@@ -169,16 +189,19 @@ fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline)
             Err(_) => break None,
         }
         if deadline.expired() {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = writer.join();
-            let _ = reader.join();
+            kill_group(&mut child);
             return GitRun::Timeout;
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    let _ = writer.join();
-    let out = reader.join().unwrap_or_default();
+    let out = match deadline.remaining() {
+        Some(left) => rx.recv_timeout(left).ok(),
+        None => rx.recv().ok(),
+    };
+    let Some(out) = out else {
+        kill_group(&mut child);
+        return GitRun::Timeout;
+    };
     match status {
         Some(st) if st.success() => GitRun::Ok(out),
         _ => GitRun::Refused,

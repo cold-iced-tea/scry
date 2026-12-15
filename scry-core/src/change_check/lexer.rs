@@ -15,6 +15,67 @@ pub struct LexState {
     in_str: Option<StrKind>,
 }
 
+impl LexState {
+    /// True when the lexer is inside a string or comment.
+    pub fn in_literal(&self) -> bool {
+        self.block_depth > 0 || self.in_str.is_some()
+    }
+
+    /// Every start state other than the default (code) that could hold at the first of `lines`
+    /// and still matter: a string or comment that one of the lines could close. A start state
+    /// no line can close makes every line string or comment, which holds no code, so it is left
+    /// out. Lexing from the true start state reproduces the true reading exactly, so a hunk
+    /// whose start state is unknown is read correctly by one of these or by the default.
+    /// `None` when there are more than [`MAX_START_STATES`].
+    pub fn alternate_starts(lang: Lang, lines: &[&str]) -> Option<Vec<LexState>> {
+        let mut v = Vec::new();
+        let has = |pat: &str| lines.iter().any(|l| l.contains(pat));
+        match lang {
+            Lang::Rust => {
+                if has("\"") {
+                    v.push(LexState { block_depth: 0, in_str: Some(StrKind::RustNormal) });
+                    // A raw string with n hashes closes only at `"` followed by n `#`.
+                    let max_hashes = lines
+                        .iter()
+                        .flat_map(|l| l.split('"').skip(1))
+                        .map(|after| after.bytes().take_while(|&c| c == b'#').count())
+                        .max()
+                        .unwrap_or(0);
+                    if max_hashes >= MAX_START_STATES {
+                        return None;
+                    }
+                    for n in 0..=max_hashes {
+                        v.push(LexState { block_depth: 0, in_str: Some(StrKind::RustRaw(n)) });
+                    }
+                }
+                // A block comment nested d deep closes only after d `*/`.
+                let closers: usize = lines.iter().map(|l| l.matches("*/").count()).sum();
+                if closers + v.len() > MAX_START_STATES {
+                    return None;
+                }
+                for d in 1..=closers {
+                    v.push(LexState { block_depth: d as u32, in_str: None });
+                }
+            }
+            Lang::Python => {
+                for q in *b"\"'" {
+                    let ch = char::from(q);
+                    if has(&ch.to_string()) {
+                        v.push(LexState { block_depth: 0, in_str: Some(StrKind::PySingle(q)) });
+                    }
+                    if has(&ch.to_string().repeat(3)) {
+                        v.push(LexState { block_depth: 0, in_str: Some(StrKind::PyTriple(q)) });
+                    }
+                }
+            }
+        }
+        Some(v)
+    }
+}
+
+/// Most alternate start states tried for one hunk (see [`LexState::alternate_starts`]).
+pub const MAX_START_STATES: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrKind {
     /// Rust `"..."` (may span lines).

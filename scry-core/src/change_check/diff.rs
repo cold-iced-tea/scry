@@ -166,6 +166,10 @@ pub enum Anomaly {
     GitlinkContent,
     /// Extended headers contradict each other or the `---`/`+++` pair, or repeat.
     HeaderConflict { line: usize },
+    /// A `/dev/null` side whose hunks are not the single `-0,0 +1,N` (new file) or
+    /// `-1,N +0,0` (deleted file) hunk: appliers place such a hunk by offset, so its numbers
+    /// say nothing about where the lines land.
+    DevNullHunkStart { line: usize },
 }
 
 impl Anomaly {
@@ -185,6 +189,7 @@ impl Anomaly {
             Anomaly::InvalidPath => "invalid_path",
             Anomaly::GitlinkContent => "gitlink_content",
             Anomaly::HeaderConflict { .. } => "header_conflict",
+            Anomaly::DevNullHunkStart { .. } => "dev_null_hunk_start",
         }
     }
 
@@ -211,6 +216,9 @@ impl Anomaly {
                 "file names in one diff section disagree; the patched file is ambiguous"
             }
             Anomaly::HeaderConflict { .. } => "extended headers conflict or repeat",
+            Anomaly::DevNullHunkStart { .. } => {
+                "new or deleted file whose hunk is not one hunk starting at line 1"
+            }
             Anomaly::MisplacedMarker { .. } => {
                 "no-newline marker is not after the last line of its side; lines may be joined"
             }
@@ -236,6 +244,7 @@ impl Anomaly {
             | Anomaly::EmbeddedCarriageReturn { line }
             | Anomaly::UnexpectedLine { line }
             | Anomaly::HeaderConflict { line }
+            | Anomaly::DevNullHunkStart { line }
             | Anomaly::MisplacedMarker { line } => *line,
         }
     }
@@ -308,6 +317,9 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     pub anomalies: Vec<Anomaly>,
     pub names: SectionNames,
+    /// The hunks are the file's whole post-image from line 1, built by scry from a verified
+    /// source (a copy or rename target read through `--root`), not taken from the diff.
+    pub whole_image: bool,
     /// Opened by `diff --git` (else a traditional `---`/`+++` section).
     git: bool,
     new_file_mode: bool,
@@ -362,6 +374,22 @@ impl FileDiff {
 
     pub fn is_new(&self) -> bool {
         self.new_file_mode || matches!(self.names.minus, Some(None))
+    }
+
+    /// A new file whose one hunk is `-0,0 +1,N`: the only diff hunk whose first line is known
+    /// to be line 1 of the file without reading the file.
+    pub fn is_clean_new(&self) -> bool {
+        self.is_new()
+            && self.hunks.len() == 1
+            && self.hunks[0].old_start == 0
+            && self.hunks[0].old_len == 0
+            && self.hunks[0].new_start == 1
+    }
+
+    /// The hunks hold the whole file from line 1 (a clean new file, or a verified whole
+    /// post-image).
+    pub fn starts_at_line_1(&self) -> bool {
+        self.whole_image || self.is_clean_new()
     }
 
     pub fn added_lines(&self) -> impl Iterator<Item = &HunkLine> {
@@ -419,6 +447,21 @@ impl FileDiff {
         }
         if new && deleted {
             bad.push(Anomaly::HeaderConflict { line: close_line });
+        }
+        // A `/dev/null` side is placed by offset when its hunk does not start at line 1.
+        let one = |os: usize, ol: Option<usize>, ns: usize, nl: Option<usize>| {
+            self.hunks.len() == 1 && {
+                let h = &self.hunks[0];
+                h.old_start == os
+                    && ol.is_none_or(|l| h.old_len == l)
+                    && h.new_start == ns
+                    && nl.is_none_or(|l| h.new_len == l)
+            }
+        };
+        if !self.hunks.is_empty()
+            && ((new && !one(0, Some(0), 1, None)) || (deleted && !one(1, None, 0, Some(0))))
+        {
+            bad.push(Anomaly::DevNullHunkStart { line: close_line });
         }
         if self.new_file_mode && matches!(&self.names.minus, Some(Some(_))) {
             bad.push(Anomaly::HeaderConflict { line: close_line });
@@ -866,6 +909,65 @@ fn is_diffstat_line(line: &str) -> bool {
     })
 }
 
+/// A MIME header that `git am` (mailinfo) acts on, with a value that makes it decode or split
+/// the body: anything but a `text/plain` type and a `7bit`, `8bit` or `binary` encoding. scry
+/// does not decode, so such a message is not judged.
+fn is_decoding_mime_header(line: &str) -> bool {
+    if let Some(v) = line.strip_prefix("Content-Transfer-Encoding: ") {
+        let v = v.trim().to_ascii_lowercase();
+        return !matches!(v.as_str(), "7bit" | "8bit" | "binary");
+    }
+    if let Some(v) = line.strip_prefix("Content-Type: ") {
+        let t = v.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        return t != "text/plain";
+    }
+    false
+}
+
+/// `commit <hex>` with an optional ` (decorations)`, the first line of each commit in
+/// `git show` / `git log -p` output.
+fn is_commit_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("commit ") else {
+        return false;
+    };
+    let (id, tail) = match rest.split_once(' ') {
+        Some((id, tail)) => (id, Some(tail)),
+        None => (rest, None),
+    };
+    matches!(id.len(), 40 | 64)
+        && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && tail.is_none_or(|t| t.starts_with('(') && t.ends_with(')'))
+}
+
+/// Header lines of a commit in `git show` / `git log` output.
+fn is_git_log_header(line: &str) -> bool {
+    ["Author: ", "AuthorDate: ", "Commit: ", "CommitDate: ", "Date: ", "Merge: "]
+        .iter()
+        .any(|p| line.starts_with(p))
+}
+
+/// `diff -u A B` / `diff -ruN A B` (GNU `diff -r` output), the line just before a `--- `
+/// header. Returns the two names, prefix-stripped.
+fn parse_diff_command(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("diff ")?;
+    if rest.contains('\t') {
+        return None;
+    }
+    let toks: Vec<&str> = rest.split(' ').collect();
+    if toks.len() < 3 || toks.iter().any(|t| t.is_empty()) {
+        return None;
+    }
+    let (opts, names) = toks.split_at(toks.len() - 2);
+    let opt_ok = |o: &&str| {
+        o.strip_prefix('-')
+            .is_some_and(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphabetic()))
+    };
+    if !opts.iter().all(opt_ok) || names.iter().any(|n| n.starts_with('-')) {
+        return None;
+    }
+    Some((strip_known_prefix(names[0]), strip_known_prefix(names[1])))
+}
+
 /// Header lines `git format-patch` writes at the top of a message.
 fn is_mbox_header(line: &str) -> bool {
     [
@@ -914,10 +1016,16 @@ enum State {
 ///
 /// ```text
 /// Free       blank | `From ` (-> MboxHeaders) | `-- ` (-> Signature) | diffstat line
+///            | `commit <hex>` (-> GitLogHeaders) | `Only in ` | `diff -u A B` (-> DiffCmd)
 /// MboxHeaders  From:/Date:/Subject:/MIME headers | folded continuation | blank (-> MboxBody)
+///              (a MIME type other than text/plain, an encoding other than 7bit/8bit/binary,
+///              or a continuation of either, aborts: git am would decode the body)
 /// MboxBody     any commit-message line | `---` (-> Diffstat)
 /// Diffstat     blank | diffstat line | `-- ` (-> Signature)
 /// Signature    exactly one line (the signature), then Free
+/// GitLogHeaders  Author:/Date:/Commit:/Merge: ... | blank (-> GitLogMessage)
+/// GitLogMessage  blank | a line indented by four spaces
+/// DiffCmd      exactly one `--- ` line, which opens a section
 /// ```
 ///
 /// In every mode, a line that GNU `patch` would read as a diff or hunk start also aborts, and
@@ -929,6 +1037,9 @@ enum Between {
     MboxBody,
     Diffstat,
     Signature,
+    GitLogHeaders,
+    GitLogMessage,
+    DiffCmd,
 }
 
 /// Extended header kinds (bit positions in `FileDiff::seen`).
@@ -961,6 +1072,10 @@ struct Parser {
     /// A no-newline marker has ended the old / new side of the open section.
     eof_old: bool,
     eof_new: bool,
+    /// The last mbox header was a MIME header (a folded continuation of it aborts).
+    mime_last: bool,
+    /// The names of a `diff -u A B` line waiting for its `--- ` header.
+    diff_cmd: Option<(String, String)>,
 }
 
 impl Parser {
@@ -1311,6 +1426,31 @@ impl Parser {
     /// One line between sections (see [`Between`]).
     fn outside(&mut self, line_no: usize, line: &str) -> Result<(), Abort> {
         let unsupported = Err(Abort::UnsupportedFormat { line: line_no });
+        if self.between == Between::DiffCmd {
+            // `diff -u A B` must be followed by its `--- ` header and nothing else.
+            let (Some(rest), Some((a, b))) = (line.strip_prefix("--- "), self.diff_cmd.take())
+            else {
+                return unsupported;
+            };
+            let f = FileDiff {
+                names: SectionNames {
+                    git_old: Some(a),
+                    git_new: Some(b),
+                    ..SectionNames::default()
+                },
+                ..FileDiff::default()
+            };
+            self.open_file(line_no, f)?;
+            self.take_minus(line_no, rest);
+            return Ok(());
+        }
+        if self.between == Between::Free {
+            if let Some(names) = parse_diff_command(line) {
+                self.diff_cmd = Some(names);
+                self.between = Between::DiffCmd;
+                return Ok(());
+            }
+        }
         if self.between == Between::MboxBody && line == "---" {
             self.between = Between::Diffstat;
             return Ok(());
@@ -1343,13 +1483,32 @@ impl Parser {
                     Between::Diffstat
                 }
             }
-            Between::Free if line.starts_with("From ") => Between::MboxHeaders,
+            Between::Free if line.starts_with("From ") => {
+                self.mime_last = false;
+                Between::MboxHeaders
+            }
+            Between::Free if is_commit_line(line) => Between::GitLogHeaders,
+            Between::Free if line.starts_with("Only in ") => Between::Free,
             Between::Free | Between::Diffstat if line == "-- " => Between::Signature,
             Between::MboxHeaders if line.is_empty() => Between::MboxBody,
-            Between::MboxHeaders
-                if is_mbox_header(line) || line.starts_with(' ') || line.starts_with('\t') =>
-            {
+            Between::MboxHeaders if is_mbox_header(line) => {
+                if is_decoding_mime_header(line) {
+                    return unsupported;
+                }
+                self.mime_last =
+                    line.starts_with("Content-Type: ") || line.starts_with("Content-Transfer-Encoding: ");
                 Between::MboxHeaders
+            }
+            Between::MboxHeaders if line.starts_with(' ') || line.starts_with('\t') => {
+                if self.mime_last {
+                    return unsupported;
+                }
+                Between::MboxHeaders
+            }
+            Between::GitLogHeaders if is_git_log_header(line) => Between::GitLogHeaders,
+            Between::GitLogHeaders if line.is_empty() => Between::GitLogMessage,
+            Between::GitLogMessage if line.is_empty() || line.starts_with("    ") => {
+                Between::GitLogMessage
             }
             Between::MboxBody => Between::MboxBody,
             Between::Signature => Between::Free,
@@ -1380,6 +1539,13 @@ impl Parser {
             self.anomaly(Anomaly::EmbeddedCarriageReturn { line: line_no });
             return Ok(false);
         }
+        if self.state == State::Outside
+            && self.between == Between::DiffCmd
+            && !line.starts_with("--- ")
+        {
+            // `diff -u A B` must be followed directly by its `--- ` header.
+            return Err(Abort::UnsupportedFormat { line: line_no });
+        }
         if let Some(rest) = line.strip_prefix("diff --git ") {
             self.open_git(line_no, rest)?;
             return Ok(false);
@@ -1406,7 +1572,7 @@ impl Parser {
                     self.state = State::BinaryDone;
                 } else if let Some(rest) = line.strip_prefix("--- ") {
                     self.take_minus(line_no, rest);
-                } else if line == "-- " || line.is_empty() {
+                } else if line == "-- " || line.is_empty() || is_commit_line(line) {
                     // End of a header-only section (pure rename or mode change). The line is
                     // read again between sections.
                     self.close_file(line_no);
@@ -1490,6 +1656,7 @@ impl Parser {
                     self.anomaly(Anomaly::UnexpectedLine { line: line_no });
                     if line.starts_with("--- ")
                         || line.starts_with("From ")
+                        || is_commit_line(line)
                         || gnu_patch_would_start(line)
                     {
                         self.close_file(line_no);
@@ -1498,7 +1665,8 @@ impl Parser {
                 }
             }
             State::BinaryDone => {
-                if line.starts_with("--- ") || line == "-- " || line.is_empty() {
+                if line.starts_with("--- ") || line == "-- " || line.is_empty() || is_commit_line(line)
+                {
                     self.close_file(line_no);
                     return Ok(true);
                 } else {
@@ -1536,6 +1704,8 @@ pub fn parse_unified_diff(
         marker_last: false,
         eof_old: false,
         eof_new: false,
+        mime_last: false,
+        diff_cmd: None,
     };
     let body = input.strip_suffix('\n').unwrap_or(input);
     for (idx, raw_line) in body.split('\n').enumerate() {
@@ -1561,6 +1731,10 @@ pub fn parse_unified_diff(
                 break;
             }
         }
+    }
+    if p.between == Between::DiffCmd {
+        // A `diff -u A B` line with no `--- ` header after it.
+        return Err(Abort::UnsupportedFormat { line: 0 });
     }
     p.close_file(usize::MAX);
     if p.files.is_empty() && p.stray.is_empty() {

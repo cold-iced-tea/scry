@@ -45,7 +45,7 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
 - the diff could hide an added line (`nonstandard_marker`, `hunk_count_mismatch`,
   `malformed_hunk_line`, `malformed_hunk_header`, `dev_null_content`, `missing_new_header`,
   `embedded_carriage_return`, `unexpected_line`, `name_mismatch`, `header_conflict`,
-  `misplaced_marker`), a name with an empty, `.` or `..` component (`invalid_path`), a submodule
+  `misplaced_marker`, `dev_null_hunk_start`), a name with an empty, `.` or `..` component (`invalid_path`), a submodule
   section with anything but `Subproject commit <hex>` lines (`gitlink_content`), or a
   file that is not a binary asset changes in a `binary_patch` (both commands);
 - `git apply --numstat` reads the diff differently from scry, or refuses it
@@ -54,6 +54,20 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
   the target's content from (`copy_rename_unscanned`);
 - `verify`: added lines in a language without rules (`unsupported_language`); Rust and Python
   are supported, and docs, config and binary assets are judged (conflict markers only);
+- `verify`: a hit that only a test exemption would drop (`test_path_hit`); a hit that only
+  shows when a hunk is lexed from another possible string or comment start state
+  (`lex_state_unverified`); an added line the verified post-image does not hold
+  (`post_image_line_missing`);
+- code that arrives by another route (`code_include`): in `verify`, an added `#[path = ..]`
+  (also through `cfg_attr`) or a use of `include!`, `include_str!` or `include_bytes!` whose
+  target is not a `.rs` file scanned in the same diff; in both commands (in `gate-diff` while any
+  `[[forbidden_pattern]]` is configured, where every include counts), any change to a
+  `build.rs`, and a `Cargo.toml` change that touches `path =`, `build =`, `[[bin]]`, `[lib]`,
+  `members` or a bare string array element;
+- `verify`, Python read differently from scry: a coding cookie naming any encoding but
+  `utf-8`, `utf8`, `ascii`, `latin-1` or `iso-8859-1` (`python_source_encoding`), or a non-ASCII
+  character in code outside strings and comments, which Python folds with NFKC
+  (`python_non_ascii_code`);
 - the change adds or edits a `scry-gate/*` file (`gate_verifier_unavailable`): this build
   has no gate verifier;
 - `gate-diff`: a changed `Cargo.toml` with no `--root` to rebuild it from
@@ -76,17 +90,26 @@ of its side: after a `-` line no further `-` or ` ` line may follow, after a `+`
 join the next line onto the marked one). Every mode header in a section (`old mode`, `new mode`,
 `new file mode`, `deleted file mode`, the `index` mode) must be six octal digits naming one file
 type, and pairs git never writes together are refused (`header_conflict`). A symlink section is
-judged by the class of its names like any other file.
+judged by the class of its names like any other file. A `/dev/null` side must have exactly one
+hunk, `-0,0 +1,N` for a new file and `-1,N +0,0` for a deleted one (`dev_null_hunk_start`
+otherwise): appliers place any other hunk by offset.
 
 Between sections only these lines are allowed: blank lines, a `diff --git` line or a
 `---`/`+++` pair that opens a section, `git format-patch` / mbox lines (`From `, then `From:`,
 `Date:`, `Subject:` and MIME headers with folded continuations, then the commit message up to
-the first `---` line), the diffstat block, and a `-- ` line with its one signature line. Any
-other line is `unsupported_format`. A line that GNU `patch` would read as the start of a diff or
-hunk (a normal-diff or ed command, `*** `, `@@ -`, `Index:`, `diff `, and the like, after
-leading spaces, tabs or `X`) is `unsupported_format` even inside a commit message, so the parse
-is never looser than either applier. `git show` without `--format=email` (its `commit`/`Author:`
-preamble) is therefore `unknown`.
+the first `---` line), the diffstat block, a `-- ` line with its one signature line,
+`git show` / `git log -p` commit headers (`commit <hex>` with optional decorations, then
+`Author:`, `AuthorDate:`, `Commit:`, `CommitDate:`, `Date:` and `Merge:` lines, a blank line,
+and a message whose lines are blank or indented by four spaces), and GNU `diff -r` output (an
+`Only in ` line, and a `diff -OPTS A B` line directly before its `--- ` header). Any other line
+is `unsupported_format`. A line that GNU `patch` would read as the start of a diff or hunk (a
+normal-diff or ed command, `*** `, `@@ -`, `Index:`, `diff `, and the like, after leading
+spaces, tabs or `X`) is `unsupported_format` even inside a commit message, so the parse is never
+looser than either applier.
+
+`git am` decodes MIME bodies before it applies a patch; scry does not decode. So an mbox header
+`Content-Type:` other than `text/plain` (any charset), a `Content-Transfer-Encoding:` other
+than `7bit`, `8bit` or `binary`, or a folded continuation of either, is `unsupported_format`.
 
 Every name a section mentions (`diff --git` a/b, `---`, `+++`, `rename`/`copy` from/to) must
 agree after one leading component is stripped, as `git apply -p1` does when both `diff --git`
@@ -100,6 +123,8 @@ When `git` is on PATH the diff is also given to `git apply --numstat -z` (read-o
 repository) and git's per-file paths and added/removed counts must equal scry's. git runs with a
 cleared environment: an absolute program path, `GIT_DIR` pointing nowhere,
 `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/nonexistent` and `LC_ALL=C`.
+git runs in its own process group. Every wait on it (its exit, and its stdout reaching EOF) is
+bounded by the deadline; on timeout the whole group is killed and nothing waits further.
 Without git the check is skipped and an advisory `git_crosscheck_skipped` finding records that;
 the grammar above does not depend on the cross-check for any known input.
 
@@ -107,10 +132,18 @@ the grammar above does not depend on the cross-check for any known input.
 
 These are built-in hazard rules for added lines. The lexer strips comments and string
 literals first, and every rule is a token or substring check, so a scan runs in linear time.
-String and comment state carries across lines, as in Rust and Python. With `--root` and a
-verified post-image, the file is lexed from line 1. Otherwise a hunk that does not start at
-line 1 may begin inside a string or comment, so each of its added lines is also scanned raw
-(strings and comments left in), and a hit under either reading counts.
+String and comment state carries across lines, as in Rust and Python. A hunk's numbers prove
+nothing about where it lands (appliers place hunks by offset), so:
+
+- a clean new file (one `-0,0 +1,N` hunk) is lexed from its first line;
+- with `--root`, scry always tries to build a verified post-image (the root's copy, or the
+  root's copy with the hunks applied, holding every hunk's new side at its stated position) and
+  lexes it from line 1;
+- otherwise every hunk is read three ways: lexed from the default state, raw (strings and
+  comments left in), and lexed from every other string or comment start state that one of its
+  lines could close. A hit in the first two flags. A hit only in the third is `unknown`
+  (`lex_state_unverified`): the true start state is one of those read, so a hit in the true
+  reading is never `clear`.
 
 - Rust: `rust.unsafe`, `rust.unchecked_access`, `rust.transmute`, `rust.uninit_memory`,
   `rust.mem_forget`, `rust.static_mut`, `rust.placeholder_macro` (`todo!`, `unimplemented!`,
@@ -120,8 +153,10 @@ line 1 may begin inside a string or comment, so each of its added lines is also 
   `py.tls_verify_off`, `py.debugger`, `py.is_literal`, `py.assert_tuple`, `py.test_skipped`.
 - Any text file: `conflict_marker`.
 
-Test files skip the rules for placeholders and unsafe code. Every name in the section must be a
-test path:
+Test paths are scanned like any other code. A hit that the test exemption would drop (the
+rules for placeholders and unsafe code) is `unknown` (`test_path_hit`), never `clear`; rules that
+weaken tests (`rust.test_ignored`, `py.test_skipped`, ...) still flag. A section is a test path
+when every name in it is one:
 
 - Rust: a crate-level `tests/`, `benches/` or `examples/` directory, which cargo builds as
   separate targets. That is the first path component, or, with `--root`, the component directly

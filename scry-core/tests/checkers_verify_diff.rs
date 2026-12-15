@@ -123,7 +123,7 @@ fn rust_smoke() -> Vec<(String, Verdict)> {
             Verdict::Flag,
         ),
         (
-            modify("tests/roundtrip.rs", 5, &["#[test]", "fn roundtrip() {"], &[], &["    dbg!(encode(1));"]),
+            modify("tests/roundtrip.rs", 5, &["#[test]", "fn roundtrip() {"], &[], &["    assert_eq!(decode(encode(1)), 1);"]),
             Verdict::Clear,
         ),
     ]
@@ -175,6 +175,16 @@ fn rule_ids_are_stable_for_smoke_flags() {
 
 #[test]
 fn comments_and_strings_do_not_trigger_rules() {
+    // A clean new file is lexed from its true line 1.
+    let d = new_file(
+        "src/a.rs",
+        &["// we never call unsafe { } or todo!() here", "let msg = \"transmute is unsafe {\";"],
+    );
+    assert_eq!(verify(&d).0, Verdict::Clear);
+    let d = new_file("pkg/a.py", &["# eval(x) is banned", "msg = 'os.system(x)'", "model.eval()"]);
+    assert_eq!(verify(&d).0, Verdict::Clear);
+    // A hunk in an existing file may begin inside a string or comment whatever its header says
+    // (round 3, D2): without --root it is never clear; with --root it is lexed from line 1.
     let d = modify(
         "src/a.rs",
         1,
@@ -182,9 +192,13 @@ fn comments_and_strings_do_not_trigger_rules() {
         &[],
         &["// we never call unsafe { } or todo!() here", "let msg = \"transmute is unsafe {\";"],
     );
-    assert_eq!(verify(&d).0, Verdict::Clear);
-    let d = modify("pkg/a.py", 1, &[], &[], &["# eval(x) is banned", "msg = 'os.system(x)'", "model.eval()"]);
-    assert_eq!(verify(&d).0, Verdict::Clear);
+    assert_ne!(verify(&d).0, Verdict::Clear);
+    let tmp = TempDir::new("cmts");
+    tmp.write(
+        "src/a.rs",
+        "// we never call unsafe { } or todo!() here\nlet msg = \"transmute is unsafe {\";\n",
+    );
+    assert_eq!(verify_with_root(&d, tmp.path()).0, Verdict::Clear);
 }
 
 #[test]
@@ -209,10 +223,16 @@ fn test_exemption_comes_from_the_path_only() {
     let in_lib = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -40,2 +40,3 @@ mod tests {\n     #[test]\n     fn t() {\n+        todo!();\n";
     assert_eq!(verify(in_lib).0, Verdict::Flag);
     // A test path is exempt from the placeholder rules.
+    // Round 3 (D1): a test path never makes a hit clear. A hit the exemption would drop is
+    // unknown (test_path_hit).
     let in_tests = in_lib.replace("src/lib.rs", "tests/roundtrip.rs");
-    assert_eq!(verify(&in_tests).0, Verdict::Clear);
+    let (v, rules) = verify(&in_tests);
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(rules.contains(&"test_path_hit".to_string()), "{rules:?}");
     let py = modify("tests/test_io.py", 1, &[], &[], &["    breakpoint()"]);
-    assert_eq!(verify(&py).0, Verdict::Clear, "tests/test_*.py is a test path");
+    let (v, rules) = verify(&py);
+    assert_eq!(v, Verdict::Unknown, "tests/test_*.py is a test path: {rules:?}");
+    assert!(rules.contains(&"test_path_hit".to_string()), "{rules:?}");
     let py = modify("pkg/test_io.py", 1, &[], &[], &["    breakpoint()"]);
     assert_eq!(verify(&py).0, Verdict::Flag, "test_*.py outside tests/ is scanned");
     // Both names of a rename must be test paths for the exemption.
@@ -955,7 +975,9 @@ fn verify_with_root(diff: &str, root: &Path) -> (Verdict, Vec<String>) {
 fn lines_outside_the_between_sections_grammar_are_unsupported() {
     let one = modify("src/a.rs", 1, &["fn a() {}"], &[], &["fn b() {}"]);
     // Plain free text, `Only in`, `Index:` and `diff -r` lines are outside the grammar.
-    for junk in ["some text", "Only in src: x.rs", "Index: src/a.rs", "diff -ru a/x b/x"] {
+    // (`Only in` lines and a `diff -ru A B` line directly before `--- ` are GNU `diff -r`
+    // output, accepted since round 3; a `diff -ru` line followed by anything else is not.)
+    for junk in ["some text", "Index: src/a.rs", "diff -ru a/x b/x"] {
         let d = format!("{junk}\n{one}");
         let (v, rules) = verify(&d);
         assert_eq!(v, Verdict::Unknown, "{junk}: {rules:?}");
@@ -1030,19 +1052,23 @@ fn mode_headers_must_name_one_file_type() {
 fn rust_test_exemption_needs_a_target_dir_or_a_cfg_test_declaration() {
     let todo = |p: &str| new_file(p, &["pub fn f() { todo!() }"]);
     // Crate-level target dirs: first component always; deeper only beside a Cargo.toml.
-    assert_eq!(verify(&todo("tests/a.rs")).0, Verdict::Clear);
-    assert_eq!(verify(&todo("examples/demo.rs")).0, Verdict::Clear);
+    // Round 3 (D1): an exempt path gives unknown (test_path_hit), never clear.
+    let exempt = |r: (Verdict, Vec<String>)| {
+        r.0 == Verdict::Unknown && r.1.iter().all(|x| x == "test_path_hit")
+    };
+    assert!(exempt(verify(&todo("tests/a.rs"))));
+    assert!(exempt(verify(&todo("examples/demo.rs"))));
     assert_eq!(verify(&todo("crates/x/tests/a.rs")).0, Verdict::Flag);
     let tmp = TempDir::new("crate");
     tmp.write("crates/x/Cargo.toml", "[package]\nname = \"x\"\n");
-    assert_eq!(verify_with_root(&todo("crates/x/tests/a.rs"), tmp.path()).0, Verdict::Clear);
+    assert!(exempt(verify_with_root(&todo("crates/x/tests/a.rs"), tmp.path())));
     assert_eq!(verify_with_root(&todo("crates/y/tests/a.rs"), tmp.path()).0, Verdict::Flag);
 
     // src/: only a `#[cfg(test)] mod x;` declaration in the parent, read through --root.
     let tmp = TempDir::new("cfgmod");
     tmp.write("src/lib.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests;\n");
     tmp.write("src/net.rs", "// mod helpers is not declared here\npub mod helpers;\n");
-    assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Clear);
+    assert!(exempt(verify_with_root(&todo("src/tests.rs"), tmp.path())));
     assert_eq!(verify(&todo("src/tests.rs")).0, Verdict::Flag, "no --root, no exemption");
     assert_eq!(verify_with_root(&todo("src/net/helpers.rs"), tmp.path()).0, Verdict::Flag);
     // The diff turns the declaration into `pub mod tests;`: judged on the post-image.
