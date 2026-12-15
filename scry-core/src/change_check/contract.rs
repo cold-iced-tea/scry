@@ -148,6 +148,8 @@ impl CheckReport {
                         | "duplicate_section"
                         | "input_too_large"
                         | "parse_disagrees_with_git"
+                        | "name_mismatch"
+                        | "encoding_unverified"
                 ) || (f.rule == "code_include"
                     && (f.message.contains("(D6)")
                         || f.message.contains("(S14)")
@@ -205,11 +207,34 @@ impl CheckReport {
                 })
             })
             .collect();
+        let mut reasons: Vec<&str> = Vec::new();
+        for f in &self.findings {
+            if f.kind == FindingKind::Abstain && !reasons.contains(&f.rule.as_str()) {
+                reasons.push(f.rule.as_str());
+            }
+        }
+        let rule_hits: Vec<Value> = self
+            .findings
+            .iter()
+            .filter(|f| {
+                f.kind == FindingKind::Hazard
+                    || (f.kind == FindingKind::Advisory
+                        && matches!(f.rule.as_str(), "corpus_canary_rs" | "corpus_canary_py"))
+            })
+            .map(|f| {
+                json!({
+                    "rule_id": f.rule,
+                    "path": f.file,
+                })
+            })
+            .collect();
         json!({
             "checker": self.checker,
             "verdict": self.verdict().as_str(),
+            "reasons": reasons,
             "findings": findings,
             "files": files,
+            "rule_hits": rule_hits,
             "timing_ms": self.timing_ms,
             "git_version": self.git_version,
         })
@@ -219,7 +244,7 @@ impl CheckReport {
         serde_json::to_string(&self.to_json()).unwrap_or_else(|_| {
             // Serialization of plain strings/numbers cannot fail; stay fail-closed anyway.
             format!(
-                "{{\"checker\":\"{}\",\"verdict\":\"unknown\",\"findings\":[],\"files\":[],\"timing_ms\":0,\"git_version\":null}}",
+                "{{\"checker\":\"{}\",\"verdict\":\"unknown\",\"reasons\":[],\"findings\":[],\"files\":[],\"rule_hits\":[],\"timing_ms\":0,\"git_version\":null}}",
                 self.checker
             )
         })
@@ -301,6 +326,25 @@ impl FindingSink {
 
     pub fn set_files(&mut self, files: Vec<FileReport>) {
         self.files = files;
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// R15: when `--root` was supplied without a complete-root proof, convert any newly emitted
+    /// `context_missing` abstentions (from needing `--root`) into `root_not_parent`.
+    pub fn rewrite_context_missing_to_root_not_parent(&mut self, from: usize) {
+        for f in self.items.iter_mut().skip(from) {
+            if f.kind == FindingKind::Abstain && f.rule == "context_missing" {
+                f.rule = "root_not_parent".to_string();
+                f.message = "--root is not a complete parent tree (requires clean git work tree or matching --root-manifest) (R15)".to_string();
+            }
+        }
     }
 
     pub fn push(&mut self, f: Finding) {

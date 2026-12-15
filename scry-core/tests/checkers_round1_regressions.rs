@@ -65,6 +65,11 @@ fn full_idx(content: &str) -> String {
     )
 }
 
+fn open_root(root: &Path) -> ContextRoot {
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    ContextRoot::open_with_manifest(root, &manifest).unwrap()
+}
+
 fn verify(diff: &str) -> CheckReport {
     verify_diff(diff, None, &Limits::default())
 }
@@ -103,7 +108,7 @@ fn h1_binary_payload_does_not_swallow_a_following_patch() {
     assert_not_clear(&r, "verify binswallow2");
     let tmp = TempDir::new("h1");
     tmp.write("src/lib.rs", "fn a() {}\n");
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = verify_diff(&binswallow2(U), Some(&mut root), &Limits::default());
     assert_not_clear(&r, "verify binswallow2 with root");
     // Traditional section after binary payload has no index header -> root_not_parent (S11), never clear.
@@ -225,7 +230,7 @@ fn h5_copy_or_class_changing_rename_is_scanned_or_unknown() {
         tmp.write("docs/snippet.md", &body);
         let idx = full_idx(&body);
         let d_idx = copy2(word).replace("similarity index", &format!("{idx}similarity index"));
-        let mut root = ContextRoot::open(tmp.path()).unwrap();
+        let mut root = open_root(tmp.path());
         let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
         assert_eq!(r.verdict(), Verdict::Flag, "{word} with --root: {:?}", r.findings);
     }
@@ -247,7 +252,7 @@ fn h6_hunk_section_text_never_grants_a_test_exemption() {
     );
     let tmp = TempDir::new("h6");
     tmp.write("src/lib.rs", "fn a() {}\n");
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
@@ -271,7 +276,7 @@ fn h7_unreadable_root_wards_policy_is_unknown() {
         "diff --git a/src/main.rs b/src/main.rs\n{}--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,2 @@\n fn main() {{\n+    std::process::exit(1);\n",
         full_idx(main_pre)
     );
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = gate_diff(&g_base, Some(&mut root), &WardsSource::FromRoot, &Limits::default()).unwrap();
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 
@@ -280,7 +285,7 @@ fn h7_unreadable_root_wards_policy_is_unknown() {
     let mut big = "# pad\n".repeat(9 * 1024 * 1024 / 6);
     big.push_str(POLICY);
     tmp.write(".scry-wards.toml", &big);
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = gate_diff(G_BASE, Some(&mut root), &WardsSource::FromRoot, &Limits::default()).unwrap();
     assert_eq!(r.verdict(), Verdict::Unknown, "oversized: {:?}", r.findings);
 
@@ -290,7 +295,7 @@ fn h7_unreadable_root_wards_policy_is_unknown() {
         let tmp = TempDir::new("h7link");
         tmp.write("real-wards.toml", POLICY);
         std::os::unix::fs::symlink("real-wards.toml", tmp.path().join(".scry-wards.toml")).unwrap();
-        let mut root = ContextRoot::open(tmp.path()).unwrap();
+        let mut root = open_root(tmp.path());
         let r = gate_diff(G_BASE, Some(&mut root), &WardsSource::FromRoot, &Limits::default())
             .unwrap();
         assert_eq!(r.verdict(), Verdict::Unknown, "symlink: {:?}", r.findings);
@@ -299,7 +304,7 @@ fn h7_unreadable_root_wards_policy_is_unknown() {
     // A directory in place of the policy is refused too.
     let tmp = TempDir::new("h7dir");
     std::fs::create_dir_all(tmp.path().join(".scry-wards.toml")).unwrap();
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = gate_diff(G_BASE, Some(&mut root), &WardsSource::FromRoot, &Limits::default()).unwrap();
     assert_eq!(r.verdict(), Verdict::Unknown, "directory: {:?}", r.findings);
 }
@@ -321,7 +326,7 @@ fn m1_rust_c_string_raw_literal_does_not_hide_lines() {
     let d_idx = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n{idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+pub const P: &core::ffi::CStr = cr\"C:\\\";\n{U}\n+pub const Q: &str = \"\";\n"
     );
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_not_clear(&r, "cstr");
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
@@ -339,7 +344,7 @@ fn m2_python_backslash_continued_string_does_not_hide_code() {
     tmp.write("app/run.py", "import os\n");
     let idx = full_idx("import os\n");
     let d_idx = format!("diff --git a/app/run.py b/app/run.py\n{idx}--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+x = \"abc\\\n+\"; os.system(cmd)\n");
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = verify_diff(&d_idx, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
     assert!(rules(&r).contains(&"py.os_system".to_string()), "{:?}", r.findings);
@@ -360,14 +365,14 @@ fn m3_added_test_markers_do_not_exempt_later_code() {
     let cfgtest = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n{rs_idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+#[cfg(test)]\n+use std::fmt;\n{U}\n"
     );
-    let mut root = ContextRoot::open(tmp0.path()).unwrap();
+    let mut root = open_root(tmp0.path());
     let r = verify_diff(&cfgtest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "cfgtest: {:?}", r.findings);
 
     let pytest = format!(
         "diff --git a/app/run.py b/app/run.py\n{py_idx}--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+def test_smoke(): pass\n+def run(cmd): os.system(cmd)\n"
     );
-    let mut root = ContextRoot::open(tmp0.path()).unwrap();
+    let mut root = open_root(tmp0.path());
     let r = verify_diff(&pytest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "pytest: {:?}", r.findings);
 
@@ -379,7 +384,7 @@ fn m3_added_test_markers_do_not_exempt_later_code() {
     let d = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n{pre_idx}--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,2 @@\n fn a() {{}}\n{U}\n"
     );
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_root(tmp.path());
     let r = verify_diff(&d, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "root cfg(test): {:?}", r.findings);
 }

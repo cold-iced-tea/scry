@@ -269,12 +269,24 @@ pub enum LineKind {
 pub struct HunkLine {
     pub kind: LineKind,
     pub text: String,
+    /// Exact raw bytes of the line content (without the leading ` `/`+`/`-` prefix) when the
+    /// diff line contained invalid UTF-8 (R17). `None` when `text` is lossless UTF-8.
+    pub raw_bytes: Option<Vec<u8>>,
     /// True when the raw diff line ended with `\r\n` (CRLF).
     pub had_crlf: bool,
+    /// True when a `\ No newline at end of file` marker immediately followed this line.
+    pub no_trailing_newline: bool,
     /// Line number in the new file (context and added lines).
     pub new_no: usize,
     /// Line number in the old file (context and removed lines).
     pub old_no: usize,
+}
+
+impl HunkLine {
+    /// Exact content bytes of this hunk line (preserving non-UTF-8 bytes when present).
+    pub fn content_bytes(&self) -> &[u8] {
+        self.raw_bytes.as_deref().unwrap_or(self.text.as_bytes())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -333,6 +345,10 @@ pub struct FileDiff {
     pub whole_image: bool,
     /// `(old_hex, new_hex)` from an `index <old>..<new>` header, lowercased, when present.
     pub index_blobs: Option<(String, String)>,
+    /// True when any line in this file section contained invalid UTF-8 bytes (R17).
+    pub has_invalid_utf8: bool,
+    /// First hunk line number exceeding `Limits::max_line_bytes` (R19: only code files fail).
+    pub overlong_line: Option<usize>,
     /// Opened by `diff --git` (else a traditional `---`/`+++` section).
     git: bool,
     new_file_mode: bool,
@@ -566,6 +582,27 @@ pub struct ParsedDiff {
     pub files: Vec<FileDiff>,
     /// Anomalies outside any file section (a hunk or `+++` line with no section open).
     pub stray: Vec<Anomaly>,
+    /// True when invalid UTF-8 bytes appeared outside any file section (R17).
+    pub stray_invalid_utf8: bool,
+}
+
+/// Normalize repeated slashes in a path for `files` inventory comparison against `git apply --numstat`
+/// (Bob L3: e.g. `app//m.py` -> `app/m.py`). Does not alter `InvalidPath` anomaly detection.
+pub fn normalize_git_inventory_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    out
 }
 
 const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
@@ -1376,12 +1413,18 @@ impl Parser {
                 self.eof_old = true;
                 if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
                     h.no_trailing_newline_old = true;
+                    if let Some(last) = h.lines.last_mut() {
+                        last.no_trailing_newline = true;
+                    }
                 }
             }
             (Some(LineKind::Added), false) => {
                 self.eof_new = true;
                 if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
                     h.no_trailing_newline_new = true;
+                    if let Some(last) = h.lines.last_mut() {
+                        last.no_trailing_newline = true;
+                    }
                 }
             }
             (Some(LineKind::Context), false) => {
@@ -1390,6 +1433,9 @@ impl Parser {
                 if let Some(h) = self.cur.as_mut().and_then(|f| f.hunks.last_mut()) {
                     h.no_trailing_newline_old = true;
                     h.no_trailing_newline_new = true;
+                    if let Some(last) = h.lines.last_mut() {
+                        last.no_trailing_newline = true;
+                    }
                 }
             }
             _ => self.anomaly(Anomaly::MisplacedMarker { line: line_no }),
@@ -1398,14 +1444,22 @@ impl Parser {
     }
 
     /// A content line of an open hunk.
-    fn hunk_line(&mut self, line_no: usize, line: &str, had_crlf: bool) -> bool {
-        let first = line.as_bytes().first().copied();
-        let (kind, text) = match first {
-            Some(b' ') => (LineKind::Context, &line[1..]),
-            Some(b'+') => (LineKind::Added, &line[1..]),
-            Some(b'-') => (LineKind::Removed, &line[1..]),
+    fn hunk_line(
+        &mut self,
+        line_no: usize,
+        line: &str,
+        raw_line: Option<&[u8]>,
+        had_crlf: bool,
+    ) -> bool {
+        let first = raw_line
+            .and_then(|b| b.first().copied())
+            .or_else(|| line.as_bytes().first().copied());
+        let (kind, text, raw_content) = match first {
+            Some(b' ') => (LineKind::Context, &line[1..], raw_line.map(|b| b[1..].to_vec())),
+            Some(b'+') => (LineKind::Added, &line[1..], raw_line.map(|b| b[1..].to_vec())),
+            Some(b'-') => (LineKind::Removed, &line[1..], raw_line.map(|b| b[1..].to_vec())),
             // Some tools strip the single space of an empty context line.
-            None => (LineKind::Context, ""),
+            None => (LineKind::Context, "", None),
             Some(b'\\') => {
                 if line != NO_NEWLINE_MARKER {
                     self.anomaly(Anomaly::NonstandardMarker { line: line_no });
@@ -1441,7 +1495,9 @@ impl Parser {
         let hl = HunkLine {
             kind,
             text: text.to_string(),
+            raw_bytes: raw_content,
             had_crlf,
+            no_trailing_newline: false,
             new_no: if kind == LineKind::Removed { 0 } else { self.new_no },
             old_no: if kind == LineKind::Added { 0 } else { self.old_no },
         };
@@ -1568,9 +1624,15 @@ impl Parser {
 
     /// Process one line. Returns `Ok(true)` when the line must be processed again in the new
     /// state (it ended the previous construct and may begin the next).
-    fn step(&mut self, line_no: usize, line: &str, had_crlf: bool) -> Result<bool, Abort> {
+    fn step(
+        &mut self,
+        line_no: usize,
+        line: &str,
+        raw_line: Option<&[u8]>,
+        had_crlf: bool,
+    ) -> Result<bool, Abort> {
         if self.state == State::Hunk {
-            if self.hunk_line(line_no, line, had_crlf) {
+            if self.hunk_line(line_no, line, raw_line, had_crlf) {
                 return Ok(false);
             }
             // A non-content line before the header's counts are met: the hunk is short.
@@ -1727,16 +1789,27 @@ impl Parser {
     }
 }
 
-/// Parse a unified diff. Returns `Err(Abort)` when the whole diff cannot be judged.
+/// Parse a unified diff from UTF-8 text. Returns `Err(Abort)` when the whole diff cannot be judged.
 pub fn parse_unified_diff(
     input: &str,
+    limits: &Limits,
+    deadline: &Deadline,
+) -> Result<ParsedDiff, Abort> {
+    parse_unified_diff_bytes(input.as_bytes(), limits, deadline)
+}
+
+/// Parse a unified diff from raw bytes (R17: preserves invalid UTF-8 bytes in `HunkLine::raw_bytes`
+/// and marks `FileDiff::has_invalid_utf8`; R19: records overlong hunk lines per-file so only
+/// code files hit `line_too_long`).
+pub fn parse_unified_diff_bytes(
+    input: &[u8],
     limits: &Limits,
     deadline: &Deadline,
 ) -> Result<ParsedDiff, Abort> {
     if input.len() > limits.max_input_bytes {
         return Err(Abort::InputTooLarge);
     }
-    if input.trim().is_empty() {
+    if input.iter().all(|b| b.is_ascii_whitespace()) {
         return Err(Abort::Empty);
     }
     let mut p = Parser {
@@ -1756,31 +1829,54 @@ pub fn parse_unified_diff(
         mime_last: false,
         diff_cmd: None,
     };
-    let body = input.strip_suffix('\n').unwrap_or(input);
-    for (idx, raw_line) in body.split('\n').enumerate() {
+    let mut stray_invalid_utf8 = false;
+    let body = input.strip_suffix(b"\n").unwrap_or(input);
+    for (idx, raw_line) in body.split(|&b| b == b'\n').enumerate() {
         let line_no = idx + 1;
         if line_no > limits.max_total_lines {
             return Err(Abort::TooManyLines);
         }
         if raw_line.len() > limits.max_line_bytes {
-            return Err(Abort::LineTooLong { line: line_no });
+            // R19: line length cap applies only to bytes scanned as code. Inside a hunk,
+            // record the overlong line on the current FileDiff so code files still fail with
+            // `line_too_long` while non-code files are decided by S9 reachability.
+            if p.state == State::Hunk {
+                if let Some(f) = p.cur.as_mut() {
+                    f.overlong_line.get_or_insert(line_no);
+                }
+            } else {
+                return Err(Abort::LineTooLong { line: line_no });
+            }
         }
         if line_no.is_multiple_of(4096) && deadline.expired() {
             return Err(Abort::Timeout);
         }
         // CRLF: strip exactly one trailing `\r`. Any other `\r` stays in the text and the
         // scanners split on it (threat T6: CR-split lines are scanned in every segment).
-        let (line, had_crlf) = match raw_line.strip_suffix('\r') {
+        let (line_bytes, had_crlf) = match raw_line.strip_suffix(b"\r") {
             Some(stripped) => (stripped, true),
             None => (raw_line, false),
         };
+        let (line_cow, raw_non_utf8): (std::borrow::Cow<'_, str>, Option<&[u8]>) =
+            match std::str::from_utf8(line_bytes) {
+                Ok(s) => (std::borrow::Cow::Borrowed(s), None),
+                Err(_) => (String::from_utf8_lossy(line_bytes), Some(line_bytes)),
+            };
+        let line = line_cow.as_ref();
         // A line is re-processed at most a few times (each pass changes the state).
         let mut passes = 0;
-        while p.step(line_no, line, had_crlf)? {
+        while p.step(line_no, line, raw_non_utf8, had_crlf)? {
             passes += 1;
             if passes > 4 {
                 p.anomaly(Anomaly::UnexpectedLine { line: line_no });
                 break;
+            }
+        }
+        if raw_non_utf8.is_some() {
+            if let Some(f) = p.cur.as_mut() {
+                f.has_invalid_utf8 = true;
+            } else {
+                stray_invalid_utf8 = true;
             }
         }
     }
@@ -1798,6 +1894,7 @@ pub fn parse_unified_diff(
     Ok(ParsedDiff {
         files: p.files,
         stray: p.stray,
+        stray_invalid_utf8,
     })
 }
 
@@ -1846,14 +1943,9 @@ pub fn new_file_exact_bytes(file: &FileDiff) -> Vec<u8> {
         .flat_map(|h| h.lines.iter())
         .filter(|l| l.kind != LineKind::Removed)
         .collect();
-    let no_eof_nl = file
-        .hunks
-        .last()
-        .is_some_and(|h| h.no_trailing_newline_new);
-    for (idx, l) in new_lines.iter().enumerate() {
-        out.extend_from_slice(l.text.as_bytes());
-        let is_last = idx + 1 == new_lines.len();
-        if !(is_last && no_eof_nl) {
+    for l in new_lines.iter() {
+        out.extend_from_slice(l.content_bytes());
+        if !l.no_trailing_newline {
             if l.had_crlf {
                 out.extend_from_slice(b"\r\n");
             } else {
@@ -1909,16 +2001,15 @@ pub fn apply_forward_exact_bytes(pre: &[u8], file: &FileDiff) -> Option<Vec<u8>>
             out_lines.push((body.to_vec(), eol.to_vec()));
         }
         cursor = start;
-        let last_new_idx = h.lines.iter().rposition(|l| l.kind != LineKind::Removed);
-        for (l_idx, l) in h.lines.iter().enumerate() {
+        for l in &h.lines {
             match l.kind {
                 LineKind::Context | LineKind::Removed => {
                     let &(pre_body, pre_eol) = pre_lines.get(cursor)?;
-                    if pre_body != l.text.as_bytes() {
+                    if pre_body != l.content_bytes() {
                         return None;
                     }
                     if l.kind == LineKind::Context {
-                        let eol = if h.no_trailing_newline_new && last_new_idx == Some(l_idx) {
+                        let eol = if l.no_trailing_newline {
                             Vec::new()
                         } else if !pre_eol.is_empty() {
                             pre_eol.to_vec()
@@ -1932,14 +2023,14 @@ pub fn apply_forward_exact_bytes(pre: &[u8], file: &FileDiff) -> Option<Vec<u8>>
                     cursor += 1;
                 }
                 LineKind::Added => {
-                    let eol = if h.no_trailing_newline_new && last_new_idx == Some(l_idx) {
+                    let eol = if l.no_trailing_newline {
                         Vec::new()
                     } else if l.had_crlf {
                         b"\r\n".to_vec()
                     } else {
                         b"\n".to_vec()
                     };
-                    out_lines.push((l.text.as_bytes().to_vec(), eol));
+                    out_lines.push((l.content_bytes().to_vec(), eol));
                 }
             }
         }

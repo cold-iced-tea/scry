@@ -99,7 +99,8 @@ fn inject_full_index(diff: &str, root: &Path) -> String {
 
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
     let diff = inject_full_index(diff, root);
-    let mut r = ContextRoot::open(root).unwrap();
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    let mut r = ContextRoot::open_with_manifest(root, &manifest).unwrap();
     verify_diff(&diff, Some(&mut r), &Limits::default())
 }
 
@@ -598,7 +599,8 @@ fn r3l3_gnu_diff_r_output_is_judged() {
     tmp.write("src/lib.rs", "fn a() {}\n");
     tmp.write("src/c.rs", "fn a() {}\n");
     let d = "Only in a: x\ndiff -u a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\t2024-01-01 00:00:00\n+++ b/src/lib.rs\t2024-01-01 00:00:00\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\nOnly in b: y\ndiff -ruN a/src/c.rs b/src/c.rs\n--- a/src/c.rs\n+++ b/src/c.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let manifest = ContextRoot::build_manifest_for_dir(tmp.path()).unwrap();
+    let mut root = ContextRoot::open_with_manifest(tmp.path(), &manifest).unwrap();
     let r = verify_diff(d, Some(&mut root), &no_git());
     // S11: traditional `diff -u` lacks `index` headers, so --root returns `root_not_parent` (never `unsupported_format`).
     assert_eq!(r.verdict(), Verdict::Unknown, "{:?}", r.findings);

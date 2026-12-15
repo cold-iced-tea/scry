@@ -21,13 +21,17 @@ pub mod ts_scan;
 pub mod verify;
 
 pub use context::{
-    safe_rel_path, sha256_hex, ContextOpenError, ContextRoot, ReadBytesOutcome, ReadOutcome,
+    git_blob_sha1, safe_rel_path, sha256_hex, ContextOpenError, ContextRoot, ReadBytesOutcome,
+    ReadOutcome,
 };
 pub use contract::{
     safe_label, safe_text, CheckReport, FileReport, Finding, FindingKind, FindingSink, Verdict,
     EXIT_USAGE, MAX_FINDINGS,
 };
-pub use diff::{parse_unified_diff, Abort, Anomaly, Deadline, Limits, ParsedDiff};
+pub use diff::{
+    parse_unified_diff, parse_unified_diff_bytes, Abort, Anomaly, Deadline, Limits, ParsedDiff,
+};
 pub use entry::{run_change_check_cli, CliOutput, CHANGE_CHECK_COMMANDS};
-pub use gate_diff::{gate_diff, WardsSource, GATE_DIFF_CHECKER};
-pub use verify::{verify_diff, VERIFY_CHECKER};
+pub use gate_diff::{gate_diff, gate_diff_bytes, WardsSource, GATE_DIFF_CHECKER};
+pub use git_check::{cross_check, cross_check_bytes};
+pub use verify::{verify_diff, verify_diff_bytes, VERIFY_CHECKER};

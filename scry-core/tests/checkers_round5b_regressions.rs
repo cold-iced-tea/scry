@@ -63,7 +63,8 @@ fn verify(diff: &str) -> CheckReport {
 }
 
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
-    let mut r = ContextRoot::open(root).unwrap();
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    let mut r = ContextRoot::open_with_manifest(root, &manifest).unwrap();
     verify_diff(diff, Some(&mut r), &Limits::default())
 }
 
@@ -121,12 +122,12 @@ fn r5b_s7_workspace_macro_routing_include_gives_code_include() {
         "app/src/local_mac.rs",
         "macro_rules! local_ok {\n    ($x:expr) => { ($x) + 1 };\n}\n",
     );
-    let pre = "pub fn a() -> u32 {\n    1\n}\n";
+    let pre = "#[macro_use]\nmod local_mac;\npub fn a() -> u32 {\n    1\n}\n";
     tmp.write("app/src/lib.rs", pre);
 
     // Invoking workspace member macro whose body routes include! -> unknown code_include.
     let diff = format!(
-        "diff --git a/app/src/lib.rs b/app/src/lib.rs\n{}--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -1,3 +1,4 @@\n pub fn a() -> u32 {{\n+    ws_macros::pull!(\"secret.txt\");\n     1\n }}\n",
+        "diff --git a/app/src/lib.rs b/app/src/lib.rs\n{}--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -1,5 +1,6 @@\n #[macro_use]\n mod local_mac;\n pub fn a() -> u32 {{\n+    ws_macros::pull!(\"secret.txt\");\n     1\n }}\n",
         full_idx(pre)
     );
     let r = verify_root(&diff, tmp.path());
@@ -135,7 +136,7 @@ fn r5b_s7_workspace_macro_routing_include_gives_code_include() {
 
     // Control: clean workspace macro body clears in rooted mode.
     let diff_ok = format!(
-        "diff --git a/app/src/lib.rs b/app/src/lib.rs\n{}--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -1,3 +1,4 @@\n pub fn a() -> u32 {{\n+    let _n = local_ok!(1);\n     1\n }}\n",
+        "diff --git a/app/src/lib.rs b/app/src/lib.rs\n{}--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -1,5 +1,6 @@\n #[macro_use]\n mod local_mac;\n pub fn a() -> u32 {{\n+    let _n = local_ok!(1);\n     1\n }}\n",
         full_idx(pre)
     );
     let r_ok = verify_root(&diff_ok, tmp.path());
@@ -800,7 +801,7 @@ fn r5b_reader_interface_post_image_sha256_matches_git_apply_and_scanned_flag() {
         ("positives", "shared-s7-pinned-dep-macro-positive", true, true),
         ("positives", "scry-r4-f7-positive-parent", true, true),
         ("cases", "shared-s7-workspace-member-route", true, true),
-        ("cases", "shared-s9-noncode-distant-route", true, true),
+        ("cases", "shared-s9-noncode-distant-route", true, false),
         ("cases", "leyline-r2-s4-utf7-crlf-line2", true, true),
         ("positives", "shared-s3-cookie-accept-ascii", false, true),
         ("positives", "shared-s3-cookie-accept-utf8-prefix", false, true),

@@ -41,6 +41,13 @@ pub fn safe_rel_path(raw: &str) -> Option<String> {
 pub struct ContextRoot {
     canon_root: PathBuf,
     reads: Vec<String>,
+    /// R15 root completeness proof via `--root-manifest`:
+    /// `Some(true)` = verified exact match, `Some(false)` = manifest mismatch/error, `None` = no manifest given.
+    manifest_verified: Option<bool>,
+    /// True when `<canon_root>/.git` exists (git work tree).
+    is_git_repo: bool,
+    /// Cached result of `git status --porcelain=v1 --untracked-files=no` for git work trees.
+    git_clean_verified: std::cell::Cell<Option<bool>>,
 }
 
 /// Error opening a [`ContextRoot`].
@@ -112,15 +119,155 @@ impl ContextRoot {
                 root.display()
             )));
         }
+        let is_git_repo = canon_root.join(".git").exists();
         Ok(ContextRoot {
             canon_root,
             reads: Vec::new(),
+            manifest_verified: None,
+            is_git_repo,
+            git_clean_verified: std::cell::Cell::new(None),
         })
+    }
+
+    /// Open a root (plain directory or git checkout) and verify it against an R15 root manifest
+    /// (`git ls-tree -r --full-tree` output text).
+    pub fn open_checked_with_manifest(
+        root: &Path,
+        manifest_text: Option<&str>,
+    ) -> Result<Self, ContextOpenError> {
+        let mut ctx = Self::open_checked(root)?;
+        if let Some(text) = manifest_text {
+            ctx.verify_manifest_text(text);
+        }
+        Ok(ctx)
     }
 
     /// Open a root. The root must be an existing non-symlink directory.
     pub fn open(root: &Path) -> Result<Self, String> {
         Self::open_checked(root).map_err(|e| e.to_string())
+    }
+
+    /// Open a root with an R15 manifest text (for CLI / tests).
+    pub fn open_with_manifest(root: &Path, manifest_text: &str) -> Result<Self, String> {
+        Self::open_checked_with_manifest(root, Some(manifest_text)).map_err(|e| e.to_string())
+    }
+
+    /// Verify every entry in an R15 `git ls-tree -r --full-tree` manifest against `self.canon_root`
+    /// file by file (mode/type, git blob SHA-1, and no extra/missing files).
+    pub fn verify_manifest_text(&mut self, text: &str) -> bool {
+        let ok = verify_root_against_manifest(&self.canon_root, text);
+        self.manifest_verified = Some(ok);
+        ok
+    }
+
+    /// True if an explicit `--root-manifest` was provided and FAILED verification (R15).
+    pub fn manifest_failed(&self) -> bool {
+        self.manifest_verified == Some(false)
+    }
+
+    /// True if an explicit `--root-manifest` was provided.
+    pub fn has_manifest(&self) -> bool {
+        self.manifest_verified.is_some()
+    }
+
+    /// R15: true iff the root is proven to be the complete parent tree — either via a verified
+    /// `--root-manifest` or a clean git work tree (`git status --porcelain=v1 --untracked-files=no`
+    /// empty).
+    pub fn is_complete_root(&self) -> bool {
+        if let Some(ok) = self.manifest_verified {
+            return ok;
+        }
+        if !self.is_git_repo {
+            return false;
+        }
+        if let Some(clean) = self.git_clean_verified.get() {
+            return clean;
+        }
+        let clean = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.canon_root)
+            .args(["status", "--porcelain=v1", "--untracked-files=no"])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.is_empty());
+        self.git_clean_verified.set(Some(clean));
+        clean
+    }
+
+    /// Verify that `rel_path`'s git blob in `HEAD` matches `old_hex` when this root is a git
+    /// work tree (R15). Returns `true` for non-git roots (covered by manifest + S11).
+    pub fn verify_head_blob(&self, rel_path: &str, old_hex: &str) -> bool {
+        if !self.is_git_repo || self.manifest_verified == Some(true) {
+            return true;
+        }
+        let Some(rel) = safe_rel_path(rel_path) else {
+            return false;
+        };
+        let spec = format!("HEAD:{rel}");
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.canon_root)
+            .args(["rev-parse", "--verify", &spec])
+            .output()
+            .is_ok_and(|out| {
+                if !out.status.success() {
+                    return false;
+                }
+                let oid = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+                oid.len() >= 40 && oid.starts_with(old_hex)
+            })
+    }
+
+    /// Generate an R15 `git ls-tree -r --full-tree` manifest string for `root` (for tests).
+    pub fn build_manifest_for_dir(root: &Path) -> Option<String> {
+        let canon = std::fs::canonicalize(root).ok()?;
+        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut stack = vec![(canon.clone(), String::new())];
+        while let Some((dir, prefix)) = stack.pop() {
+            for ent in std::fs::read_dir(&dir).ok()? {
+                let ent = ent.ok()?;
+                let name = ent.file_name();
+                let name_str = name.to_str()?;
+                let p = ent.path();
+                let meta = std::fs::symlink_metadata(&p).ok()?;
+                let rel = if prefix.is_empty() {
+                    name_str.to_string()
+                } else {
+                    format!("{prefix}/{name_str}")
+                };
+                if meta.file_type().is_symlink() {
+                    let target = std::fs::read_link(&p).ok()?;
+                    let oid = git_blob_sha1(target.to_string_lossy().as_bytes());
+                    entries.push((rel.clone(), format!("120000 blob {oid}\t{rel}")));
+                } else if meta.is_dir() {
+                    if prefix.is_empty() && name_str == ".git" {
+                        continue;
+                    }
+                    stack.push((p, rel));
+                } else if meta.is_file() {
+                    let bytes = std::fs::read(&p).ok()?;
+                    let oid = git_blob_sha1(&bytes);
+                    #[cfg(unix)]
+                    let mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        if meta.permissions().mode() & 0o111 != 0 {
+                            "100755"
+                        } else {
+                            "100644"
+                        }
+                    };
+                    #[cfg(not(unix))]
+                    let mode = "100644";
+                    entries.push((rel.clone(), format!("{mode} blob {oid}\t{rel}")));
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = String::new();
+        for (_, line) in entries {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        Some(out)
     }
 
     /// Repo-relative paths this root has read (audit trail for tests).
@@ -283,7 +430,17 @@ impl ContextRoot {
                     format!("{rel_prefix}/{name_str}")
                 };
                 if meta.is_dir() {
-                    if name_str == ".git" || name_str == "target" {
+                    // R8: never skip a directory by name. Skip only top-level `.git` repo
+                    // metadata and proven Cargo build output `target/` dirs next to a Cargo.toml.
+                    if rel_prefix.is_empty()
+                        && name_str == ".git"
+                        && (child_path.join("HEAD").is_file() || child_path.is_file())
+                    {
+                        continue;
+                    }
+                    if name_str == "target"
+                        && is_proven_cargo_build_target_dir(&self.canon_root, &rel_prefix, &dir_path, &child_path)
+                    {
                         continue;
                     }
                     stack.push((child_path, child_rel));
@@ -292,6 +449,65 @@ impl ContextRoot {
                         return None;
                     }
                     out.push(child_rel);
+                }
+            }
+        }
+        out.sort();
+        Some(out)
+    }
+
+    /// R21: Confined shallow listing of Cargo auto-discovered target roots under `rel_dir`
+    /// (`<rel_dir>/*.rs` and `<rel_dir>/*/main.rs` only). Never recurses into deeper fixture
+    /// directories such as `examples/x/fixtures/`.
+    /// Returns `Some(vec![])` when `rel_dir` does not exist; returns `None` on symlinks, path
+    /// escapes, or unreadable directory entries (fail closed).
+    pub fn list_cargo_target_rs(&self, rel_dir: &str) -> Option<Vec<String>> {
+        let rel = safe_rel_path(rel_dir)?;
+        let mut cur = self.canon_root.clone();
+        for comp in rel.split('/') {
+            cur.push(comp);
+            let meta = match std::fs::symlink_metadata(&cur) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+                Err(_) => return None,
+            };
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            if !meta.is_dir() {
+                return Some(Vec::new());
+            }
+        }
+        let canon = std::fs::canonicalize(&cur).ok()?;
+        if !canon.starts_with(&self.canon_root) {
+            return None;
+        }
+        let entries = std::fs::read_dir(&canon).ok()?;
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let name_str = name.to_str()?;
+            let child_path = entry.path();
+            let meta = std::fs::symlink_metadata(&child_path).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            if meta.is_file() && name_str.ends_with(".rs") {
+                out.push(format!("{rel}/{name_str}"));
+            } else if meta.is_dir() {
+                let main_path = child_path.join("main.rs");
+                match std::fs::symlink_metadata(&main_path) {
+                    Ok(m) => {
+                        if m.file_type().is_symlink() {
+                            return None;
+                        }
+                        if m.is_file() {
+                            out.push(format!("{rel}/{name_str}/main.rs"));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return None,
                 }
             }
         }
@@ -335,6 +551,242 @@ impl ContextRoot {
         }
         canon.is_file() || canon.is_dir()
     }
+
+    /// Confined check that `rel_path` exists as a regular non-symlink file under `self.canon_root`.
+    /// Returns `false` if missing, symlinked, directory, or unreadable.
+    pub fn exists_regular_file(&self, rel_path: &str) -> bool {
+        let Some(rel) = safe_rel_path(rel_path) else {
+            return false;
+        };
+        let mut cur = self.canon_root.clone();
+        let comps: Vec<&str> = rel.split('/').collect();
+        for (i, comp) in comps.iter().enumerate() {
+            cur.push(comp);
+            let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+            let last = i + 1 == comps.len();
+            if last && !meta.is_file() {
+                return false;
+            }
+            if !last && !meta.is_dir() {
+                return false;
+            }
+        }
+        std::fs::canonicalize(&cur)
+            .is_ok_and(|canon| canon.starts_with(&self.canon_root) && canon.is_file())
+    }
+}
+
+/// R8: a `target/` directory may be skipped ONLY when proven to be a Cargo build output:
+/// sibling `Cargo.toml` exists, no `[build] target-dir` override in `.cargo/config*` points
+/// elsewhere, `CACHEDIR.TAG` (written by Cargo) is present, and it contains no `mod.rs`/`lib.rs`/`main.rs`.
+fn is_proven_cargo_build_target_dir(
+    canon_root: &Path,
+    parent_rel: &str,
+    parent_dir: &Path,
+    target_dir: &Path,
+) -> bool {
+    if !parent_dir.join("Cargo.toml").is_file() {
+        return false;
+    }
+    if !target_dir.join("CACHEDIR.TAG").is_file() {
+        return false;
+    }
+    if target_dir.join("mod.rs").exists()
+        || target_dir.join("lib.rs").exists()
+        || target_dir.join("main.rs").exists()
+    {
+        return false;
+    }
+    // Check `.cargo/config` and `.cargo/config.toml` from `parent_rel` up to `canon_root` for
+    // `[build] target-dir`. If set (pointing elsewhere) or unreadable, do NOT skip.
+    let mut dirs: Vec<PathBuf> = vec![canon_root.to_path_buf()];
+    if !parent_rel.is_empty() {
+        let mut cur = canon_root.to_path_buf();
+        for comp in parent_rel.split('/') {
+            cur.push(comp);
+            dirs.push(cur.clone());
+        }
+    }
+    for d in dirs {
+        for cfg in [".cargo/config", ".cargo/config.toml"] {
+            let p = d.join(cfg);
+            if p.exists() {
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    return false;
+                };
+                let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
+                    return false;
+                };
+                if doc
+                    .get("build")
+                    .and_then(|b| b.get("target-dir"))
+                    .is_some()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// R15: verify `canon_root` file-for-file against a `git ls-tree -r --full-tree` manifest.
+fn verify_root_against_manifest(canon_root: &Path, manifest_text: &str) -> bool {
+    use std::collections::HashMap;
+    use std::io::Read;
+
+    let mut expected: HashMap<String, (String, String, String)> = HashMap::new();
+    for raw_line in manifest_text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((meta_part, raw_path)) = line.split_once('\t') else {
+            return false;
+        };
+        let mut parts = meta_part.split_whitespace();
+        let (Some(mode), Some(obj_type), Some(oid), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        if oid.len() < 40 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let decoded_path = if raw_path.starts_with('"') {
+            match super::diff::unquote_c_path(raw_path) {
+                Some(p) => p,
+                None => return false,
+            }
+        } else {
+            raw_path.to_string()
+        };
+        let Some(rel) = safe_rel_path(&decoded_path) else {
+            return false;
+        };
+        if expected
+            .insert(
+                rel,
+                (
+                    mode.to_string(),
+                    obj_type.to_string(),
+                    oid.to_ascii_lowercase(),
+                ),
+            )
+            .is_some()
+        {
+            return false;
+        }
+    }
+
+    // 1. Check every manifest entry exists under `canon_root` with matching type & git blob SHA-1.
+    for (rel, (mode, obj_type, oid)) in &expected {
+        if mode == "160000" || obj_type == "commit" {
+            // Gitlink (submodule commit pointer): not a blob in the worktree.
+            continue;
+        }
+        let mut cur = canon_root.to_path_buf();
+        let comps: Vec<&str> = rel.split('/').collect();
+        for (i, comp) in comps.iter().enumerate() {
+            cur.push(comp);
+            let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+                return false;
+            };
+            let last = i + 1 == comps.len();
+            if !last {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return false;
+                }
+            } else if mode == "120000" {
+                if !meta.file_type().is_symlink() {
+                    return false;
+                }
+                let Ok(target) = std::fs::read_link(&cur) else {
+                    return false;
+                };
+                if git_blob_sha1(target.to_string_lossy().as_bytes()) != *oid {
+                    return false;
+                }
+            } else {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return false;
+                }
+                if meta.len() > MAX_CONTEXT_FILE_BYTES {
+                    return false;
+                }
+                let Ok(file) = std::fs::File::open(&cur) else {
+                    return false;
+                };
+                let mut buf = Vec::new();
+                if file
+                    .take(MAX_CONTEXT_FILE_BYTES.saturating_add(1))
+                    .read_to_end(&mut buf)
+                    .is_err()
+                {
+                    return false;
+                }
+                if buf.len() as u64 > MAX_CONTEXT_FILE_BYTES {
+                    return false;
+                }
+                if git_blob_sha1(&buf) != *oid {
+                    return false;
+                }
+            }
+        }
+    }
+
+    // 2. Check no extra files exist in `canon_root` outside the manifest (skipping only top-level
+    //    `.git` metadata and gitlink directories listed in the manifest).
+    let gitlink_dirs: Vec<String> = expected
+        .iter()
+        .filter(|(_, (m, t, _))| m == "160000" || t == "commit")
+        .map(|(p, _)| p.clone())
+        .collect();
+    let mut stack = vec![(canon_root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        for ent in entries {
+            let Ok(ent) = ent else {
+                return false;
+            };
+            let name = ent.file_name();
+            let Some(name_str) = name.to_str() else {
+                return false;
+            };
+            let p = ent.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                return false;
+            };
+            let rel = if prefix.is_empty() {
+                name_str.to_string()
+            } else {
+                format!("{prefix}/{name_str}")
+            };
+            if meta.file_type().is_symlink() {
+                if !expected.contains_key(&rel) {
+                    return false;
+                }
+            } else if meta.is_dir() {
+                if prefix.is_empty() && name_str == ".git" {
+                    continue;
+                }
+                if gitlink_dirs.iter().any(|g| g == &rel) {
+                    continue;
+                }
+                stack.push((p, rel));
+            } else if meta.is_file() && !expected.contains_key(&rel) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Compute the 40-hex-character git blob SHA-1 for `bytes` (`SHA1("blob <len>\0" + bytes)`).

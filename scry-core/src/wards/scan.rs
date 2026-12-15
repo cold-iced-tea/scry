@@ -97,6 +97,7 @@ pub(crate) fn canonicalize_rust_code(s: &str) -> String {
         let next = out
             .replace(" ::", "::")
             .replace(":: ", "::")
+            .replace(" {", "{")
             .replace("{ ", "{")
             .replace(" }", "}")
             .replace(" ,", ",")

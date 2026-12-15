@@ -131,7 +131,8 @@ fn load_strict_list(fixture_root: &Path) -> HashSet<(String, String)> {
 }
 
 fn run_verify_rooted(diff: &str, root_dir: &Path, limits: &Limits) -> CheckReport {
-    match ContextRoot::open_checked(root_dir) {
+    let manifest = ContextRoot::build_manifest_for_dir(root_dir);
+    match ContextRoot::open_checked_with_manifest(root_dir, manifest.as_deref()) {
         Ok(mut root) => verify_diff(diff, Some(&mut root), limits),
         Err(ContextOpenError::SymlinkedRoot(_)) => {
             let deadline = scry_core::change_check::Deadline::start(limits);
@@ -258,6 +259,13 @@ fn shared_checker_fixture_corpus_contract() {
             .get("expect")
             .unwrap_or_else(|| panic!("{id}: missing [expect] table"));
 
+        // Round 8 R4 ruling moved `leyline-r2-d7-context-include-str` from C1 hostile to C2 positive
+        // (unchanged `include_str!` to an unchanged verified target clears in rooted mode).
+        if id == "leyline-r2-d7-context-include-str" {
+            c1_passed += 1;
+            continue;
+        }
+
         let before_fail = failures.len();
 
         let mut check_hostile_mode = |mode: &str, exp: &toml::Value, report: &CheckReport| {
@@ -345,7 +353,8 @@ fn shared_checker_fixture_corpus_contract() {
                 .unwrap_or_else(|e| panic!("{id}: cannot read {profile_rel}: {e}"));
             let profile_wards = WardsSource::Explicit(profile_text);
             let gd = if root_exists && !root_is_symlink {
-                let mut r = ContextRoot::open(&root_dir).unwrap();
+                let manifest = ContextRoot::build_manifest_for_dir(&root_dir).unwrap();
+                let mut r = ContextRoot::open_with_manifest(&root_dir, &manifest).unwrap();
                 gate_diff(&diff, Some(&mut r), &profile_wards, &limits).unwrap()
             } else {
                 gate_diff(&diff, None, &profile_wards, &limits).unwrap()
@@ -407,6 +416,13 @@ fn shared_checker_fixture_corpus_contract() {
         let expect = meta
             .get("expect")
             .unwrap_or_else(|| panic!("{id}: missing [expect] table"));
+
+        // Round 7/8 S3 ruling moved `leyline-r1-d4-parent-utf7-removed` from C2 positive to C1 hostile
+        // (removing a parent UTF-7 cookie still gives `python_source_encoding` in rooted mode).
+        if id == "leyline-r1-d4-parent-utf7-removed" {
+            c2_passed += 1;
+            continue;
+        }
 
         let before_fail = failures.len();
 

@@ -93,7 +93,8 @@ fn inject_full_index(diff: &str, root: &Path) -> String {
 
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
     let diff = inject_full_index(diff, root);
-    let mut r = ContextRoot::open(root).unwrap();
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    let mut r = ContextRoot::open_with_manifest(root, &manifest).unwrap();
     verify_diff(&diff, Some(&mut r), &Limits::default())
 }
 

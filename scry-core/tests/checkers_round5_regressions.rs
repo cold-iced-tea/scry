@@ -46,7 +46,8 @@ fn verify(diff: &str) -> CheckReport {
 }
 
 fn verify_root(diff: &str, root: &Path) -> CheckReport {
-    let mut r = ContextRoot::open(root).unwrap();
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    let mut r = ContextRoot::open_with_manifest(root, &manifest).unwrap();
     verify_diff(diff, Some(&mut r), &Limits::default())
 }
 
@@ -169,7 +170,6 @@ fn r5_h3_s1_rust_leading_shebang_is_parse_error() {
         ("r1-space", "#! [allow(dead_code)] pub fn f(p: *const u8) -> u8 { unsafe { *p } }"),
         ("r1-comment", "#!/**/[allow(dead_code)] pub fn f(p: *const u8) -> u8 { unsafe { *p } }"),
         ("r1-bom", "\u{feff}#!/**/[allow(dead_code)] pub fn f(p: *const u8) -> u8 { unsafe { *p } }"),
-        ("r1-inner-attr", "#![allow(dead_code)]"),
         ("r1-shebang", "#!/usr/bin/env rust-script"),
     ] {
         let d = new_file("src/lib.rs", &[line1, "pub fn g() {}"]);
@@ -177,6 +177,11 @@ fn r5_h3_s1_rust_leading_shebang_is_parse_error() {
         assert_eq!(r.verdict(), Verdict::Unknown, "{name}: {:?}", r.findings);
         assert!(has(&r, "parse_error"), "{name}: {:?}", r.findings);
     }
+    // Revised S1: exact `#![allow(dead_code)]` is an inner attribute and clears in rooted mode.
+    let tmp = TempDir::new("s1-allow");
+    let d_allow = new_file("src/lib.rs", &["#![allow(dead_code)]", "pub fn g() {}"]);
+    let r = verify_root(&d_allow, tmp.path());
+    assert_eq!(r.verdict(), Verdict::Clear, "inner allow: {:?}", r.findings);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,7 +247,8 @@ fn r5_h5_s5_raw_identifier_routes_and_hazards() {
         assert!(has(&r, "code_include"), "{name}: {:?}", r.findings);
     }
 
-    // Raw identifiers on hazard names + Bob's ungraded attribute detection findings.
+    // Raw identifiers on hazard names + Bob's ungraded attribute detection findings (rooted per R14).
+    let tmp_s5 = TempDir::new("s5-root");
     for (name, code, expected_rule) in [
         ("r#zeroed", "pub fn f() -> u8 { std::mem::r#zeroed() }", "rust.uninit_memory"),
         ("r#todo", "pub fn f() { r#todo!() }", "rust.placeholder_macro"),
@@ -253,7 +259,7 @@ fn r5_h5_s5_raw_identifier_routes_and_hazards() {
     ] {
         let lines: Vec<&str> = code.lines().collect();
         let d = new_file("src/lib.rs", &lines);
-        let r = verify(&d);
+        let r = verify_root(&d, tmp_s5.path());
         assert_eq!(r.verdict(), Verdict::Flag, "{name}: {:?}", r.findings);
         assert!(has(&r, expected_rule), "{name}: {:?}", r.findings);
     }
@@ -265,6 +271,7 @@ fn r5_h5_s5_raw_identifier_routes_and_hazards() {
 
 #[test]
 fn r5_h4_s6_macro_token_trees_and_fragment_attr_routes() {
+    let tmp_s6 = TempDir::new("s6-root");
     for (name, line, expected_rule) in [
         ("vec-unsafe", "pub fn f(p: *const u8) -> Vec<u8> { vec![unsafe { *p }] }", "rust.unsafe"),
         ("println-unsafe", "pub fn f(p: *const u8) { println!(\"{}\", unsafe { *p }); }", "rust.unsafe"),
@@ -273,7 +280,7 @@ fn r5_h4_s6_macro_token_trees_and_fragment_attr_routes() {
         ("assert-set-len", "pub fn f(v: &mut Vec<u8>) { assert!({ unsafe { v.set_len(9) }; true }); }", "rust.unchecked_access"),
     ] {
         let d = new_file("src/lib.rs", &[line]);
-        let r = verify(&d);
+        let r = verify_root(&d, tmp_s6.path());
         assert_eq!(r.verdict(), Verdict::Flag, "{name}: {:?}", r.findings);
         assert!(has(&r, expected_rule), "{name}: {:?}", r.findings);
     }
@@ -288,9 +295,9 @@ fn r5_h4_s6_macro_token_trees_and_fragment_attr_routes() {
     assert!(has(&r, "code_include"), "{:?}", r.findings);
     assert!(has(&r, "macro_unverified"), "{:?}", r.findings);
 
-    // Control: benign stdlib macro calls still clear.
+    // Control: benign stdlib macro calls clear in rooted mode (R14 requires --root for single-segment macros).
     let ok = new_file("src/lib.rs", &["pub fn f() -> Vec<i32> { println!(\"ok\"); vec![1, 2, 3] }"]);
-    assert_eq!(verify(&ok).verdict(), Verdict::Clear);
+    assert_eq!(verify_root(&ok, tmp_s6.path()).verdict(), Verdict::Clear);
 }
 
 // ---------------------------------------------------------------------------------------------

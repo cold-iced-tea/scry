@@ -6,9 +6,9 @@
 
 use super::context::{ContextOpenError, ContextRoot};
 use super::contract::{safe_label, safe_text, CheckReport, Finding, EXIT_USAGE};
-use super::diff::{parse_unified_diff, Deadline, Limits};
-use super::gate_diff::{gate_diff, WardsSource, GATE_DIFF_CHECKER};
-use super::verify::{verify_diff, VERIFY_CHECKER};
+use super::diff::{normalize_git_inventory_path, parse_unified_diff_bytes, Deadline, Limits};
+use super::gate_diff::{gate_diff_bytes, WardsSource, GATE_DIFF_CHECKER};
+use super::verify::{verify_diff_bytes, VERIFY_CHECKER};
 use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
@@ -20,7 +20,7 @@ pub const HELP_VERIFY: &str = "\
 scry verify --diff — score a code change with scry's built-in hazard rules
 
 USAGE:
-    scry verify --diff <FILE|-> [--root <CHECKOUT>]
+    scry verify --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>]
 
 Reads a unified diff as data and applies the built-in Rust and Python hazard rules to the
 added lines. A change that adds a scry-gate file is unknown (gate_verifier_unavailable).
@@ -39,7 +39,7 @@ pub const HELP_GATE_DIFF: &str = "\
 scry gate-diff --diff — the dom check-diff hard gates applied to a diff
 
 USAGE:
-    scry gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--wards <FILE>]
+    scry gate-diff --diff <FILE|-> [--root <CHECKOUT>] [--root-manifest <FILE>] [--wards <FILE>]
 
 Applies check-diff's gates to the change as data: crate cycles and test-support leaks among
 the changed Cargo manifests, [[ward]] dependency rules, [[forbidden_pattern]] rules on added
@@ -58,7 +58,7 @@ pub struct CliOutput {
 }
 
 enum Input {
-    Text(String),
+    Bytes(Vec<u8>),
     TooLarge,
 }
 
@@ -88,7 +88,7 @@ fn read_diff_input(path: &str, max: usize) -> Result<Input, String> {
     if buf.len() > max {
         return Ok(Input::TooLarge);
     }
-    Ok(Input::Text(String::from_utf8_lossy(&buf).into_owned()))
+    Ok(Input::Bytes(buf))
 }
 
 fn usage(cmd: &str, msg: &str) -> CliOutput {
@@ -139,6 +139,7 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     }
     let mut diff: Option<&str> = None;
     let mut root: Option<&str> = None;
+    let mut root_manifest: Option<&str> = None;
     let mut wards: Option<&str> = None;
     let mut i = 0;
     while i < args.len() {
@@ -147,6 +148,7 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
         let slot = match flag {
             "--diff" => &mut diff,
             "--root" => &mut root,
+            "--root-manifest" => &mut root_manifest,
             "--wards" if cmd == "gate-diff" => &mut wards,
             _ => return usage(cmd, &format!("unexpected argument `{}`; see --help", crate::change_check::safe_label(flag))),
         };
@@ -162,8 +164,23 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     let Some(diff_path) = diff else {
         return usage(cmd, "--diff FILE is required (use - for stdin)");
     };
+    if root_manifest.is_some() && root.is_none() {
+        return usage(cmd, "--root-manifest requires --root");
+    }
+    let manifest_text = match root_manifest {
+        None => None,
+        Some(path) => match crate::cloister::read_bounded_regular_file(
+            Path::new(path),
+            limits.max_input_bytes as u64,
+        ) {
+            Ok(text) => Some(text),
+            Err(e) => return usage(cmd, &format!("cannot read --root-manifest: {e}")),
+        },
+    };
     let mut symlinked_root = false;
-    let mut ctx = match root.map(|r| ContextRoot::open_checked(Path::new(r))) {
+    let mut ctx = match root.map(|r| {
+        ContextRoot::open_checked_with_manifest(Path::new(r), manifest_text.as_deref())
+    }) {
         None => None,
         Some(Ok(c)) => Some(c),
         Some(Err(ContextOpenError::SymlinkedRoot(_))) => {
@@ -183,8 +200,8 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
         },
     };
     let checker = if cmd == "verify" { VERIFY_CHECKER } else { GATE_DIFF_CHECKER };
-    let text = match read_diff_input(diff_path, limits.max_input_bytes) {
-        Ok(Input::Text(t)) => t,
+    let bytes = match read_diff_input(diff_path, limits.max_input_bytes) {
+        Ok(Input::Bytes(b)) => b,
         Ok(Input::TooLarge) => {
             let report = CheckReport::new(
                 checker,
@@ -202,19 +219,22 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
     if symlinked_root {
         // Precedence: unsupported_format (and other parse aborts) come before root reasons.
         let deadline = Deadline::start(limits);
-        if let Err(abort) = parse_unified_diff(&text, limits, &deadline) {
-            let report = CheckReport::new(
-                checker,
-                vec![Finding::abstain(
-                    "",
-                    abort.line(),
-                    abort.rule(),
-                    abort.message(),
-                )],
-            );
-            return finish(cmd, report, started);
-        }
-        let report = CheckReport::new(
+        let parsed = match parse_unified_diff_bytes(&bytes, limits, &deadline) {
+            Ok(p) => p,
+            Err(abort) => {
+                let report = CheckReport::new(
+                    checker,
+                    vec![Finding::abstain(
+                        "",
+                        abort.line(),
+                        abort.rule(),
+                        abort.message(),
+                    )],
+                );
+                return finish(cmd, report, started);
+            }
+        };
+        let mut report = CheckReport::new(
             checker,
             vec![Finding::abstain(
                 "",
@@ -223,12 +243,33 @@ pub fn run_change_check_cli_with_limits(cmd: &str, args: &[String], limits: &Lim
                 "--root path is a symlink; refusing symlinked root (S12)",
             )],
         );
+        // C3: preserve the parsed section inventory even when refusing a symlinked root.
+        let mut order: Vec<String> = Vec::new();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for f in &parsed.files {
+            let p = normalize_git_inventory_path(f.path());
+            if let Some(c) = counts.get_mut(&p) {
+                *c += 1;
+            } else {
+                order.push(p.clone());
+                counts.insert(p, 1);
+            }
+        }
+        report.files = order
+            .into_iter()
+            .map(|p| super::contract::FileReport {
+                section_count: counts[&p],
+                path: p,
+                post_image_sha256: None,
+                scanned: false,
+            })
+            .collect();
         return finish(cmd, report, started);
     }
     let report = if cmd == "verify" {
-        verify_diff(&text, ctx.as_mut(), limits)
+        verify_diff_bytes(&bytes, ctx.as_mut(), limits)
     } else {
-        match gate_diff(&text, ctx.as_mut(), &wards_source, limits) {
+        match gate_diff_bytes(&bytes, ctx.as_mut(), &wards_source, limits) {
             Ok(r) => r,
             Err(e) => return usage(cmd, &e),
         }

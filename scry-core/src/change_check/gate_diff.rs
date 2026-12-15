@@ -17,15 +17,21 @@ use super::context::{git_blob_sha1, sha256_hex, ContextRoot, ReadBytesOutcome, R
 use super::contract::{CheckReport, FileReport, Finding, FindingSink};
 use super::diff::{
     apply_forward, apply_forward_exact_bytes, matches_post_image, new_file_exact_bytes,
-    parse_unified_diff, Deadline, FileDiff, LineKind, Limits, Transfer,
+    normalize_git_inventory_path, parse_unified_diff_bytes, split_text_lines, Anomaly, Deadline,
+    FileDiff, LineKind, Limits, Transfer,
 };
-use super::git_check::{cross_check, git_version};
-use super::macros::{find_crate_and_workspace_roots, WorkspaceMacroIndex};
-use super::ts_scan::{rust_file_routes, scan_rust_s7_routes_for_gate_diff};
+use super::git_check::{cross_check_bytes, git_version};
+use super::macros::{find_crate_and_workspace_roots_exact, WorkspaceMacroIndex};
+use super::ts_scan::{
+    rust_code_lines_for_gate_diff, scan_python_structural_for_gate_diff,
+    scan_rust_s7_routes_for_gate_diff, Lang, ScanTimeout,
+};
 use super::verify::{
-    all_binary_assets, changes_code_route, changes_compiled_artefact, check_noncode_reach,
-    is_gate_file, section_classes, transfer_post_image, verified_post_image_checked, FileClass,
-    PostImage, ReachOutcome,
+    all_binary_assets, build_unscanned_inventory, changes_code_route, changes_compiled_artefact,
+    check_noncode_reach_cached, check_rust_reach_for_file_cached, check_rust_reach_in_diff_only,
+    crate_edition_at_least_2021, is_gate_file, python_cookie, python_cookie_ok, section_classes,
+    split_universal_first_two, transfer_post_image, verified_post_image_checked,
+    verify_root_blob_raw, FileClass, PostImage, ReachOutcome, S9ReachCache, ROOT_NOT_PARENT_MSG,
 };
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
@@ -213,26 +219,41 @@ fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
 /// `Cargo.toml` target change) can land outside every `[[forbidden_pattern]]` scope, so it is
 /// `unknown` (`code_include`) while any forbidden pattern is configured. In gate-diff no
 /// include target counts as scanned: a scope can exclude it.
+///
+/// Returns `Ok((verified_post_image, did_scan_code))` on completion, or `Err(ScanTimeout)`.
+#[allow(clippy::too_many_arguments)]
 fn code_route_findings(
     cfg: &WardConfig,
     parsed: &super::diff::ParsedDiff,
     file: &FileDiff,
+    pre_text: Option<&str>,
+    has_name_mismatch: bool,
     mut root: Option<&mut ContextRoot>,
+    ws_cache: &mut HashMap<String, WorkspaceMacroIndex>,
+    s9_cache: &mut S9ReachCache,
     deadline: &Deadline,
     out: &mut FindingSink,
-) {
+) -> Result<(Option<String>, bool), ScanTimeout> {
     if cfg.forbidden_patterns.is_empty() {
-        return;
+        return Ok((None, false));
     }
     let path = normalize_rel_path(file.path());
     if file.gitlink {
+        if root.is_none() {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "context_missing",
+                "rootless run on submodule pointer (gitlink) change requires --root (S10/S12)",
+            ));
+        }
         out.push(Finding::abstain(
             &path,
             0,
             "code_include",
             "submodule pointer (gitlink) change points to unscanned code (S10)",
         ));
-        return;
+        return Ok((None, false));
     }
     if changes_code_route(file) {
         out.push(Finding::abstain(
@@ -249,38 +270,135 @@ fn code_route_findings(
             "code_include",
             "change touches a compiled artefact (.pyc/.pyo/.so/.pyd/.dylib/.dll/.rlib/.a) (S14)",
         ));
-        return;
+        return Ok((None, false));
     }
     let classes = section_classes(file);
-    let has_code = classes.iter().any(|c| matches!(c, FileClass::Code(_)));
+    let code_langs: Vec<Lang> = classes
+        .iter()
+        .filter_map(|c| match c {
+            FileClass::Code(l) => Some(*l),
+            _ => None,
+        })
+        .collect();
+    let has_code = !code_langs.is_empty();
+    let has_unsupported = classes.contains(&FileClass::Unsupported);
+    if !file.is_deleted() && file.is_symlink() && has_code {
+        out.push(Finding::abstain(
+            &path,
+            0,
+            "code_include",
+            "symlink on a code path can point to unscanned content",
+        ));
+        return Ok((None, false));
+    }
     let file_touched = !file.is_deleted()
         && (file.has_additions()
             || file.transfer.is_some()
             || file.binary
+            || file.executable
             || file.hunks.iter().any(|h| !h.lines.is_empty()));
+    // R11: every changed file NOT scanned as Rust (including `.py` files) gets the Rust S9
+    // reach search.
+    if file_touched
+        && !changes_code_route(file)
+        && !changes_compiled_artefact(file)
+        && has_code
+        && !code_langs.contains(&Lang::Rust)
+    {
+        let reach_targets: Vec<&str> = file.all_names();
+        let mut rust_reach = ReachOutcome::Disproven;
+        match root.as_deref_mut() {
+            Some(r) if r.is_complete_root() => {
+                for t in &reach_targets {
+                    match check_rust_reach_for_file_cached(
+                        t, parsed, r, ws_cache, s9_cache, deadline,
+                    ) {
+                        ReachOutcome::ProvenRoute => {
+                            rust_reach = ReachOutcome::ProvenRoute;
+                            break;
+                        }
+                        ReachOutcome::Unproven => rust_reach = ReachOutcome::Unproven,
+                        ReachOutcome::Disproven => {}
+                    }
+                }
+            }
+            Some(_) => {
+                if !file.is_new() {
+                    out.push(Finding::abstain(&path, 0, "root_not_parent", ROOT_NOT_PARENT_MSG));
+                }
+            }
+            None => {
+                for t in &reach_targets {
+                    match check_rust_reach_in_diff_only(t, parsed, deadline) {
+                        ReachOutcome::ProvenRoute => {
+                            rust_reach = ReachOutcome::ProvenRoute;
+                            break;
+                        }
+                        ReachOutcome::Unproven => rust_reach = ReachOutcome::Unproven,
+                        ReachOutcome::Disproven => {}
+                    }
+                }
+            }
+        }
+        match rust_reach {
+            ReachOutcome::ProvenRoute => out.push(Finding::abstain(
+                &path,
+                0,
+                "code_include",
+                "non-Rust file is reached by a literal #[path] or include*! route in Rust code (R11/V4)",
+            )),
+            ReachOutcome::Unproven => out.push(Finding::abstain(
+                &path,
+                0,
+                "code_reach_unproven",
+                "cannot prove no Rust route reaches this non-Rust file (R11/S9)",
+            )),
+            ReachOutcome::Disproven => {}
+        }
+    }
     if file_touched && !changes_code_route(file) && !has_code {
-        let starts_with_shebang = file.added_lines().next().is_some_and(|l| {
-            l.new_no == 1
-                && l.text
-                    .strip_prefix('\u{feff}')
-                    .unwrap_or(&l.text)
-                    .starts_with("#!")
-        });
+        if has_unsupported {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "unsupported_language",
+                "added lines in a language scry has no hazard rules for",
+            ));
+            return Ok((None, false));
+        }
+        let starts_with_shebang = if let Some(pre) = pre_text {
+            let post_nc = apply_forward(pre, file).unwrap_or_else(|| pre.to_string());
+            post_nc
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&post_nc)
+                .starts_with("#!")
+        } else {
+            file.added_lines().next().is_some_and(|l| {
+                l.new_no == 1
+                    && l.text
+                        .strip_prefix('\u{feff}')
+                        .unwrap_or(&l.text)
+                        .starts_with("#!")
+            })
+        };
         if file.executable || starts_with_shebang {
             out.push(Finding::abstain(
                 &path,
                 1,
-                "parse_error",
-                "executable or shebang non-code file cannot be verified (S1)",
+                "code_reach_unproven",
+                "executable or shebang non-code file may be executed directly (S9)",
             ));
         }
         let reach_targets: Vec<&str> = file.all_names();
         if !reach_targets.is_empty() {
             let mut outcome = ReachOutcome::Disproven;
+            let mut incomplete_root = false;
             match root.as_deref_mut() {
-                Some(r) => {
+                Some(r) if r.is_complete_root() => {
                     for t in &reach_targets {
-                        match check_noncode_reach(t, parsed, r, deadline) {
+                        match check_noncode_reach_cached(
+                            t, parsed, r, ws_cache, s9_cache, deadline,
+                        ) {
                             ReachOutcome::ProvenRoute => {
                                 outcome = ReachOutcome::ProvenRoute;
                                 break;
@@ -290,105 +408,243 @@ fn code_route_findings(
                         }
                     }
                 }
+                Some(_) => {
+                    incomplete_root = true;
+                }
                 None => outcome = ReachOutcome::Unproven,
             }
-            match outcome {
-                ReachOutcome::ProvenRoute => out.push(Finding::abstain(
+            if incomplete_root {
+                out.push(Finding::abstain(
                     &path,
                     0,
-                    "code_include",
-                    "non-code file is reached by a literal #[path] or include*! route in the parent tree (V4)",
-                )),
-                ReachOutcome::Unproven => out.push(Finding::abstain(
-                    &path,
-                    0,
-                    "code_reach_unproven",
-                    "non-code file added or changed; cannot prove no Rust or Python route reaches it (S9)",
-                )),
-                ReachOutcome::Disproven => {}
-            }
-        }
-    }
-    if !file
-        .all_names()
-        .iter()
-        .any(|n| n.to_ascii_lowercase().ends_with(".rs"))
-        || !file.has_additions()
-    {
-        return;
-    }
-    match verified_post_image_checked(file, root.as_deref_mut()) {
-        PostImage::Verified(post) => {
-            match rust_file_routes(&post, deadline) {
-                Some(routes) if routes.is_empty() => {}
-                _ => out.push(Finding::abstain(
-                    &path,
-                    0,
-                    "code_include",
-                    "#[path], include! or unparseable Rust syntax could bring in code from another file",
-                )),
-            }
-            // Also check S7 macro/derive/attribute routes (workspace/path-dep macro bodies and
-            // external macro string-arg / key routes).
-            let mut added_lines: BTreeSet<usize> = BTreeSet::new();
-            let mut touched_lines: BTreeSet<usize> = BTreeSet::new();
-            for hunk in &file.hunks {
-                for line in &hunk.lines {
-                    if line.kind == LineKind::Removed || line.new_no == 0 {
-                        continue;
-                    }
-                    touched_lines.insert(line.new_no);
-                    if line.kind == LineKind::Added {
-                        added_lines.insert(line.new_no);
-                    }
+                    "root_not_parent",
+                    "--root is not a complete parent tree (requires clean git work tree or matching --root-manifest) (R15)",
+                ));
+            } else {
+                match outcome {
+                    ReachOutcome::ProvenRoute => out.push(Finding::abstain(
+                        &path,
+                        0,
+                        "code_include",
+                        "non-code file is reached by a literal #[path] or include*! route in the parent tree (V4)",
+                    )),
+                    ReachOutcome::Unproven => out.push(Finding::abstain(
+                        &path,
+                        0,
+                        "code_reach_unproven",
+                        "non-code file added or changed; cannot prove no Rust or Python route reaches it (S9)",
+                    )),
+                    ReachOutcome::Disproven => {}
                 }
             }
-            let ws_idx = root
-                .as_deref_mut()
-                .map(|r| {
-                    let _ = find_crate_and_workspace_roots(&path, r);
-                    WorkspaceMacroIndex::build(&path, parsed, r, deadline)
-                });
-            scan_rust_s7_routes_for_gate_diff(
-                &post,
-                &added_lines,
-                &touched_lines,
-                &path,
-                parsed,
-                ws_idx.as_ref(),
-                root.as_deref(),
-                deadline,
-                out,
-            );
         }
-        PostImage::ContextMissing => out.push(Finding::abstain(
-            &path,
-            0,
-            "context_missing",
-            "edit to an existing Rust file requires --root to verify routes under forbidden_pattern",
-        )),
-        PostImage::RootNotParent => out.push(Finding::abstain(
-            &path,
-            0,
-            "root_not_parent",
-            "the --root file's git blob id does not match the diff's index <old> hash",
-        )),
-        PostImage::NewFileHunkShape => out.push(Finding::abstain(
-            &path,
-            0,
-            "new_file_hunk_shape",
-            "new file diff must have a single -0,0 +1,N hunk (D2)",
-        )),
-        PostImage::PatchDoesNotApply => out.push(Finding::abstain(
-            &path,
-            0,
-            "patch_does_not_apply",
-            "hunks did not apply to the --root file at old_start with exact context",
-        )),
     }
+    if !has_code || !file.has_additions() || has_name_mismatch {
+        return Ok((None, false));
+    }
+    let post_res = if let Some(pre) = pre_text {
+        if file.whole_image {
+            PostImage::Verified(new_file_text(file))
+        } else {
+            match apply_forward(pre, file).filter(|p| matches_post_image(p, file)) {
+                Some(p) => PostImage::Verified(p),
+                None => PostImage::PatchDoesNotApply,
+            }
+        }
+    } else {
+        verified_post_image_checked(file, root.as_deref_mut())
+    };
+    let post = match post_res {
+        PostImage::Verified(post) => post,
+        PostImage::ContextMissing => {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "context_missing",
+                "edit to an existing code file requires --root to verify complete post-image under forbidden_pattern",
+            ));
+            return Ok((None, false));
+        }
+        PostImage::RootNotParent => {
+            out.push(Finding::abstain(&path, 0, "root_not_parent", ROOT_NOT_PARENT_MSG));
+            return Ok((None, false));
+        }
+        PostImage::NewFileHunkShape => {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "new_file_hunk_shape",
+                "new file diff must have a single -0,0 +1,N hunk (D2)",
+            ));
+            return Ok((None, false));
+        }
+        PostImage::PatchDoesNotApply => {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "patch_does_not_apply",
+                "hunks did not apply to the --root file at old_start with exact context",
+            ));
+            return Ok((None, false));
+        }
+    };
+
+    let post_len = split_text_lines(&post).len();
+    let mut added_lines: BTreeSet<usize> = BTreeSet::new();
+    let mut touched_lines: BTreeSet<usize> = BTreeSet::new();
+    for hunk in &file.hunks {
+        for line in &hunk.lines {
+            if line.kind == LineKind::Removed {
+                continue;
+            }
+            if line.new_no == 0 || line.new_no > post_len {
+                if line.kind == LineKind::Added {
+                    out.push(Finding::abstain(
+                        &path,
+                        line.new_no,
+                        "post_image_line_missing",
+                        "added line is not in the verified post-image",
+                    ));
+                }
+                continue;
+            }
+            touched_lines.insert(line.new_no);
+            if line.kind == LineKind::Added {
+                added_lines.insert(line.new_no);
+            }
+        }
+    }
+    let has_bare_cr = post.contains('\r');
+
+    let mut aborted_parse = false;
+    for lang in &code_langs {
+        match lang {
+            Lang::Python => {
+                let mut bad_encoding = false;
+                for (i, text) in split_universal_first_two(&post).iter().enumerate() {
+                    if python_cookie(text).is_some_and(|c| !python_cookie_ok(c)) {
+                        out.push(Finding::abstain(
+                            &path,
+                            i + 1,
+                            "python_source_encoding",
+                            "Python coding cookie names an encoding other than utf-8 or ascii (S3)",
+                        ));
+                        bad_encoding = true;
+                    }
+                }
+                if !bad_encoding {
+                    if let Some(pre) = pre_text {
+                        for (i, text) in split_universal_first_two(pre).iter().enumerate() {
+                            if python_cookie(text).is_some_and(|c| !python_cookie_ok(c)) {
+                                out.push(Finding::abstain(
+                                    &path,
+                                    i + 1,
+                                    "python_source_encoding",
+                                    "parent Python file coding cookie names an encoding other than utf-8 or ascii (S3)",
+                                ));
+                                bad_encoding = true;
+                            }
+                        }
+                    }
+                }
+                if has_bare_cr {
+                    out.push(Finding::abstain(
+                        &path,
+                        1,
+                        "encoding_unverified",
+                        "bare carriage return (CR) in code post-image (S2)",
+                    ));
+                    bad_encoding = true;
+                }
+                if bad_encoding {
+                    aborted_parse = true;
+                    continue;
+                }
+                scan_python_structural_for_gate_diff(&post, &added_lines, &path, deadline, out)?;
+            }
+            Lang::Rust => {
+                if has_bare_cr {
+                    out.push(Finding::abstain(
+                        &path,
+                        1,
+                        "encoding_unverified",
+                        "bare carriage return (CR) in code post-image (S2)",
+                    ));
+                    aborted_parse = true;
+                    continue;
+                }
+                let after_bom = post.strip_prefix('\u{feff}').unwrap_or(&post);
+                if after_bom.starts_with("#!") && !after_bom.starts_with("#![") {
+                    out.push(Finding::abstain(
+                        &path,
+                        1,
+                        "parse_error",
+                        "Rust post-image line 1 starts with #! but not exact #![ (S1)",
+                    ));
+                    aborted_parse = true;
+                    continue;
+                }
+                let complete_root = root.as_deref().is_some_and(|r| r.is_complete_root());
+                let edition_ge_2021 = if complete_root {
+                    crate_edition_at_least_2021(&path, root.as_deref_mut())
+                } else {
+                    false
+                };
+                let ws_key = if complete_root {
+                    root.as_deref_mut().map(|r| {
+                        let info = find_crate_and_workspace_roots_exact(&path, r);
+                        let key = info.crate_root;
+                        if !ws_cache.contains_key(&key) {
+                            let idx = WorkspaceMacroIndex::build(&path, parsed, r, deadline);
+                            ws_cache.insert(key.clone(), idx);
+                        }
+                        key
+                    })
+                } else {
+                    None
+                };
+                let ws_ref = ws_key.as_deref().and_then(|k| ws_cache.get(k));
+                let ctx_for_scan = if complete_root {
+                    root.as_deref()
+                } else {
+                    None
+                };
+                let had_incomplete_root = root.is_some() && !complete_root;
+                let mark = out.len();
+                let parsed_ok = scan_rust_s7_routes_for_gate_diff(
+                    &post,
+                    &added_lines,
+                    &touched_lines,
+                    edition_ge_2021,
+                    &path,
+                    parsed,
+                    ws_ref,
+                    ctx_for_scan,
+                    deadline,
+                    out,
+                )?;
+                if had_incomplete_root {
+                    out.rewrite_context_missing_to_root_not_parent(mark);
+                }
+                if !parsed_ok {
+                    aborted_parse = true;
+                }
+            }
+        }
+    }
+    if aborted_parse {
+        return Ok((None, false));
+    }
+    Ok((Some(post), true))
 }
 
-fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink) {
+fn forbidden_pattern_findings(
+    cfg: &WardConfig,
+    file: &FileDiff,
+    verified_post: Option<&str>,
+    deadline: &Deadline,
+    out: &mut FindingSink,
+) {
     if cfg.forbidden_patterns.is_empty() || file.is_deleted() {
         return;
     }
@@ -396,14 +652,34 @@ fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut Findi
     let names = file.all_names();
     let any_rust = names.iter().any(|n| n.to_ascii_lowercase().ends_with(".rs"));
     let any_other = names.iter().any(|n| !n.to_ascii_lowercase().ends_with(".rs"));
+    let ts_rust_lines = if any_rust {
+        verified_post.and_then(|p| rust_code_lines_for_gate_diff(p, deadline))
+    } else {
+        None
+    };
     for rule in &cfg.forbidden_patterns {
         if !rule_applies(file, &rule.scope, &rule.extensions) {
             continue;
         }
         for line in file.added_lines() {
+            let ts_line = ts_rust_lines
+                .as_ref()
+                .and_then(|lines| line.new_no.checked_sub(1).and_then(|idx| lines.get(idx)));
+            if let Some(code_line) = ts_line {
+                let canon = canonicalize_rust_code(code_line);
+                if !canon.is_empty() && statement_matches_pattern(&canon, rule) {
+                    out.push(Finding::hazard(
+                        &path,
+                        line.new_no,
+                        "ward.forbidden_pattern",
+                        "added line matches a [[forbidden_pattern]] rule from the wards policy",
+                    ));
+                    continue;
+                }
+            }
             for seg in line.text.split('\r') {
                 let stripped = strip_rust_like_comments(seg);
-                let rust_hit = any_rust && {
+                let rust_hit = any_rust && ts_line.is_none() && {
                     let canon = canonicalize_rust_code(&stripped);
                     !canon.is_empty() && statement_matches_pattern(&canon, rule)
                 };
@@ -428,12 +704,22 @@ fn forbidden_pattern_findings(cfg: &WardConfig, file: &FileDiff, out: &mut Findi
 /// (a usage error, exit 2).
 pub fn gate_diff(
     diff_text: &str,
+    root: Option<&mut ContextRoot>,
+    wards: &WardsSource,
+    limits: &Limits,
+) -> Result<CheckReport, String> {
+    gate_diff_bytes(diff_text.as_bytes(), root, wards, limits)
+}
+
+/// `scry gate-diff --diff` from raw diff bytes (preserving invalid UTF-8 for R17).
+pub fn gate_diff_bytes(
+    diff_bytes: &[u8],
     mut root: Option<&mut ContextRoot>,
     wards: &WardsSource,
     limits: &Limits,
 ) -> Result<CheckReport, String> {
     let deadline = Deadline::start(limits);
-    let parsed = match parse_unified_diff(diff_text, limits, &deadline) {
+    let parsed = match parse_unified_diff_bytes(diff_bytes, limits, &deadline) {
         Ok(p) => p,
         Err(abort) => {
             return Ok(CheckReport::new(
@@ -442,9 +728,32 @@ pub fn gate_diff(
             ))
         }
     };
+    // R15: if `--root-manifest` was explicitly supplied and did not match `--root`, fail closed
+    // immediately with `root_not_parent` while preserving C3 inventory.
+    if root.as_deref().is_some_and(|r| r.manifest_failed()) {
+        let mut report = CheckReport::new(
+            GATE_DIFF_CHECKER,
+            vec![Finding::abstain(
+                "",
+                0,
+                "root_not_parent",
+                "--root does not match --root-manifest (R15)",
+            )],
+        );
+        report.files = build_unscanned_inventory(&parsed);
+        return Ok(report);
+    }
     let mut out = FindingSink::new();
     for a in &parsed.stray {
         out.push(Finding::abstain("", a.line(), a.rule(), a.message()));
+    }
+    if parsed.stray_invalid_utf8 {
+        out.push(Finding::abstain(
+            "",
+            0,
+            "encoding_unverified",
+            "invalid UTF-8 bytes outside file sections; refusing lossy decoding (R17)",
+        ));
     }
 
     // Policy: explicit file (errors are usage errors) or the root's default file. A root policy
@@ -500,9 +809,11 @@ pub fn gate_diff(
     let mut files_order: Vec<String> = Vec::new();
     let mut files_map: HashMap<String, FileReport> = HashMap::new();
     let mut manifests: Vec<(String, String)> = Vec::new();
+    let mut ws_cache: HashMap<String, WorkspaceMacroIndex> = HashMap::new();
+    let mut s9_cache = S9ReachCache::default();
     for file in &parsed.files {
         if deadline.expired() {
-            return Ok(CheckReport::new(
+            let mut report = CheckReport::new(
                 GATE_DIFF_CHECKER,
                 vec![Finding::abstain(
                     "",
@@ -510,10 +821,12 @@ pub fn gate_diff(
                     "timeout",
                     "time budget exhausted before the diff was fully scanned",
                 )],
-            ));
+            );
+            report.files = build_unscanned_inventory(&parsed);
+            return Ok(report);
         }
         let path = normalize_rel_path(file.path());
-        let file_key = file.path().to_string();
+        let file_key = normalize_git_inventory_path(file.path());
         let is_dup_entry = if let Some(fr) = files_map.get_mut(&file_key) {
             fr.section_count += 1;
             fr.scanned = false;
@@ -554,37 +867,107 @@ pub fn gate_diff(
             }
         }
         seen_paths.extend(section_paths);
+        let has_forbidden_wards = ward_cfg
+            .as_ref()
+            .is_some_and(|c| !c.forbidden_patterns.is_empty());
+        let has_name_mismatch = file
+            .anomalies
+            .iter()
+            .any(|a| matches!(a, Anomaly::NameMismatch));
+        let classes = section_classes(file);
+        let has_code = classes.iter().any(|c| matches!(c, FileClass::Code(_)));
+        let has_unsupported = classes.contains(&FileClass::Unsupported);
+
+        if let Some(line_no) = file.overlong_line {
+            if has_code && root.is_none() {
+                out.push(Finding::abstain(
+                    &path,
+                    line_no,
+                    "line_too_long",
+                    "code diff line exceeds the line length cap; not judged (R19)",
+                ));
+                if let Some(fr) = files_map.get_mut(&file_key) {
+                    fr.scanned = false;
+                }
+                continue;
+            }
+        }
+        let mut pre_bytes: Option<Vec<u8>> = None;
+        let mut pre_text: Option<String> = None;
+        if has_forbidden_wards && !file.is_new() && !file.whole_image && !file.gitlink {
+            if let Some(r) = root.as_deref_mut() {
+                match verify_root_blob_raw(file, r) {
+                    Ok(Some(bytes)) => {
+                        pre_text = String::from_utf8(bytes.clone()).ok();
+                        pre_bytes = Some(bytes);
+                    }
+                    Ok(None) => {}
+                    Err(PostImage::RootNotParent) => {
+                        out.push(Finding::abstain(&path, 0, "root_not_parent", ROOT_NOT_PARENT_MSG));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            } else if has_code
+                && !file.is_deleted()
+                && (file.has_additions() || file.binary || !file.hunks.is_empty() || file.transfer.is_some())
+            {
+                out.push(Finding::abstain(
+                    &path,
+                    0,
+                    "context_missing",
+                    "edit to an existing code file requires --root (parent tree) to parse the complete post-image",
+                ));
+                if file.binary {
+                    out.push(Finding::abstain(
+                        &path,
+                        0,
+                        "binary_patch",
+                        "binary patch section cannot be scanned as text",
+                    ));
+                }
+                continue;
+            }
+        }
+
         if !dup_hit
             && !is_dup_entry
             && !file.is_deleted()
             && !file.binary
             && !file.gitlink
-            && !file.is_symlink()
-            && !file.anomalies.iter().any(|a| a.is_structural())
+            && !has_name_mismatch
         {
-            let exact_bytes = if file.is_clean_new() {
+            let exact_bytes = if file.is_new()
+                && file.hunks.len() == 1
+                && file.hunks[0].old_len == 0
+            {
                 Some(new_file_exact_bytes(file))
-            } else if let (Some(r), Some(old)) = (root.as_deref_mut(), file.old_path.as_deref()) {
-                match r.read_bytes_checked(old) {
-                    ReadBytesOutcome::Bytes(b) => {
-                        let blob_ok = file
-                            .index_blobs
-                            .as_ref()
-                            .is_none_or(|(oh, _)| git_blob_sha1(&b).starts_with(oh.as_str()));
-                        if blob_ok {
-                            apply_forward_exact_bytes(&b, file)
-                        } else {
-                            None
+            } else if let Some(ref pre_b) = pre_bytes {
+                apply_forward_exact_bytes(pre_b, file)
+            } else if !has_forbidden_wards {
+                if let (Some(r), Some(old)) = (root.as_deref_mut(), file.old_path.as_deref()) {
+                    match r.read_bytes_checked(old) {
+                        ReadBytesOutcome::Bytes(b) => {
+                            let blob_ok = file
+                                .index_blobs
+                                .as_ref()
+                                .is_none_or(|(oh, _)| git_blob_sha1(&b).starts_with(oh.as_str()));
+                            if blob_ok {
+                                apply_forward_exact_bytes(&b, file)
+                            } else {
+                                None
+                            }
                         }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 }
             } else {
                 None
             };
             if let Some(fr) = files_map.get_mut(&file_key) {
                 fr.post_image_sha256 = exact_bytes.as_deref().map(sha256_hex);
-                fr.scanned = true;
             }
         }
         let gated = file.all_names().iter().any(|n| {
@@ -598,6 +981,37 @@ pub fn gate_diff(
                 out.push(Finding::abstain(&path, a.line(), a.rule(), a.message()));
             }
         }
+        // R17: invalid UTF-8 in diff or parent text file refuses lossy decoding (`encoding_unverified`,
+        // `scanned = false`, exact `post_image_sha256` preserved above).
+        let has_non_utf8 = file.has_invalid_utf8
+            || (pre_bytes.is_some() && pre_text.is_none() && !file.binary && !assets_only);
+        if has_non_utf8 {
+            out.push(Finding::abstain(
+                &path,
+                0,
+                "encoding_unverified",
+                "invalid UTF-8 bytes in file or diff; refusing lossy decoding (R17)",
+            ));
+            if let Some(fr) = files_map.get_mut(&file_key) {
+                fr.scanned = false;
+            }
+            continue;
+        }
+        // R19: line length cap applies ONLY to bytes scanned as code.
+        if let Some(line_no) = file.overlong_line {
+            if has_code {
+                out.push(Finding::abstain(
+                    &path,
+                    line_no,
+                    "line_too_long",
+                    "code diff line exceeds the line length cap; not judged (R19)",
+                ));
+                if let Some(fr) = files_map.get_mut(&file_key) {
+                    fr.scanned = false;
+                }
+                continue;
+            }
+        }
         if is_gate_file(file) {
             out.push(Finding::abstain(
                 &path,
@@ -606,20 +1020,79 @@ pub fn gate_diff(
                 "change adds or edits a scry-gate file and this build has no gate verifier",
             ));
         }
+        let mut did_scan_code = false;
         if let Some(cfg) = &ward_cfg {
-            code_route_findings(cfg, &parsed, file, root.as_deref_mut(), &deadline, &mut out);
-            if transfer_needs_scan(cfg, file) {
-                match transfer_post_image(file, root.as_deref_mut()) {
-                    Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),
-                    None => out.push(Finding::abstain(
-                        &path,
-                        0,
-                        "copy_rename_unscanned",
-                        "copy or rename into a forbidden_pattern scope: the target's content needs --root to scan",
-                    )),
+            let (verified_post, scanned_code) = match code_route_findings(
+                cfg,
+                &parsed,
+                file,
+                pre_text.as_deref(),
+                has_name_mismatch,
+                root.as_deref_mut(),
+                &mut ws_cache,
+                &mut s9_cache,
+                &deadline,
+                &mut out,
+            ) {
+                Ok(v) => v,
+                Err(ScanTimeout) => {
+                    let mut report = CheckReport::new(
+                        GATE_DIFF_CHECKER,
+                        vec![Finding::abstain(
+                            "",
+                            0,
+                            "timeout",
+                            "time budget exhausted before the diff was fully scanned",
+                        )],
+                    );
+                    report.files = build_unscanned_inventory(&parsed);
+                    return Ok(report);
                 }
+            };
+            did_scan_code = scanned_code;
+            if !has_name_mismatch {
+                if transfer_needs_scan(cfg, file) {
+                    match transfer_post_image(file, root.as_deref_mut()) {
+                        Some(expanded) => {
+                            let exp_post = new_file_text(&expanded);
+                            forbidden_pattern_findings(
+                                cfg,
+                                &expanded,
+                                Some(&exp_post),
+                                &deadline,
+                                &mut out,
+                            );
+                        }
+                        None => out.push(Finding::abstain(
+                            &path,
+                            0,
+                            "copy_rename_unscanned",
+                            "copy or rename into a forbidden_pattern scope: the target's content needs --root to scan",
+                        )),
+                    }
+                } else if !has_code || verified_post.is_some() || !has_forbidden_wards {
+                    forbidden_pattern_findings(
+                        cfg,
+                        file,
+                        verified_post.as_deref(),
+                        &deadline,
+                        &mut out,
+                    );
+                }
+            }
+        }
+        if !dup_hit && !is_dup_entry {
+            let scanned = if file.binary || file.is_symlink() || has_name_mismatch || !has_code {
+                // R19a / C2a: non-code files are not scanned as code and report `scanned = false`
+                // with their verified post-image SHA-256.
+                false
+            } else if has_forbidden_wards {
+                did_scan_code || !file.has_additions()
             } else {
-                forbidden_pattern_findings(cfg, file, &mut out);
+                !has_unsupported
+            };
+            if let Some(fr) = files_map.get_mut(&file_key) {
+                fr.scanned = scanned;
             }
         }
         if is_manifest(&path) && !file.is_deleted() {
@@ -743,7 +1216,7 @@ pub fn gate_diff(
         ));
     }
 
-    out.extend(cross_check(diff_text, &parsed, limits.git, &deadline));
+    out.extend(cross_check_bytes(diff_bytes, &parsed, limits.git, &deadline));
     let file_reports: Vec<FileReport> = files_order
         .into_iter()
         .filter_map(|k| files_map.remove(&k))

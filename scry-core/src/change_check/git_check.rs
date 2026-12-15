@@ -125,7 +125,7 @@ fn git_command(program: &Path) -> Command {
 /// run.
 pub fn git_version(program: Option<&str>, deadline: &Deadline) -> Option<String> {
     let exe = resolve_git(program?)?;
-    let GitRun::Ok(out) = run_git(&exe, &["--version"], "", deadline) else {
+    let GitRun::Ok(out) = run_git(&exe, &["--version"], b"", deadline) else {
         return None;
     };
     let text = String::from_utf8_lossy(&out);
@@ -151,7 +151,7 @@ fn kill_group(child: &mut std::process::Child) {
 /// (a child git leaves behind can hold stdout open after git exits). On timeout the whole
 /// process group is killed and the reader and writer threads are left to finish on their own;
 /// nothing waits on them.
-fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline) -> GitRun {
+fn run_git(program: &Path, args: &[&str], stdin_bytes: &[u8], deadline: &Deadline) -> GitRun {
     use std::os::unix::process::CommandExt;
     let child = git_command(program)
         .args(args)
@@ -165,7 +165,7 @@ fn run_git(program: &Path, args: &[&str], stdin_text: &str, deadline: &Deadline)
         Err(_) => return GitRun::Missing,
     };
     let mut stdin = child.stdin.take();
-    let input = stdin_text.as_bytes().to_vec();
+    let input = stdin_bytes.to_vec();
     std::thread::spawn(move || {
         if let Some(s) = stdin.as_mut() {
             // git may stop reading early when it refuses the diff; a broken pipe is fine.
@@ -215,6 +215,16 @@ pub fn cross_check(
     git: Option<&str>,
     deadline: &Deadline,
 ) -> Vec<Finding> {
+    cross_check_bytes(diff_text.as_bytes(), parsed, git, deadline)
+}
+
+/// Compare scry's parse with git's on raw diff bytes (preserving non-UTF-8 bytes, R17).
+pub fn cross_check_bytes(
+    diff_bytes: &[u8],
+    parsed: &ParsedDiff,
+    git: Option<&str>,
+    deadline: &Deadline,
+) -> Vec<Finding> {
     let skipped = |why: &str| {
         vec![Finding::advisory("", 0, RULE_SKIPPED, why)]
     };
@@ -223,7 +233,7 @@ pub fn cross_check(
     };
     let disagree = |why: &str| vec![Finding::abstain("", 0, RULE_DISAGREES, why)];
     let run = match resolve_git(program) {
-        Some(exe) => run_git(&exe, &["apply", "--numstat", "-z", "-"], diff_text, deadline),
+        Some(exe) => run_git(&exe, &["apply", "--numstat", "-z", "-"], diff_bytes, deadline),
         None => GitRun::Missing,
     };
     match run {

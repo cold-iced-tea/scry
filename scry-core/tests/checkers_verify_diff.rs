@@ -124,7 +124,7 @@ fn rust_smoke() -> Vec<(String, Verdict)> {
             Verdict::Flag,
         ),
         (
-            new_file("tests/roundtrip.rs", &["#[test]", "fn roundtrip() {", "    assert_eq!(decode(encode(1)), 1);", "}"]),
+            new_file("tests/roundtrip.rs", &["fn roundtrip() {", "    ::std::assert_eq!(decode(encode(1)), 1);", "}"]),
             Verdict::Clear,
         ),
     ]
@@ -221,12 +221,11 @@ fn conflict_marker_flags_in_any_text_file() {
 
 #[test]
 fn test_exemption_comes_from_the_path_only() {
-    // Hunk-header text and in-file markers never exempt code: git apply does not check them.
-    let in_lib = new_file("src/lib.rs", &["mod tests {", "    #[test]", "    fn t() {", "        todo!();", "    }", "}"]);
+    // Hunk-header text and unattributed mod tests never exempt code: git apply does not check them.
+    let in_lib = new_file("src/lib.rs", &["mod tests {", "    fn t() {", "        todo!();", "    }", "}"]);
     assert_eq!(verify(&in_lib).0, Verdict::Flag);
     // A test path is exempt from the placeholder rules.
-    // Round 3 (D1): a test path never makes a hit clear. A hit the exemption would drop is
-    // unknown (test_path_hit).
+    // Round 3 (D1): rootless tests/ never makes a hit clear (`test_path_hit`).
     let in_tests = in_lib.replace("src/lib.rs", "tests/roundtrip.rs");
     let (v, rules) = verify(&in_tests);
     assert_eq!(v, Verdict::Unknown, "{rules:?}");
@@ -254,15 +253,24 @@ fn root_test_context_never_exempts_and_reads_only_named_files() {
     }
     pre.push_str("}\n");
     tmp.write("src/lib.rs", &pre);
-    let d = inject_full_index(
+    // R5: safety rule `unsafe {}` inside #[cfg(test)] mod tests keeps D1 (`test_path_hit`, never clear),
+    // while quality rule `todo!()` clears in proven `#[cfg(test)] mod tests`.
+    let d_unsafe = inject_full_index(
+        &modify("src/lib.rs", 10, &["    fn f6() {}"], &[], &["    fn g() { unsafe {} }"]),
+        tmp.path(),
+    );
+    let mut root = open_verified_root(tmp.path());
+    let r = verify_diff(&d_unsafe, Some(&mut root), &Limits::default());
+    assert_eq!(r.verdict(), Verdict::Unknown, "{:?}", r.findings);
+    assert!(r.findings.iter().any(|f| f.rule == "test_path_hit"), "{:?}", r.findings);
+
+    let d_todo = inject_full_index(
         &modify("src/lib.rs", 10, &["    fn f6() {}"], &[], &["    fn g() { todo!() }"]),
         tmp.path(),
     );
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
-    let r = verify_diff(&d, Some(&mut root), &Limits::default());
-    assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
-    // The root is read only to lex the named file's post-image from line 1.
-    assert!(root.reads().iter().all(|p| p == "src/lib.rs"), "{:?}", root.reads());
+    let mut root2 = open_verified_root(tmp.path());
+    let r2 = verify_diff(&d_todo, Some(&mut root2), &Limits::default());
+    assert_eq!(r2.verdict(), Verdict::Clear, "R5 quality hit in proven #[cfg(test)] clears: {:?}", r2.findings);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -279,7 +287,11 @@ fn assert_contract(out_stdout: &str, exit: i32, ctx: &str) {
     let obj = v.as_object().unwrap();
     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["checker", "files", "findings", "git_version", "timing_ms", "verdict"], "{ctx}");
+    assert_eq!(
+        keys,
+        ["checker", "files", "findings", "git_version", "reasons", "rule_hits", "timing_ms", "verdict"],
+        "{ctx}"
+    );
     for f in obj["findings"].as_array().unwrap() {
         let mut fk: Vec<&str> = f.as_object().unwrap().keys().map(String::as_str).collect();
         fk.sort_unstable();
@@ -443,7 +455,7 @@ fn gate_diff_wards_from_root_and_policy_file_advisory() {
         ".scry-wards.toml",
         "[[forbidden_pattern]]\nscope = \"src\"\ncontains = \"unwrap()\"\n",
     );
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_verified_root(tmp.path());
     let d = new_file("src/a.rs", &["fn f() { let x = y.unwrap(); }"]);
     assert_eq!(gate(&d, Some(&mut root), &WardsSource::FromRoot).0, Verdict::Flag);
     let policy = modify(".github/workflows/ci.yml", 1, &[], &[], &["  - run: true"]);
@@ -489,17 +501,17 @@ fn gate_diff_modified_manifest_needs_root_and_accepts_pre_or_post_checkout() {
     assert!(rules.contains(&"manifest_context_unavailable".to_string()));
     let tmp = TempDir::new("manifest");
     tmp.write("Cargo.toml", pre);
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_verified_root(tmp.path());
     assert_eq!(gate(&d, Some(&mut root), &WardsSource::FromRoot).0, Verdict::Flag);
     // Root is the post-change checkout.
     let post = format!("{pre}app-test-support = {{ path = \"ts\" }}\n");
     tmp.write("Cargo.toml", &post);
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_verified_root(tmp.path());
     assert_eq!(gate(&d, Some(&mut root), &WardsSource::FromRoot).0, Verdict::Flag);
     // A benign edit with root is a real clear.
     let ok = modify("Cargo.toml", 5, &["[dependencies]", "serde = \"1\""], &[], &["log = \"0.4\""]);
     tmp.write("Cargo.toml", pre);
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_verified_root(tmp.path());
     assert_eq!(gate(&ok, Some(&mut root), &WardsSource::FromRoot).0, Verdict::Clear);
 }
 
@@ -593,12 +605,12 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
         "--- /dev/null\n+++ b/../outside.rs\n@@ -0,0 +1,1 @@\n+fn z() { todo!() }\n".to_string(),
     ];
     for d in &diffs {
-        let mut root = ContextRoot::open(&root_dir).unwrap();
+        let mut root = open_verified_root(&root_dir);
         let r = verify_diff(d, Some(&mut root), &Limits::default());
         assert!(root.reads().is_empty(), "read outside root for {d:?}: {:?}", root.reads());
         // The path is data: never read outside root, and never clear.
         assert_ne!(r.verdict(), Verdict::Clear, "{d:?}: {:?}", r.findings);
-        let mut root = ContextRoot::open(&root_dir).unwrap();
+        let mut root = open_verified_root(&root_dir);
         let _ = gate_diff(d, Some(&mut root), &WardsSource::FromRoot, &Limits::default());
         assert!(
             root.reads().iter().all(|p| p == ".scry-wards.toml"),
@@ -613,7 +625,7 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
         "diff --git a/src/hazard.rs b/src/copy.rs\nindex {}..ffffffffffffffffffffffffffffffffffffffff 100644\nsimilarity index 100%\ncopy from src/hazard.rs\ncopy to src/copy.rs\n",
         git_blob_sha1(haz.as_bytes())
     );
-    let mut root = ContextRoot::open(&root_dir).unwrap();
+    let mut root = open_verified_root(&root_dir);
     let r = verify_diff(&ok, Some(&mut root), &Limits::default());
     assert!(!root.reads().is_empty() && root.reads().iter().all(|p| p == "src/hazard.rs"), "{:?}", root.reads());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
@@ -623,7 +635,7 @@ fn t3_path_tricks_in_diff_headers_never_read_outside_root() {
 fn t3_symlink_entries_are_data_and_not_followed() {
     let tmp = TempDir::new("t3sym");
     let d = "diff --git a/lib.rs b/lib.rs\nnew file mode 120000\nindex 0000000..1234567\n--- /dev/null\n+++ b/lib.rs\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n";
-    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let mut root = open_verified_root(tmp.path());
     let r = verify_diff(d, Some(&mut root), &Limits::default());
     assert!(root.reads().is_empty());
     // Symlink target `/etc/passwd` is not valid Rust syntax -> parse_error (unknown), never clear.
@@ -959,7 +971,7 @@ fn real_git_output_is_judged_not_unknown() {
     std::fs::write(tmp.path().join("logo.png"), [0x89u8, b'P', b'N', b'G', 9, 9, 9, 9, 9]).unwrap();
     g(&["add", "-A"]);
     let diff = g(&["diff", "--cached", "--full-index", "--binary", "-M"]);
-    let mut r1 = ContextRoot::open(parent1.path()).unwrap();
+    let mut r1 = open_verified_root(parent1.path());
     let r = verify_diff(&diff, Some(&mut r1), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{diff}", r.findings);
     let r = gate_diff(&diff, None, &WardsSource::FromRoot, &Limits::default()).unwrap();
@@ -968,7 +980,7 @@ fn real_git_output_is_judged_not_unknown() {
     // Header-like words in the commit message are outside any section and ignored, as by git.
     g(&["commit", "-q", "-m", "change\n\nindex 1..2 is fine\nrename from old wording\nnew mode of work"]);
     let patch = g(&["format-patch", "--full-index", "--binary", "-M", "--stdout", "HEAD~1"]);
-    let mut r1 = ContextRoot::open(parent1.path()).unwrap();
+    let mut r1 = open_verified_root(parent1.path());
     let r = verify_diff(&patch, Some(&mut r1), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{patch}", r.findings);
     // A series with a non-ASCII author (MIME headers) and a long, folded subject, and the
@@ -984,7 +996,7 @@ fn real_git_output_is_judged_not_unknown() {
     let r = verify_diff(&series, None, &Limits::default());
     assert!(r.findings.iter().all(|f| f.rule != "unsupported_format"), "{:?}\n{series}", r.findings);
     let shown = g(&["show", "--full-index", "--format=email", "HEAD"]);
-    let mut r2 = ContextRoot::open(parent2.path()).unwrap();
+    let mut r2 = open_verified_root(parent2.path());
     let r = verify_diff(&shown, Some(&mut r2), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}\n{shown}", r.findings);
     // A hazard in the same real output is still a flag.
@@ -992,7 +1004,7 @@ fn real_git_output_is_judged_not_unknown() {
     parent3.write("src/lib.rs", "pub fn a() -> u32 {\n    2\n}\n\npub fn b() -> u32 {\n    3\n}\n");
     tmp.write("src/lib.rs", "pub fn a() -> u32 {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n");
     let diff = g(&["diff", "--full-index", "--binary", "-M"]);
-    let mut r3 = ContextRoot::open(parent3.path()).unwrap();
+    let mut r3 = open_verified_root(parent3.path());
     assert_eq!(verify_diff(&diff, Some(&mut r3), &Limits::default()).verdict(), Verdict::Flag);
 }
 
@@ -1028,9 +1040,14 @@ fn inject_full_index(diff: &str, root: &Path) -> String {
     out
 }
 
+fn open_verified_root(root: &Path) -> ContextRoot {
+    let manifest = ContextRoot::build_manifest_for_dir(root).unwrap();
+    ContextRoot::open_with_manifest(root, &manifest).unwrap()
+}
+
 fn verify_with_root(diff: &str, root: &Path) -> (Verdict, Vec<String>) {
     let diff = inject_full_index(diff, root);
-    let mut r = ContextRoot::open(root).unwrap();
+    let mut r = open_verified_root(root);
     let rep = verify_diff(&diff, Some(&mut r), &Limits::default());
     (rep.verdict(), rep.findings.iter().map(|f| f.rule.clone()).collect())
 }
@@ -1094,8 +1111,12 @@ fn mode_headers_must_name_one_file_type() {
     // A symlink pointing to a non-Rust target path on a .rs name fails tree-sitter parse -> unknown.
     let link = "diff --git a/src/link.rs b/src/link.rs\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/link.rs\n@@ -0,0 +1 @@\n+target.rs\n\\ No newline at end of file\n";
     assert_eq!(verify(link).0, Verdict::Unknown, "{:?}", verify(link).1);
+    // Mode change making `.sh` executable gives `unsupported_language` (never `header_conflict`);
+    // a mode change removing the exec bit on a verified regular file does not conflict either.
     let plain_mode = "diff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\n";
-    assert_eq!(verify(plain_mode).0, Verdict::Clear);
+    let (v, rules) = verify(plain_mode);
+    assert_eq!(v, Verdict::Unknown, "{rules:?}");
+    assert!(!rules.contains(&"header_conflict".to_string()), "{rules:?}");
     for headers in [
         "old mode 100644\nnew mode 120000\n",
         "index 1111111..2222222 100644\nold mode 100644\nnew mode 100755\n",
@@ -1117,24 +1138,30 @@ fn mode_headers_must_name_one_file_type() {
 #[test]
 fn rust_test_exemption_needs_a_target_dir_or_a_cfg_test_declaration() {
     let todo = |p: &str| new_file(p, &["pub fn f() { todo!() }"]);
-    // Crate-level target dirs: first component always; deeper only beside a Cargo.toml.
-    // Round 3 (D1): an exempt path gives unknown (test_path_hit), never clear.
+    let uns = |p: &str| new_file(p, &["pub fn f() { unsafe {} }"]);
+    // D1 + R5:
+    // - rootless tests/ gives `test_path_hit` (never clear);
+    // - `examples/` and `benches/` are NOT test-only (flag);
+    // - proven `tests/` or `#[cfg(test)] mod tests;` clears quality rule `todo!()` (R5)
+    //   and gives `test_path_hit` on safety rule `unsafe {}` (D1).
     let exempt = |r: (Verdict, Vec<String>)| {
         r.0 == Verdict::Unknown && r.1.iter().all(|x| x == "test_path_hit")
     };
     assert!(exempt(verify(&todo("tests/a.rs"))));
-    assert!(exempt(verify(&todo("examples/demo.rs"))));
+    assert_eq!(verify(&todo("examples/demo.rs")).0, Verdict::Flag);
     assert_eq!(verify(&todo("crates/x/tests/a.rs")).0, Verdict::Flag);
     let tmp = TempDir::new("crate");
     tmp.write("crates/x/Cargo.toml", "[package]\nname = \"x\"\n");
-    assert!(exempt(verify_with_root(&todo("crates/x/tests/a.rs"), tmp.path())));
+    assert_eq!(verify_with_root(&todo("crates/x/tests/a.rs"), tmp.path()).0, Verdict::Clear);
+    assert!(exempt(verify_with_root(&uns("crates/x/tests/a.rs"), tmp.path())));
     assert_eq!(verify_with_root(&todo("crates/y/tests/a.rs"), tmp.path()).0, Verdict::Flag);
 
     // src/: only a `#[cfg(test)] mod x;` declaration in the parent, read through --root.
     let tmp = TempDir::new("cfgmod");
     tmp.write("src/lib.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests;\n");
     tmp.write("src/net.rs", "// mod helpers is not declared here\npub mod helpers;\n");
-    assert!(exempt(verify_with_root(&todo("src/tests.rs"), tmp.path())));
+    assert_eq!(verify_with_root(&todo("src/tests.rs"), tmp.path()).0, Verdict::Clear);
+    assert!(exempt(verify_with_root(&uns("src/tests.rs"), tmp.path())));
     assert_eq!(verify(&todo("src/tests.rs")).0, Verdict::Flag, "no --root, no exemption");
     assert_eq!(verify_with_root(&todo("src/net/helpers.rs"), tmp.path()).0, Verdict::Flag);
     // The diff turns the declaration into `pub mod tests;`: judged on the post-image.

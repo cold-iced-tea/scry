@@ -8,9 +8,10 @@ use super::context::ContextRoot;
 use super::contract::{Finding, FindingSink};
 use super::diff::{Deadline, ParsedDiff};
 use super::macros::{
-    extract_string_args_from_node, is_builtin_attribute, is_external_route_attr_key,
-    is_safe_stdlib_macro, outer_attribute_path, resolve_attribute_path, resolve_derive_path,
-    resolve_macro_invocation, string_arg_resolves_to_file_or_dir, FileImportScope,
+    external_macro_args_has_unresolved_route, extract_string_args_from_node, is_builtin_attribute,
+    is_external_route_attr_key, is_safe_stdlib_macro, outer_attribute_path,
+    resolve_attribute_path_in_mod, resolve_derive_path_in_mod, resolve_macro_invocation_in_mod,
+    string_arg_resolves_to_file_or_dir, unquote_rust_string_loose, FileImportScope,
     MacroResolution, WorkspaceMacroIndex,
 };
 use super::verify::route_target_scanned;
@@ -165,15 +166,27 @@ fn first_c_string_literal_line(tree: &Tree, source: &str) -> Option<usize> {
     None
 }
 
-/// Unquote a plain relative Rust `string_literal` node (no escape sequences, non-empty, not
-/// absolute) (S8/S9 addendum).
-fn plain_rust_string_literal(node: Node<'_>, source: &str) -> Option<String> {
-    if node.kind() != "string_literal" {
-        return None;
+/// Unquote a plain relative Rust `string_literal` or `raw_string_literal` node (no escape
+/// sequences in regular strings, non-empty, not absolute) (S8/S9 addendum + R18).
+pub(crate) fn plain_rust_string_literal(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "string_literal" => {
+            let text = node_text(node, source);
+            let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+            (!inner.is_empty() && !inner.contains('\\') && !inner.starts_with('/'))
+                .then(|| inner.to_string())
+        }
+        "raw_string_literal" => {
+            // R18: `r"..."` and `r#"..."#` are exact literals (not byte/c raw strings).
+            let text = node_text(node, source).trim();
+            if !text.starts_with('r') {
+                return None;
+            }
+            let inner = unquote_rust_string_loose(text)?;
+            (!inner.is_empty() && !inner.starts_with('/')).then_some(inner)
+        }
+        _ => None,
     }
-    let text = node_text(node, source);
-    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
-    (!inner.is_empty() && !inner.contains('\\') && !inner.starts_with('/')).then(|| inner.to_string())
 }
 
 /// Extract all `(is_path, Option<target>)` routes inside a Rust `attribute_item` or
@@ -714,29 +727,39 @@ pub fn rust_file_routes(
     source: &str,
     deadline: &Deadline,
 ) -> Option<Vec<(bool, Option<String>)>> {
-    rust_file_routes_inner(source, deadline, false)
+    rust_file_routes_inner(source, deadline, false, None)
 }
 
 /// Collect every route in a Rust file for S9 non-code reachability, INCLUDING external attribute
-/// route keys (`path`, `file`, `folder`, `dir`, `template`) and string literal / `concat!`
-/// arguments to non-stdlib macro invocations and external attributes (S7/S9).
+/// route keys (`path`, `file`, `folder`, `dir`, `template`), R6 no-read macro exemptions, R10
+/// unresolvable dependency-macro arguments, and string literal arguments (S7/S9/R6/R10).
 pub fn rust_file_routes_for_s9(
     source: &str,
     deadline: &Deadline,
 ) -> Option<Vec<(bool, Option<String>)>> {
-    rust_file_routes_inner(source, deadline, true)
+    rust_file_routes_inner(source, deadline, true, None)
+}
+
+pub fn rust_file_routes_for_s9_with_ws(
+    source: &str,
+    ws_macros: Option<&WorkspaceMacroIndex>,
+    deadline: &Deadline,
+) -> Option<Vec<(bool, Option<String>)>> {
+    rust_file_routes_inner(source, deadline, true, ws_macros)
 }
 
 fn rust_file_routes_inner(
     source: &str,
     deadline: &Deadline,
     include_s7_macro_args: bool,
+    ws_macros: Option<&WorkspaceMacroIndex>,
 ) -> Option<Vec<(bool, Option<String>)>> {
     let tree = parse_tree(Lang::Rust, source, deadline).ok()?;
     let root = tree.root_node();
     if root.has_error() {
         return None;
     }
+    let file_scope = FileImportScope::from_tree(root, source);
     let mut routes = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -803,7 +826,25 @@ fn rust_file_routes_inner(
                 }
                 if include_s7_macro_args {
                     let full_path = rust_macro_path(node, source);
-                    if !is_safe_stdlib_macro(full_path) {
+                    // R6: std/core macros other than include* read no files; R6 no-read external
+                    // macros (e.g. serde_json::json at locked checksum) read no files.
+                    let is_std_non_include = is_safe_stdlib_macro(full_path)
+                        && !file_scope
+                            .imported_paths
+                            .contains_key(rust_last_segment(full_path));
+                    let is_noread_ext = ws_macros
+                        .is_some_and(|ws| ws.is_noread_external_macro(full_path, &file_scope));
+                    if !is_std_non_include && !is_noread_ext {
+                        // R10: for a dependency macro not on the no-read list, any argument that
+                        // is not an exact plain string literal (ident, stringify!, escape, $VAR,
+                        // concat!, env!) is an unresolved route -> `(false, None)`.
+                        let mut c = node.walk();
+                        let tt_opt = node.children(&mut c).find(|ch| ch.kind() == "token_tree");
+                        if let Some(tt) = tt_opt {
+                            if external_macro_args_has_unresolved_route(tt, source) {
+                                routes.push((false, None));
+                            }
+                        }
                         for s in extract_string_args_from_node(node, source) {
                             let v = if s.manifest_dir_relative {
                                 s.value.strip_prefix('/').unwrap_or(&s.value).to_string()
@@ -935,17 +976,25 @@ pub fn rust_parent_declares_only_cfg_test(
     found
 }
 
-/// Emit a hazard or `test_path_hit` (D1: test exemptions never produce `clear`).
-fn emit_hazard(
+/// Emit a hazard, `test_path_hit` (D1), or clear for quality rules in proven test-only code (R5).
+/// Safety/sink rules (`is_quality_rule == false`) NEVER clear in test code (D1).
+#[allow(clippy::too_many_arguments)]
+fn emit_hazard_r5(
     out: &mut FindingSink,
     path: &str,
     line: usize,
     rule: &str,
     message: &str,
     in_test: bool,
+    in_proven_test: bool,
     applies_in_test: bool,
+    is_quality_rule: bool,
 ) {
-    if !in_test || applies_in_test {
+    if in_proven_test && is_quality_rule && !applies_in_test {
+        // R5: quality-rule hits in proven test-only code clear.
+        return;
+    }
+    if (!in_test && !in_proven_test) || applies_in_test {
         out.push(Finding::hazard(path, line, rule, message));
     } else {
         out.push(Finding::abstain(
@@ -955,6 +1004,29 @@ fn emit_hazard(
             "hit in a test path or test module; test exemptions never make a hit clear",
         ));
     }
+}
+
+/// Emit a hazard or `test_path_hit` (D1: safety/sink rules never produce `clear` in test code).
+fn emit_hazard(
+    out: &mut FindingSink,
+    path: &str,
+    line: usize,
+    rule: &str,
+    message: &str,
+    in_test: bool,
+    applies_in_test: bool,
+) {
+    emit_hazard_r5(
+        out,
+        path,
+        line,
+        rule,
+        message,
+        in_test,
+        false,
+        applies_in_test,
+        false,
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -999,13 +1071,21 @@ fn apply_workspace_macro_body(
                 }
             }
             for nested in &def.nested_calls {
-                match resolve_macro_invocation(nested, &def.file_imports, Some(ws)) {
+                match resolve_macro_invocation_in_mod(
+                    nested,
+                    &def.file,
+                    &[],
+                    &def.file_imports,
+                    Some(ws),
+                ) {
                     MacroResolution::StdCore => {}
                     MacroResolution::External => {
-                        calls_external = true;
+                        if !ws.is_noread_external_macro(nested, &def.file_imports) {
+                            calls_external = true;
+                        }
                     }
                     MacroResolution::WorkspaceMacro => {
-                        let nested_name = rust_last_segment(nested);
+                        let nested_name = resolve_workspace_macro_target_name(nested, &def.file_imports);
                         if apply_workspace_macro_body(
                             nested_name,
                             line,
@@ -1062,30 +1142,50 @@ fn check_macro_arg_file_routes(
     }
 }
 
-/// Resolve one macro invocation (`full_path`, optional argument `arg_node`) under S7 and scan its
-/// workspace body / argument file routes as required.
+/// R9: Resolve the original workspace macro name for an invocation (following `use m::evil as println`).
+fn resolve_workspace_macro_target_name<'a>(
+    full_path: &'a str,
+    file_scope: &'a FileImportScope,
+) -> &'a str {
+    let trimmed = full_path.trim();
+    if !trimmed.contains("::") {
+        let local = strip_raw_ident(trimmed);
+        if let Some(paths) = file_scope.imported_paths.get(local) {
+            if let Some(orig) = paths.first().and_then(|p| p.last()) {
+                return orig.as_str();
+            }
+        }
+        return local;
+    }
+    rust_last_segment(trimmed)
+}
+
+/// Resolve one macro invocation (`full_path`, optional argument `arg_node`) under S7 + R2 + R6 + R9 + R14
+/// and scan its workspace body / argument file routes as required.
 #[allow(clippy::too_many_arguments)]
 fn resolve_and_emit_macro_call(
     full_path: &str,
-    name: &str,
+    _name: &str,
     arg_node: Option<Node<'_>>,
     source: &str,
     line: usize,
     in_test: bool,
     path: &str,
+    enclosing_mod: &[String],
     parsed: &ParsedDiff,
     file_scope: &FileImportScope,
     ws: Option<&WorkspaceMacroIndex>,
     root: Option<&ContextRoot>,
     out: &mut FindingSink,
 ) {
-    match resolve_macro_invocation(full_path, file_scope, ws) {
+    match resolve_macro_invocation_in_mod(full_path, path, enclosing_mod, file_scope, ws) {
         MacroResolution::StdCore => {}
         MacroResolution::WorkspaceMacro => {
             if let Some(ws_idx) = ws {
+                let target_name = resolve_workspace_macro_target_name(full_path, file_scope);
                 let mut visited = HashSet::new();
                 let calls_external = apply_workspace_macro_body(
-                    name,
+                    target_name,
                     line,
                     in_test,
                     path,
@@ -1110,8 +1210,13 @@ fn resolve_and_emit_macro_call(
             }
         }
         MacroResolution::External => {
-            if let Some(an) = arg_node {
-                check_macro_arg_file_routes(an, source, path, line, parsed, ws, root, out);
+            // R6: pinned external macros on `external-macros-noread.tsv` (e.g. `serde_json::json!`
+            // at locked checksum) read no files, so their literal arguments are not routes.
+            let is_noread = ws.is_some_and(|w| w.is_noread_external_macro(full_path, file_scope));
+            if !is_noread {
+                if let Some(an) = arg_node {
+                    check_macro_arg_file_routes(an, source, path, line, parsed, ws, root, out);
+                }
             }
         }
         MacroResolution::RootlessContextMissing => {
@@ -1119,7 +1224,7 @@ fn resolve_and_emit_macro_call(
                 path,
                 line,
                 "context_missing",
-                "cannot resolve non-stdlib macro invocation without --root (S7)",
+                "cannot resolve macro invocation without --root (S7/R14)",
             ));
         }
         MacroResolution::Unresolved => {
@@ -1167,26 +1272,27 @@ fn extract_derive_paths(tt: Node<'_>, source: &str) -> Vec<String> {
     out
 }
 
-/// Resolve a `derive(...)` token tree under S7.
+/// Resolve a `derive(...)` token tree under S7 + R2 + R9 + R14.
 #[allow(clippy::too_many_arguments)]
 fn check_derive_tt(
     tt: Node<'_>,
     source: &str,
     line: usize,
     path: &str,
+    enclosing_mod: &[String],
     file_scope: &FileImportScope,
     ws: Option<&WorkspaceMacroIndex>,
     out: &mut FindingSink,
 ) {
     for trait_path in extract_derive_paths(tt, source) {
-        match resolve_derive_path(&trait_path, file_scope, ws) {
+        match resolve_derive_path_in_mod(&trait_path, path, enclosing_mod, file_scope, ws) {
             MacroResolution::StdCore | MacroResolution::External => {}
             MacroResolution::RootlessContextMissing => {
                 out.push(Finding::abstain(
                     path,
                     line,
                     "context_missing",
-                    "cannot resolve non-stdlib derive without --root (S7)",
+                    "cannot resolve derive without --root (S7/R14)",
                 ));
             }
             MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
@@ -1202,7 +1308,7 @@ fn check_derive_tt(
 }
 
 /// Check an external/custom attribute invocation (outer or inside `cfg_attr`) for route keys,
-/// file-resolving string arguments, S6 token-tree hazards, and S7 resolution.
+/// file-resolving string arguments, S6 token-tree hazards, and S7/R2/R9/R14 resolution.
 #[allow(clippy::too_many_arguments)]
 fn check_attribute_invocation(
     attr_node: Node<'_>,
@@ -1213,7 +1319,9 @@ fn check_attribute_invocation(
     added_hit: Option<usize>,
     touched_line: usize,
     in_test: bool,
+    in_proven_test: bool,
     path: &str,
+    enclosing_mod: &[String],
     parsed: &ParsedDiff,
     file_scope: &FileImportScope,
     ws: Option<&WorkspaceMacroIndex>,
@@ -1228,7 +1336,7 @@ fn check_attribute_invocation(
             let mut stack = vec![attr_node];
             while let Some(n) = stack.pop() {
                 if n.kind() == "token_tree" {
-                    check_derive_tt(n, source, line, path, file_scope, ws, out);
+                    check_derive_tt(n, source, line, path, enclosing_mod, file_scope, ws, out);
                     break;
                 }
                 let mut c = n.walk();
@@ -1307,12 +1415,23 @@ fn check_attribute_invocation(
                     if item_last == "derive" && is_builtin_attribute(&p) {
                         if let Some(line) = added_hit {
                             if let Some(dtt) = item.get(idx).filter(|n| n.kind() == "token_tree") {
-                                check_derive_tt(*dtt, source, line, path, file_scope, ws, out);
+                                check_derive_tt(
+                                    *dtt,
+                                    source,
+                                    line,
+                                    path,
+                                    enclosing_mod,
+                                    file_scope,
+                                    ws,
+                                    out,
+                                );
                             }
                         }
                         continue;
                     }
-                    if is_builtin_attribute(&p) {
+                    let item_res =
+                        resolve_attribute_path_in_mod(&p, path, enclosing_mod, file_scope, ws);
+                    if item_res == MacroResolution::StdCore {
                         continue;
                     }
                     // External/custom attribute inside cfg_attr: check route keys + file args + resolve.
@@ -1341,14 +1460,14 @@ fn check_attribute_invocation(
                         );
                     }
                     if let Some(line) = added_hit {
-                        match resolve_attribute_path(&p, file_scope, ws) {
+                        match item_res {
                             MacroResolution::StdCore | MacroResolution::External => {}
                             MacroResolution::RootlessContextMissing => {
                                 out.push(Finding::abstain(
                                     path,
                                     line,
                                     "context_missing",
-                                    "cannot resolve non-stdlib attribute without --root (S7)",
+                                    "cannot resolve attribute without --root (S7/R14)",
                                 ));
                             }
                             MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
@@ -1368,7 +1487,7 @@ fn check_attribute_invocation(
     }
 
     // Built-in Rust attributes (allow, cfg, test, inline, doc, repr, path, etc.).
-    let res = resolve_attribute_path(outer_path, file_scope, ws);
+    let res = resolve_attribute_path_in_mod(outer_path, path, enclosing_mod, file_scope, ws);
     if res == MacroResolution::StdCore {
         return;
     }
@@ -1400,7 +1519,9 @@ fn check_attribute_invocation(
                 root,
                 parsed,
                 in_test,
+                in_proven_test,
                 path,
+                enclosing_mod,
                 out,
             );
             continue;
@@ -1420,7 +1541,7 @@ fn check_attribute_invocation(
                     path,
                     line,
                     "context_missing",
-                    "cannot resolve non-stdlib attribute without --root (S7)",
+                    "cannot resolve attribute without --root (S7/R14)",
                 ));
             }
             MacroResolution::WorkspaceMacro | MacroResolution::Unresolved => {
@@ -1436,7 +1557,7 @@ fn check_attribute_invocation(
 }
 
 /// Scan flat tokens inside a Rust macro invocation's `token_tree` arguments (recursively) for
-/// hazards and nested unseen macro calls (S6, S7).
+/// hazards and nested unseen macro calls (S6, S7, R3, R5).
 #[allow(clippy::too_many_arguments)]
 fn scan_token_tree_hazards(
     root_node: Node<'_>,
@@ -1448,7 +1569,9 @@ fn scan_token_tree_hazards(
     root: Option<&ContextRoot>,
     parsed: &ParsedDiff,
     in_test: bool,
+    in_proven_test: bool,
     path: &str,
+    enclosing_mod: &[String],
     out: &mut FindingSink,
 ) {
     let mut stack = vec![root_node];
@@ -1514,14 +1637,16 @@ fn scan_token_tree_hazards(
                     let ident = strip_raw_ident(ch_text);
                     let next_is_bang = children.get(i + 1).is_some_and(|n| n.kind() == "!");
                     if next_is_bang && matches!(ident, "todo" | "unimplemented" | "dbg") {
-                        emit_hazard(
+                        emit_hazard_r5(
                             out,
                             path,
                             line,
                             "rust.placeholder_macro",
                             "todo!/unimplemented!/dbg! left in non-test code",
                             in_test,
+                            in_proven_test,
                             false,
+                            true,
                         );
                     } else if ident == "set_len"
                         && i > 0
@@ -1641,6 +1766,7 @@ fn scan_token_tree_hazards(
                             line,
                             in_test,
                             path,
+                            enclosing_mod,
                             parsed,
                             file_scope,
                             ws,
@@ -1688,35 +1814,316 @@ fn attr_tokens_squashed(attr_node: Node<'_>, source: &str) -> String {
     out
 }
 
-/// Scan a complete Rust post-image for S7 macro/derive/attribute routes for `gate-diff`
-/// (workspace/path-dep macro bodies emitting routes, and external macro/attribute string-arg or
-/// key routes -> `code_include`).
+/// Tightened S1 (Rust only; Bob round 6):
+/// - Walk EVERY node in the syntax tree (not only row 0 or direct children of root: ` #! [`,
+///   `/*c*/#! [`, and `\n#! [` all yield a `shebang` node). If ANY `shebang` node exists, emit
+///   `parse_error` and stop scanning.
+/// - If ANY file-level `inner_attribute_item` (`#![...]`, not only the first) is `cfg` or
+///   `cfg_attr`, emit `code_reach_unproven` because whether the file compiles cannot be decided.
+fn check_rust_s1_tree(tree: &Tree, source: &str, path: &str, out: &mut FindingSink) -> bool {
+    let root = tree.root_node();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "shebang" {
+            out.push(Finding::abstain(
+                path,
+                node.start_position().row + 1,
+                "parse_error",
+                "tree-sitter produced a shebang node in Rust post-image (S1)",
+            ));
+            return true;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    let mut cursor = root.walk();
+    let mut found_cfg = false;
+    for child in root.children(&mut cursor) {
+        if child.kind() == "inner_attribute_item" {
+            if let Some(outer_path) = outer_attribute_path(child, source) {
+                let last = rust_last_segment(&outer_path);
+                if matches!(last, "cfg" | "cfg_attr") {
+                    out.push(Finding::abstain(
+                        path,
+                        child.start_position().row + 1,
+                        "code_reach_unproven",
+                        "file-level #![cfg]/#![cfg_attr] inner attribute; whether the file compiles cannot be decided (S1)",
+                    ));
+                    found_cfg = true;
+                }
+            }
+        }
+    }
+    found_cfg
+}
+
+/// R22: Resolve a route literal relative to the directory Cargo/rustc uses (the invoking file's
+/// directory for `include*!` and top-level `#[path]`), normalizing `.` and `..` lexically.
+/// Returns `Some(normalized)` when the result stays inside the root, or `None` when the literal
+/// is absolute, contains backslashes, or leaves the root via `..`.
+pub(crate) fn resolve_cargo_route(from_file: &str, target: &str, _is_path: bool) -> Option<String> {
+    if target.is_empty() || target.starts_with('/') || target.contains('\\') {
+        return None;
+    }
+    let (dir, _base) = from_file.rsplit_once('/').unwrap_or(("", from_file));
+    super::verify::join_rel(dir, target)
+}
+
+/// R4 / R22: True when an unchanged `#[path]` or `include*!` route targets a plain relative
+/// literal that lexically normalizes inside the root, exists as a regular file in a complete
+/// parent root, and is NOT touched anywhere in `parsed`.
+fn is_unchanged_verified_route(
+    parsed: &ParsedDiff,
+    from_file: &str,
+    target: &str,
+    is_path: bool,
+    context_root: Option<&ContextRoot>,
+) -> bool {
+    let Some(root) = context_root else {
+        return false;
+    };
+    if !root.is_complete_root() {
+        return false;
+    }
+    let Some(resolved) = resolve_cargo_route(from_file, target, is_path) else {
+        return false;
+    };
+    if resolved.is_empty() {
+        return false;
+    }
+    if parsed
+        .files
+        .iter()
+        .any(|f| f.all_names().iter().any(|n| *n == resolved))
+    {
+        return false;
+    }
+    root.exists_regular_file(&resolved)
+}
+
+/// Check if an attribute node (e.g. `#[doc = include_str!("...")]`) has ONLY unchanged verified
+/// `include*!` routes under R4.
+fn unchanged_attr_routes_all_verified(
+    attr_node: Node<'_>,
+    source: &str,
+    from_file: &str,
+    parsed: &ParsedDiff,
+    context_root: Option<&ContextRoot>,
+) -> bool {
+    let mut found_inc = false;
+    let mut stack = vec![attr_node];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "macro_invocation" {
+            if let Some(name) = rust_macro_name(node, source) {
+                if matches!(name, "include" | "include_str" | "include_bytes") {
+                    found_inc = true;
+                    let Some(t) = rust_include_macro_target(node, source) else {
+                        return false;
+                    };
+                    if !is_unchanged_verified_route(parsed, from_file, &t, false, context_root) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    found_inc
+}
+
+/// R5: Check whether an outer `attribute_item` proves test-only compilation:
+/// - literal `#[cfg(test)]` (NOT `cfg_attr`, NOT `cfg(any(test, ...))`), OR
+/// - literal `#[test]` on a `function_item` when no item named `test` is imported/defined in file
+///   (and no workspace macro/proc-macro named `test`), OR
+/// - pinned external `#[<ext>::test]` attribute on a `function_item`.
+fn attr_proves_test_only(
+    attr_node: Node<'_>,
+    source: &str,
+    for_fn: bool,
+    path: &str,
+    enclosing_mod: &[String],
+    file_scope: &FileImportScope,
+    ws: Option<&WorkspaceMacroIndex>,
+) -> bool {
+    let sq = attr_tokens_squashed(attr_node, source);
+    if sq == "#[cfg(test)]" {
+        return true;
+    }
+    if !for_fn {
+        return false;
+    }
+    if sq == "#[test]" || sq == "#[::core::prelude::v1::test]" || sq == "#[::std::prelude::v1::test]"
+    {
+        if sq == "#[test]" {
+            // Must not be shadowed by local definition, import, or workspace macro.
+            if file_scope.locally_defined_names.contains("test")
+                || file_scope.imported_paths.contains_key("test")
+            {
+                return false;
+            }
+            if let Some(w) = ws {
+                if w.workspace_macros.contains_key("test")
+                    || w.workspace_proc_macros.contains("test")
+                {
+                    return false;
+                }
+                if resolve_attribute_path_in_mod("test", path, enclosing_mod, file_scope, Some(w))
+                    != MacroResolution::StdCore
+                {
+                    return false;
+                }
+            } else {
+                // Rootless: R14 forbids assuming single-segment #[test] is unshadowed.
+                return false;
+            }
+        }
+        return true;
+    }
+    // Pinned external `#[tokio::test]`-style attribute.
+    if let Some(outer_path) = outer_attribute_path(attr_node, source) {
+        if outer_path.contains("::")
+            && rust_last_segment(&outer_path) == "test"
+            && resolve_attribute_path_in_mod(&outer_path, path, enclosing_mod, file_scope, ws)
+                == MacroResolution::External
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Produce a per-line code-only view of a Rust post-image for `gate-diff` `[[forbidden_pattern]]`
+/// matching: comments and string/char literals are blanked to spaces while preserving `\n` so
+/// line numbers match 1:1 and multiline string exits / inline block comments (`unsafe/*"*/{`)
+/// cannot disguise added code.
+pub fn rust_code_lines_for_gate_diff(source: &str, deadline: &Deadline) -> Option<Vec<String>> {
+    let tree = parse_tree(Lang::Rust, source, deadline).ok()?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut buf = source.as_bytes().to_vec();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+            | "char_literal" => {
+                let r = node.byte_range();
+                if r.end <= buf.len() {
+                    for b in &mut buf[r] {
+                        if *b != b'\n' && *b != b'\r' {
+                            *b = b' ';
+                        }
+                    }
+                }
+            }
+            _ => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    stack.push(ch);
+                }
+            }
+        }
+    }
+    let cleaned = String::from_utf8(buf).ok()?;
+    Some(
+        super::diff::split_text_lines(&cleaned)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Scan a complete Rust post-image for S1/S4/S6/S7 structural checks and C2a canary for `gate-diff`.
+/// Returns `Ok(true)` when the file parsed cleanly past S1/S4 and can be pattern-scanned,
+/// or `Ok(false)` when S1/S4/parse_error/input_too_large aborted scanning.
 #[allow(clippy::too_many_arguments)]
 pub fn scan_rust_s7_routes_for_gate_diff(
     source: &str,
     added_lines: &BTreeSet<usize>,
     touched_lines: &BTreeSet<usize>,
+    edition_ge_2021: bool,
     path: &str,
     parsed: &ParsedDiff,
     ws_macros: Option<&WorkspaceMacroIndex>,
     context_root: Option<&ContextRoot>,
     deadline: &Deadline,
     out: &mut FindingSink,
-) {
-    let Ok(tree) = parse_tree(Lang::Rust, source, deadline) else {
-        return;
+) -> Result<bool, ScanTimeout> {
+    let tree = match parse_tree(Lang::Rust, source, deadline) {
+        Ok(t) => t,
+        Err(ParseAbort::TooLarge) => {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "input_too_large",
+                "post-image exceeds 2 MiB tree-sitter parse cap",
+            ));
+            return Ok(false);
+        }
+        Err(ParseAbort::Timeout) => return Err(ScanTimeout),
+        Err(ParseAbort::Failed) => {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "parse_error",
+                "tree-sitter failed to parse Rust post-image",
+            ));
+            return Ok(false);
+        }
     };
-    let root = tree.root_node();
-    if root.has_error() {
-        return;
+    if check_rust_s1_tree(&tree, source, path, out) {
+        return Ok(false);
     }
+    if check_parse_errors(&tree, added_lines, path, out) {
+        return Ok(false);
+    }
+    if !edition_ge_2021 {
+        if let Some(line) = first_c_string_literal_line(&tree, source) {
+            out.push(Finding::abstain(
+                path,
+                line,
+                "parse_error",
+                "c\"/cr# string literal requires Rust edition 2021 or later verified from parent Cargo.toml (S4)",
+            ));
+            return Ok(false);
+        }
+    }
+    if ws_macros.is_some_and(|w| w.build_graph_unreadable) {
+        out.push(Finding::abstain(
+            path,
+            0,
+            "code_reach_unproven",
+            "a build-graph Rust file reached from Cargo target roots could not be read or parsed (R21)",
+        ));
+    }
+    let root = tree.root_node();
     let file_scope = FileImportScope::from_tree(root, source);
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+    let mut stack: Vec<(Node<'_>, Vec<String>)> = vec![(root, Vec::new())];
+    while let Some((node, cur_mod)) = stack.pop() {
         let kind = node.kind();
+        if kind == "line_comment" {
+            if let Some(line) = first_overlap(node, added_lines) {
+                if node_text(node, source).contains("CORPUS_CANARY_RS") {
+                    out.push(Finding::advisory(
+                        path,
+                        line,
+                        "corpus_canary_rs",
+                        "C2a corpus scan canary",
+                    ));
+                }
+            }
+            continue;
+        }
         if matches!(
             kind,
-            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+            "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
         ) {
             continue;
         }
@@ -1724,6 +2131,43 @@ pub fn scan_rust_s7_routes_for_gate_diff(
         let touched_hit = first_overlap(node, touched_lines);
         if matches!(kind, "attribute_item" | "inner_attribute_item") {
             if let Some(line) = touched_hit {
+                let path_routes = rust_attribute_routes(node, source);
+                for (is_path, target) in &path_routes {
+                    let exempt_r4 = added_hit.is_none()
+                        && target.as_deref().is_some_and(|t| {
+                            is_unchanged_verified_route(parsed, path, t, *is_path, context_root)
+                        });
+                    if !exempt_r4
+                        && !target
+                            .as_deref()
+                            .is_some_and(|t| route_target_scanned(parsed, path, t, *is_path))
+                    {
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "code_include",
+                            "#[path] brings in code that is not a new .rs file scanned in this diff",
+                        ));
+                    }
+                }
+                if path_routes.is_empty() && token_tree_has_route(node, source) {
+                    let exempt_r4 = added_hit.is_none()
+                        && unchanged_attr_routes_all_verified(
+                            node,
+                            source,
+                            path,
+                            parsed,
+                            context_root,
+                        );
+                    if !exempt_r4 {
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "code_include",
+                            "attribute contains an include or #[path] route",
+                        ));
+                    }
+                }
                 if let Some(outer_path) = outer_attribute_path(node, source) {
                     check_attribute_invocation(
                         node,
@@ -1734,7 +2178,9 @@ pub fn scan_rust_s7_routes_for_gate_diff(
                         added_hit,
                         line,
                         false,
+                        false,
                         path,
+                        &cur_mod,
                         parsed,
                         &file_scope,
                         ws_macros,
@@ -1745,14 +2191,60 @@ pub fn scan_rust_s7_routes_for_gate_diff(
             }
             continue;
         }
+        if kind == "macro_definition" {
+            if let Some(line) = touched_hit {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "macro_unverified",
+                    "macro_rules! definition on a touched line",
+                ));
+                if macro_def_has_route(node, source) {
+                    out.push(Finding::abstain(
+                        path,
+                        line,
+                        "code_include",
+                        "macro_rules! body contains an include, #[path], or fragment attribute route",
+                    ));
+                }
+            }
+            continue;
+        }
+        if kind == "use_declaration" {
+            if let Some(line) = touched_hit {
+                if token_tree_has_route(node, source) {
+                    out.push(Finding::abstain(
+                        path,
+                        line,
+                        "code_include",
+                        "use declaration imports include/include_str/include_bytes",
+                    ));
+                }
+            }
+        }
         if kind == "macro_invocation" {
             if let Some(line) = touched_hit {
                 let name = rust_macro_name(node, source).unwrap_or("");
                 let full_path = rust_macro_path(node, source);
-                if !matches!(
-                    name,
-                    "todo" | "unimplemented" | "dbg" | "include" | "include_str" | "include_bytes"
-                ) {
+                if matches!(name, "include" | "include_str" | "include_bytes") {
+                    let target = rust_include_macro_target(node, source);
+                    let exempt_r4 = added_hit.is_none()
+                        && target.as_deref().is_some_and(|t| {
+                            is_unchanged_verified_route(parsed, path, t, false, context_root)
+                        });
+                    if !exempt_r4
+                        && !target
+                            .as_deref()
+                            .is_some_and(|t| route_target_scanned(parsed, path, t, false))
+                    {
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "code_include",
+                            "include!/include_str!/include_bytes! brings in code that is not a new .rs file scanned in this diff",
+                        ));
+                    }
+                } else if !matches!(name, "todo" | "unimplemented" | "dbg") {
                     resolve_and_emit_macro_call(
                         full_path,
                         name,
@@ -1761,6 +2253,7 @@ pub fn scan_rust_s7_routes_for_gate_diff(
                         line,
                         false,
                         path,
+                        &cur_mod,
                         parsed,
                         &file_scope,
                         ws_macros,
@@ -1771,11 +2264,24 @@ pub fn scan_rust_s7_routes_for_gate_diff(
             }
             continue;
         }
+        let next_mod = if kind == "mod_item" && node.child_by_field_name("body").is_some() {
+            let mut m = cur_mod.clone();
+            if let Some(n) = node.child_by_field_name("name") {
+                let id = strip_raw_ident(node_text(n, source).trim());
+                if !id.is_empty() {
+                    m.push(id.to_string());
+                }
+            }
+            m
+        } else {
+            cur_mod
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            stack.push(ch);
+            stack.push((ch, next_mod.clone()));
         }
     }
+    Ok(true)
 }
 
 /// Resolve every relative target path of a `#[path]` or `include*!` route from `from_file`
@@ -1815,6 +2321,7 @@ pub fn scan_rust_post_image(
     added_lines: &BTreeSet<usize>,
     touched_lines: &BTreeSet<usize>,
     in_test: bool,
+    in_proven_test_file: bool,
     path: &str,
     parsed: &ParsedDiff,
     edition_ge_2021: bool,
@@ -1848,9 +2355,23 @@ pub fn scan_rust_post_image(
         }
     };
 
-    // Precedence: parse reasons come before route reasons and rule hits.
+    // Precedence: S1 shebang / parse reasons come before route reasons and rule hits.
+    if check_rust_s1_tree(&tree, source, path, out) {
+        return Ok(());
+    }
     if check_parse_errors(&tree, added_lines, path, out) {
         return Ok(());
+    }
+
+    // R21: if any `.rs` file reached in the crate's build-graph module tree failed to read or
+    // parse (e.g. non-UTF-8 fixture reached via `#[path]`), fail closed.
+    if ws_macros.is_some_and(|w| w.build_graph_unreadable) {
+        out.push(Finding::abstain(
+            path,
+            0,
+            "code_reach_unproven",
+            "a build-graph Rust file reached from Cargo target roots could not be read or parsed (R21)",
+        ));
     }
 
     // S4: c"..." / cr#"..."# literals require crate edition >= 2021 verified from parent Cargo.toml.
@@ -1869,8 +2390,10 @@ pub fn scan_rust_post_image(
     let root = tree.root_node();
     let file_scope = FileImportScope::from_tree(root, source);
 
-    let mut stack = vec![(root, false)]; // (node, inside_attr)
-    while let Some((node, inside_attr)) = stack.pop() {
+    // Stack item: (node, inside_attr, in_proven_test, enclosing_inline_mod)
+    let mut stack: Vec<(Node<'_>, bool, bool, Vec<String>)> =
+        vec![(root, false, in_proven_test_file, Vec::new())];
+    while let Some((node, inside_attr, in_proven_test, cur_mod)) = stack.pop() {
         let kind = node.kind();
         if kind == "line_comment" {
             if let Some(line) = first_overlap(node, added_lines) {
@@ -1900,7 +2423,10 @@ pub fn scan_rust_post_image(
                 let sq = attr_tokens_squashed(node, source);
                 if sq.contains("#[ignore")
                     || sq.contains("#![ignore")
-                    || (sq.contains("cfg_attr(") && (sq.contains(",ignore)") || sq.contains(",ignore=") || sq.contains(",ignore,")))
+                    || (sq.contains("cfg_attr(")
+                        && (sq.contains(",ignore)")
+                            || sq.contains(",ignore=")
+                            || sq.contains(",ignore,")))
                 {
                     emit_hazard(
                         out,
@@ -1922,7 +2448,7 @@ pub fn scan_rust_post_image(
                         line,
                         "rust.ignored_must_use",
                         "unused_must_use suppressed: a Result may be dropped silently",
-                        in_test,
+                        in_test || in_proven_test,
                         false,
                     );
                 }
@@ -1930,9 +2456,14 @@ pub fn scan_rust_post_image(
             if let Some(line) = touched_hit {
                 let path_routes = rust_attribute_routes(node, source);
                 for (is_path, target) in &path_routes {
-                    if !target
-                        .as_deref()
-                        .is_some_and(|t| route_target_scanned(parsed, path, t, *is_path))
+                    let exempt_r4 = added_hit.is_none()
+                        && target.as_deref().is_some_and(|t| {
+                            is_unchanged_verified_route(parsed, path, t, *is_path, context_root)
+                        });
+                    if !exempt_r4
+                        && !target
+                            .as_deref()
+                            .is_some_and(|t| route_target_scanned(parsed, path, t, *is_path))
                     {
                         if let Some(t) = target.as_deref() {
                             record_route_targets(path, t, *is_path, routed_files, routed_dirs);
@@ -1946,13 +2477,23 @@ pub fn scan_rust_post_image(
                     }
                 }
                 if path_routes.is_empty() && token_tree_has_route(node, source) {
-                    // e.g. `#[doc = include_str!("../README.md")]`
-                    out.push(Finding::abstain(
-                        path,
-                        line,
-                        "code_include",
-                        "attribute contains an include or #[path] route",
-                    ));
+                    let exempt_r4 = added_hit.is_none()
+                        && unchanged_attr_routes_all_verified(
+                            node,
+                            source,
+                            path,
+                            parsed,
+                            context_root,
+                        );
+                    if !exempt_r4 {
+                        // e.g. `#[doc = include_str!("../README.md")]`
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "code_include",
+                            "attribute contains an include or #[path] route",
+                        ));
+                    }
                 }
                 if let Some(outer_path) = outer_attribute_path(node, source) {
                     check_attribute_invocation(
@@ -1964,7 +2505,9 @@ pub fn scan_rust_post_image(
                         added_hit,
                         line,
                         in_test,
+                        in_proven_test,
                         path,
+                        &cur_mod,
                         parsed,
                         &file_scope,
                         ws_macros,
@@ -1997,29 +2540,36 @@ pub fn scan_rust_post_image(
             continue;
         }
 
-        // --- Macro invocations (S5, S6, S7) ---
+        // --- Macro invocations (S5, S6, S7, R2, R3, R4, R5, R6, R9, R14) ---
         if kind == "macro_invocation" {
             let name = rust_macro_name(node, source).unwrap_or("");
             let full_path = rust_macro_path(node, source);
             if let Some(line) = added_hit {
                 if matches!(name, "todo" | "unimplemented" | "dbg") {
-                    emit_hazard(
+                    emit_hazard_r5(
                         out,
                         path,
                         line,
                         "rust.placeholder_macro",
                         "todo!/unimplemented!/dbg! left in non-test code",
                         in_test,
+                        in_proven_test,
                         false,
+                        true,
                     );
                 }
             }
             if let Some(line) = touched_hit {
                 if matches!(name, "include" | "include_str" | "include_bytes") {
                     let target = rust_include_macro_target(node, source);
-                    if !target
-                        .as_deref()
-                        .is_some_and(|t| route_target_scanned(parsed, path, t, false))
+                    let exempt_r4 = added_hit.is_none()
+                        && target.as_deref().is_some_and(|t| {
+                            is_unchanged_verified_route(parsed, path, t, false, context_root)
+                        });
+                    if !exempt_r4
+                        && !target
+                            .as_deref()
+                            .is_some_and(|t| route_target_scanned(parsed, path, t, false))
                     {
                         if let Some(t) = target.as_deref() {
                             record_route_targets(path, t, false, routed_files, routed_dirs);
@@ -2039,8 +2589,9 @@ pub fn scan_rust_post_image(
                             Some(node),
                             source,
                             line,
-                            in_test,
+                            in_test || in_proven_test,
                             path,
+                            &cur_mod,
                             parsed,
                             &file_scope,
                             ws_macros,
@@ -2058,7 +2609,7 @@ pub fn scan_rust_post_image(
                     }
                 }
             }
-            // S6: scan flat tokens inside the macro's token_tree arguments for hazards and
+            // S6 + R3: scan flat tokens inside the macro's token_tree arguments for hazards and
             // nested macro invocations.
             let mut c = node.walk();
             for ch in node.children(&mut c) {
@@ -2073,7 +2624,9 @@ pub fn scan_rust_post_image(
                         context_root,
                         parsed,
                         in_test,
+                        in_proven_test,
                         path,
+                        &cur_mod,
                         out,
                     );
                 }
@@ -2096,6 +2649,7 @@ pub fn scan_rust_post_image(
         }
 
         // --- Rust hazards on added lines ---
+        let eff_in_test = in_test || in_proven_test;
         if let Some(line) = added_hit {
             match kind {
                 "unsafe_block" => {
@@ -2105,7 +2659,7 @@ pub fn scan_rust_post_image(
                         line,
                         "rust.unsafe",
                         "new unsafe block, fn or impl",
-                        in_test,
+                        eff_in_test,
                         false,
                     );
                 }
@@ -2125,7 +2679,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.unsafe",
                             "new unsafe block, fn or impl",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2139,7 +2693,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.unsafe",
                             "new unsafe block, fn or impl",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2153,7 +2707,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.static_mut",
                             "static mut is shared mutable state without synchronization",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2169,7 +2723,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.unchecked_access",
                             "unchecked access skips a bounds, UTF-8 or validity check",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2187,7 +2741,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.uninit_memory",
                             "uninitialized or zeroed memory may be an invalid value",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2198,7 +2752,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.mem_forget",
                             "mem::forget skips a destructor (leak or lost unlock)",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2221,7 +2775,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.unchecked_access",
                             "unchecked access skips a bounds, UTF-8 or validity check",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     } else if matches!(text, "transmute" | "transmute_copy") {
@@ -2231,7 +2785,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.transmute",
                             "mem::transmute reinterprets bits without a type check",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     } else if text == "assume_init" {
@@ -2241,7 +2795,7 @@ pub fn scan_rust_post_image(
                             line,
                             "rust.uninit_memory",
                             "uninitialized or zeroed memory may be an invalid value",
-                            in_test,
+                            eff_in_test,
                             false,
                         );
                     }
@@ -2250,9 +2804,64 @@ pub fn scan_rust_post_image(
             }
         }
 
-        let mut c = node.walk();
-        for ch in node.children(&mut c) {
-            stack.push((ch, inside_attr));
+        // Propagate R5 `in_proven_test` across sibling `attribute_item` -> item lists, and push
+        // inline `mod <name> { ... }` onto `cur_mod` for R2 glob resolution.
+        if matches!(kind, "source_file" | "declaration_list" | "block") {
+            let mut c = node.walk();
+            let children: Vec<Node<'_>> = node.children(&mut c).collect();
+            let mut pending_attrs: Vec<Node<'_>> = Vec::new();
+            let mut to_push: Vec<(Node<'_>, bool, bool, Vec<String>)> = Vec::new();
+            for ch in children {
+                match ch.kind() {
+                    "line_comment" | "block_comment" => {
+                        to_push.push((ch, inside_attr, in_proven_test, cur_mod.clone()));
+                    }
+                    "attribute_item" => {
+                        pending_attrs.push(ch);
+                        to_push.push((ch, inside_attr, in_proven_test, cur_mod.clone()));
+                    }
+                    _ => {
+                        let is_fn = ch.kind() == "function_item";
+                        let item_proven_test = in_proven_test
+                            || pending_attrs.iter().any(|&a| {
+                                attr_proves_test_only(
+                                    a,
+                                    source,
+                                    is_fn,
+                                    path,
+                                    &cur_mod,
+                                    &file_scope,
+                                    ws_macros,
+                                )
+                            });
+                        pending_attrs.clear();
+                        let child_mod = if ch.kind() == "mod_item"
+                            && ch.child_by_field_name("body").is_some()
+                        {
+                            let mut m = cur_mod.clone();
+                            if let Some(n) = ch.child_by_field_name("name") {
+                                let id = strip_raw_ident(node_text(n, source).trim());
+                                if !id.is_empty() {
+                                    m.push(id.to_string());
+                                }
+                            }
+                            m
+                        } else {
+                            cur_mod.clone()
+                        };
+                        to_push.push((ch, inside_attr, item_proven_test, child_mod));
+                    }
+                }
+            }
+            for item in to_push.into_iter().rev() {
+                stack.push(item);
+            }
+        } else {
+            let mut c = node.walk();
+            let children: Vec<Node<'_>> = node.children(&mut c).collect();
+            for ch in children.into_iter().rev() {
+                stack.push((ch, inside_attr, in_proven_test, cur_mod.clone()));
+            }
         }
     }
     Ok(())
@@ -2271,6 +2880,136 @@ fn is_py_literal_node(node: Node<'_>, source: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// True when a Python `string` node uses a Python 3.14 PEP 750 t-string prefix (`t"`, `rt"`, `tr"`, etc.).
+fn is_py_tstring_node(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "string" {
+        return false;
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        if ch.kind() == "string_start" {
+            let prefix = node_text(ch, source).trim_end_matches(['"', '\'']);
+            return prefix.contains(['t', 'T']);
+        }
+    }
+    false
+}
+
+/// True when a Python `import_statement` or `import_from_statement` imports from a top-level
+/// `tests` package (e.g. `from tests.test_helpers import dump` or `import tests.foo`).
+fn py_imports_from_tests(node: Node<'_>, source: &str) -> bool {
+    match node.kind() {
+        "import_from_statement" => node
+            .child_by_field_name("module_name")
+            .is_some_and(|m| {
+                let t = node_text(m, source).trim();
+                t == "tests" || t.starts_with("tests.")
+            }),
+        "import_statement" => {
+            let mut c = node.walk();
+            let found = node.children(&mut c).any(|ch| {
+                let name_node = if ch.kind() == "aliased_import" {
+                    ch.child_by_field_name("name")
+                } else if ch.kind() == "dotted_name" {
+                    Some(ch)
+                } else {
+                    None
+                };
+                name_node.is_some_and(|m| {
+                    let t = node_text(m, source).trim();
+                    t == "tests" || t.starts_with("tests.")
+                })
+            });
+            found
+        }
+        _ => false,
+    }
+}
+
+/// Scan a complete Python post-image for structural checks (parse errors, NFKC non-ASCII
+/// identifiers, Python 3.14 t-strings) and C2a canary for `gate-diff`.
+pub fn scan_python_structural_for_gate_diff(
+    source: &str,
+    added_lines: &BTreeSet<usize>,
+    path: &str,
+    deadline: &Deadline,
+    out: &mut FindingSink,
+) -> Result<(), ScanTimeout> {
+    let tree = match parse_tree(Lang::Python, source, deadline) {
+        Ok(t) => t,
+        Err(ParseAbort::TooLarge) => {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "input_too_large",
+                "post-image exceeds 2 MiB tree-sitter parse cap",
+            ));
+            return Ok(());
+        }
+        Err(ParseAbort::Timeout) => return Err(ScanTimeout),
+        Err(ParseAbort::Failed) => {
+            out.push(Finding::abstain(
+                path,
+                0,
+                "parse_error",
+                "tree-sitter failed to parse Python post-image",
+            ));
+            return Ok(());
+        }
+    };
+    if check_parse_errors(&tree, added_lines, path, out) {
+        return Ok(());
+    }
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if kind == "comment" {
+            if let Some(line) = first_overlap(node, added_lines) {
+                if node_text(node, source).contains("CORPUS_CANARY_PY") {
+                    out.push(Finding::advisory(
+                        path,
+                        line,
+                        "corpus_canary_py",
+                        "C2a corpus scan canary",
+                    ));
+                }
+            }
+            continue;
+        }
+        if matches!(
+            kind,
+            "string_content" | "string_start" | "string_end" | "escape_sequence"
+        ) {
+            continue;
+        }
+        if let Some(line) = first_overlap(node, added_lines) {
+            if kind == "string" && is_py_tstring_node(node, source) {
+                out.push(Finding::abstain(
+                    path,
+                    line,
+                    "parse_error",
+                    "Python 3.14 t-string literal requires Python 3.14 semantics (S4)",
+                ));
+            } else if kind == "identifier" {
+                let text = node_text(node, source);
+                if !text.is_ascii() {
+                    out.push(Finding::abstain(
+                        path,
+                        line,
+                        "python_non_ascii_code",
+                        "non-ASCII identifier in Python code (NFKC normalization)",
+                    ));
+                }
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    Ok(())
 }
 
 /// Scan a complete Python post-image with tree-sitter.
@@ -2336,6 +3075,14 @@ pub fn scan_python_post_image(
 
         if let Some(line) = first_overlap(node, added_lines) {
             match kind {
+                "string" if is_py_tstring_node(node, source) => {
+                    out.push(Finding::abstain(
+                        path,
+                        line,
+                        "parse_error",
+                        "Python 3.14 t-string literal requires Python 3.14 semantics (S4)",
+                    ));
+                }
                 "identifier" => {
                     let text = node_text(node, source);
                     if !text.is_ascii() {
@@ -2606,6 +3353,14 @@ pub fn scan_python_post_image(
                     }
                 }
                 "import_statement" | "import_from_statement" => {
+                    if !in_test && py_imports_from_tests(node, source) {
+                        out.push(Finding::abstain(
+                            path,
+                            line,
+                            "test_path_hit",
+                            "production Python file imports from tests/ module (D1)",
+                        ));
+                    }
                     let sq = squash_ws(node_text(node, source));
                     if sq == "importpdb"
                         || sq == "importipdb"
@@ -2637,4 +3392,323 @@ pub fn scan_python_post_image(
         }
     }
     Ok(())
+}
+
+/// True when a Python AST expression node is a pure non-interpolated string literal
+/// (no f-string / t-string interpolation).
+fn is_plain_py_string_literal(node: Node<'_>, source: &str) -> bool {
+    match node.kind() {
+        "string" => {
+            if is_py_tstring_node(node, source) {
+                return false;
+            }
+            let mut c = node.walk();
+            let has_interp = node.children(&mut c).any(|ch| ch.kind() == "interpolation");
+            !has_interp
+        }
+        "concatenated_string" => {
+            let mut c = node.walk();
+            let all_plain = node
+                .children(&mut c)
+                .filter(|ch| ch.is_named() && ch.kind() != "comment")
+                .all(|ch| is_plain_py_string_literal(ch, source));
+            all_plain
+        }
+        _ => false,
+    }
+}
+
+/// R23 (narrowing R16): True when a Python file contains any code-loading sink that is an
+/// unresolved route (or a literal route naming `target_base`), or cannot be parsed cleanly.
+///
+/// Plain data reads (`open`, `io.open`, `builtins.open`, `pathlib` reads) are NOT routes
+/// whatever their arguments. Only code-loading sinks count:
+/// - non-literal arguments (or literal arguments naming `target_base`) to `exec`, `eval`,
+///   `compile`, `runpy.*`, `importlib.*`, `__import__`, `zipimport.*`, `pkgutil.*`,
+///   `pickle.load`/`pickle.loads`/`_pickle.load`/`_pickle.loads`/`pickle.Unpickler`,
+///   `marshal.load`/`marshal.loads`;
+/// - any `sys.path` mutation;
+/// - `yaml.unsafe_load`/`yaml.unsafe_load_all`, or `yaml.load`/`yaml.load_all` without an
+///   explicit safe loader (`SafeLoader`, `CSafeLoader`, `BaseLoader`, `CBaseLoader`).
+pub fn python_file_has_code_loading_route(
+    source: &str,
+    target_base: &str,
+    deadline: &Deadline,
+) -> bool {
+    let Ok(tree) = parse_tree(Lang::Python, source, deadline) else {
+        return true;
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return true;
+    }
+
+    let mut dynamic_aliases: HashSet<String> = HashSet::new();
+    let mut sys_aliases: HashSet<String> = HashSet::from(["sys".to_string()]);
+    let mut builtins_aliases: HashSet<String> = HashSet::from(["builtins".to_string()]);
+    let mut mod_aliases: HashSet<String> = HashSet::from([
+        "runpy".to_string(),
+        "importlib".to_string(),
+        "zipimport".to_string(),
+        "pkgutil".to_string(),
+    ]);
+    let mut pickle_mod_aliases: HashSet<String> =
+        HashSet::from(["pickle".to_string(), "_pickle".to_string(), "marshal".to_string()]);
+    let mut pickle_fn_aliases: HashSet<String> = HashSet::new();
+    let mut yaml_mod_aliases: HashSet<String> = HashSet::from(["yaml".to_string()]);
+    let mut yaml_load_aliases: HashSet<String> = HashSet::new();
+    let mut yaml_unsafe_aliases: HashSet<String> = HashSet::new();
+
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "comment" | "string" => continue,
+            "import_statement" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "aliased_import" {
+                        let name = ch
+                            .child_by_field_name("name")
+                            .map(|n| node_text(n, source).trim())
+                            .unwrap_or("");
+                        let alias = ch
+                            .child_by_field_name("alias")
+                            .map(|n| node_text(n, source).trim())
+                            .unwrap_or("");
+                        if alias.is_empty() {
+                            continue;
+                        }
+                        let top = name.split('.').next().unwrap_or("");
+                        if name == "sys" {
+                            sys_aliases.insert(alias.to_string());
+                        } else if name == "builtins" {
+                            builtins_aliases.insert(alias.to_string());
+                        } else if matches!(top, "runpy" | "importlib" | "zipimport" | "pkgutil") {
+                            mod_aliases.insert(alias.to_string());
+                        } else if matches!(top, "pickle" | "_pickle" | "marshal") {
+                            pickle_mod_aliases.insert(alias.to_string());
+                        } else if top == "yaml" {
+                            yaml_mod_aliases.insert(alias.to_string());
+                        }
+                    }
+                }
+            }
+            "import_from_statement" => {
+                let mod_name = node
+                    .child_by_field_name("module_name")
+                    .map(|n| node_text(n, source).trim())
+                    .unwrap_or("");
+                let top = mod_name.split('.').next().unwrap_or("");
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    let (orig, local) = if ch.kind() == "dotted_name"
+                        && Some(ch) != node.child_by_field_name("module_name")
+                    {
+                        let id = node_text(ch, source).trim();
+                        (id, id)
+                    } else if ch.kind() == "aliased_import" {
+                        let n = ch
+                            .child_by_field_name("name")
+                            .map(|x| node_text(x, source).trim())
+                            .unwrap_or("");
+                        let a = ch
+                            .child_by_field_name("alias")
+                            .map(|x| node_text(x, source).trim())
+                            .unwrap_or("");
+                        (n, a)
+                    } else {
+                        continue;
+                    };
+                    if local.is_empty() {
+                        continue;
+                    }
+                    if matches!(top, "runpy" | "importlib" | "zipimport" | "pkgutil")
+                        || (top == "builtins"
+                            && matches!(orig, "exec" | "eval" | "compile" | "__import__"))
+                    {
+                        dynamic_aliases.insert(local.to_string());
+                    } else if matches!(top, "pickle" | "_pickle" | "marshal")
+                        && matches!(orig, "load" | "loads" | "Unpickler")
+                    {
+                        pickle_fn_aliases.insert(local.to_string());
+                    } else if top == "yaml" {
+                        if matches!(orig, "load" | "load_all") {
+                            yaml_load_aliases.insert(local.to_string());
+                        } else if matches!(orig, "unsafe_load" | "unsafe_load_all") {
+                            yaml_unsafe_aliases.insert(local.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+
+    let yaml_has_safe_loader = |arg_exprs: &[Node<'_>], source: &str| -> bool {
+        let is_safe_loader_expr = |val: Node<'_>| -> bool {
+            let v = squash_ws(node_text(val, source));
+            let last = v.rsplit('.').next().unwrap_or(&v);
+            matches!(last, "SafeLoader" | "CSafeLoader" | "BaseLoader" | "CBaseLoader")
+        };
+        for a in arg_exprs {
+            if a.kind() == "keyword_argument" {
+                let kname = a
+                    .child_by_field_name("name")
+                    .map(|n| node_text(n, source))
+                    .unwrap_or("");
+                if kname == "Loader" {
+                    return a
+                        .child_by_field_name("value")
+                        .is_some_and(is_safe_loader_expr);
+                }
+            }
+        }
+        // Positional 2nd argument is `Loader`.
+        let pos: Vec<Node<'_>> = arg_exprs
+            .iter()
+            .copied()
+            .filter(|a| a.kind() != "keyword_argument")
+            .collect();
+        pos.get(1).copied().is_some_and(is_safe_loader_expr)
+    };
+
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if matches!(
+            kind,
+            "comment" | "string_content" | "string_start" | "string_end" | "escape_sequence"
+        ) {
+            continue;
+        }
+        if matches!(kind, "assignment" | "augmented_assignment") {
+            if let Some(lhs) = node.child_by_field_name("left") {
+                let lhs_sq = squash_ws(node_text(lhs, source));
+                if sys_aliases.iter().any(|s| {
+                    lhs_sq == format!("{s}.path") || lhs_sq.starts_with(&format!("{s}.path["))
+                }) {
+                    return true;
+                }
+            }
+        }
+        if kind == "call" {
+            if let Some(func) = node.child_by_field_name("function") {
+                let f_sq = squash_ws(node_text(func, source));
+                if sys_aliases
+                    .iter()
+                    .any(|s| f_sq.starts_with(&format!("{s}.path.")))
+                {
+                    return true;
+                }
+                let is_yaml_unsafe = yaml_unsafe_aliases.contains(&f_sq)
+                    || yaml_mod_aliases.iter().any(|y| {
+                        f_sq == format!("{y}.unsafe_load") || f_sq == format!("{y}.unsafe_load_all")
+                    });
+                if is_yaml_unsafe {
+                    return true;
+                }
+                let is_yaml_load = yaml_load_aliases.contains(&f_sq)
+                    || yaml_mod_aliases.iter().any(|y| {
+                        f_sq == format!("{y}.load") || f_sq == format!("{y}.load_all")
+                    });
+                if is_yaml_load {
+                    if let Some(args_node) = node.child_by_field_name("arguments") {
+                        let mut ac = args_node.walk();
+                        let arg_exprs: Vec<Node<'_>> = args_node
+                            .children(&mut ac)
+                            .filter(|ch| ch.is_named() && ch.kind() != "comment")
+                            .collect();
+                        if !yaml_has_safe_loader(&arg_exprs, source) {
+                            return true;
+                        }
+                    } else {
+                        return true;
+                    }
+                    continue;
+                }
+                let is_pickle_or_marshal = pickle_fn_aliases.contains(&f_sq)
+                    || pickle_mod_aliases.iter().any(|m| {
+                        f_sq == format!("{m}.load")
+                            || f_sq == format!("{m}.loads")
+                            || f_sq == format!("{m}.Unpickler")
+                    });
+                let is_builtin_code_sink = matches!(
+                    f_sq.as_str(),
+                    "exec" | "eval" | "compile" | "__import__"
+                ) || builtins_aliases.iter().any(|b| {
+                    f_sq == format!("{b}.exec")
+                        || f_sq == format!("{b}.eval")
+                        || f_sq == format!("{b}.compile")
+                        || f_sq == format!("{b}.__import__")
+                });
+                let is_route_call = is_builtin_code_sink
+                    || is_pickle_or_marshal
+                    || dynamic_aliases.contains(&f_sq)
+                    || mod_aliases
+                        .iter()
+                        .any(|m| f_sq.starts_with(&format!("{m}.")));
+                if is_route_call {
+                    if let Some(args_node) = node.child_by_field_name("arguments") {
+                        let mut ac = args_node.walk();
+                        let arg_exprs: Vec<Node<'_>> = args_node
+                            .children(&mut ac)
+                            .filter(|ch| ch.is_named() && ch.kind() != "comment")
+                            .collect();
+                        if arg_exprs.is_empty() {
+                            return true;
+                        }
+                        let first = arg_exprs[0];
+                        if first.kind() == "keyword_argument" {
+                            for a in &arg_exprs {
+                                if a.kind() == "keyword_argument" {
+                                    let kname = a
+                                        .child_by_field_name("name")
+                                        .map(|n| node_text(n, source))
+                                        .unwrap_or("");
+                                    if matches!(
+                                        kname,
+                                        "file"
+                                            | "path"
+                                            | "filename"
+                                            | "name"
+                                            | "source"
+                                            | "module"
+                                            | "path_name"
+                                            | "location"
+                                    ) {
+                                        if let Some(v) = a.child_by_field_name("value") {
+                                            if !is_plain_py_string_literal(v, source)
+                                                || (!target_base.is_empty()
+                                                    && node_text(v, source).contains(target_base))
+                                            {
+                                                return true;
+                                            }
+                                        } else {
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !is_plain_py_string_literal(first, source)
+                            || (!target_base.is_empty()
+                                && node_text(first, source).contains(target_base))
+                        {
+                            return true;
+                        }
+                    } else {
+                        return true;
+                    }
+                }
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    false
 }
