@@ -27,8 +27,9 @@ pub const SCRY_FAULT_LINES_FORMAT: &str = "scry-fault-lines/1";
 /// Hard upper bound on rendered/emitted fault-lines to prevent rendering/DOM DoS (P4-T4).
 pub const MAX_FAULT_LINES: usize = 64;
 
-/// Maximum byte length of a trimmed `@aspect` line passed to `marain::decode_aspect_line` (T3).
-/// Any longer string bypasses the decoder and falls back to [`AspectKey::Raw`].
+/// Maximum raw UTF-8 byte length of an `@aspect` string passed to `marain::decode_aspect_line` (T3).
+/// Checked on the untrimmed input before trimming; any longer string bypasses the decoder and
+/// falls back to [`AspectKey::Raw`] (with trimmed raw payload).
 pub const MAX_ASPECT_DECODE_BYTES: usize = marain::limits::MAX_ASPECT_COMPACT_BYTES;
 
 /// Semantic grouping key for an `@aspect` digest string.
@@ -99,22 +100,37 @@ impl Ord for AspectKey {
     }
 }
 
-/// Decode an `@aspect` digest string into a value-comparable [`AspectKey`].
-///
-/// - Trims leading/trailing whitespace.
-/// - Caps input length at [`MAX_ASPECT_DECODE_BYTES`] before invoking the decoder (T3);
-///   over-cap strings fall back to [`AspectKey::Raw`].
-/// - Accepts both v0.3 and Marain-1 `@aspect` lines via [`marain::decode_aspect_line`] (T4).
-/// - Falls back to [`AspectKey::Raw`] when decoding fails (T2); decoded and raw keys
-///   never compare equal.
-pub fn aspect_key(s: &str) -> AspectKey {
+fn aspect_key_with_decoder<F, E>(s: &str, decode: F) -> AspectKey
+where
+    F: FnOnce(&str) -> Result<marain::AspectDigest, E>,
+{
     let trimmed = s.trim();
-    if trimmed.len() <= MAX_ASPECT_DECODE_BYTES {
-        if let Ok(digest) = marain::decode_aspect_line(trimmed) {
+    if s.len() <= MAX_ASPECT_DECODE_BYTES {
+        if let Ok(digest) = decode(trimmed) {
             return AspectKey::Decoded(digest);
         }
     }
     AspectKey::Raw(trimmed.to_string())
+}
+
+/// Decode an `@aspect` digest string into a value-comparable [`AspectKey`].
+///
+/// - Caps raw untrimmed input length at [`MAX_ASPECT_DECODE_BYTES`] before trimming or
+///   invoking the decoder (T3); over-cap strings never reach `marain` and fall back to
+///   [`AspectKey::Raw`] (trimmed).
+/// - Accepts both v0.3 and Marain-1 `@aspect` lines via [`marain::decode_aspect_line`] (T4).
+/// - Falls back to [`AspectKey::Raw`] when decoding fails (T2); decoded and raw keys
+///   never compare equal.
+pub fn aspect_key(s: &str) -> AspectKey {
+    aspect_key_with_decoder(s, |trimmed| {
+        assert!(
+            s.len() <= MAX_ASPECT_DECODE_BYTES && trimmed.len() <= MAX_ASPECT_DECODE_BYTES,
+            "over-cap aspect string (raw {} bytes, trimmed {} bytes > {MAX_ASPECT_DECODE_BYTES}) must not reach marain::decode_aspect_line",
+            s.len(),
+            trimmed.len()
+        );
+        marain::decode_aspect_line(trimmed)
+    })
 }
 
 /// Amber fracture color for rising-strain precursor `fault`-lines (distinct from broken `glamour`).
@@ -429,6 +445,7 @@ fn parse_single_strain_record(obj: &serde_json::Map<String, Value>, idx: usize) 
             match v {
                 Value::Null => {}
                 Value::String(s) => {
+                    crate::validate_safe_label(s, &format!("record[{idx}].{key}"))?;
                     let trimmed = s.trim();
                     if trimmed.is_empty() {
                         return Err(format!(
@@ -436,7 +453,7 @@ fn parse_single_strain_record(obj: &serde_json::Map<String, Value>, idx: usize) 
                         ));
                     }
                     if explicit_aspect.is_none() {
-                        explicit_aspect = Some(trimmed.to_string());
+                        explicit_aspect = Some(s.clone());
                     }
                 }
                 other => {
@@ -603,9 +620,23 @@ pub fn build_fault_line_overlay(
         strain: f64,
         trend: StrainTrend,
         severity: SeverityKind,
-        file: Option<String>,
-        symbol: Option<String>,
         tremors: Vec<TremorSummary>,
+        tremor_index: HashMap<(&'a str, Option<&'a str>), usize>,
+    }
+
+    impl<'a> GroupedRecord<'a> {
+        fn merge_tremors(&mut self, tremors: &'a [TremorSummary]) {
+            for t in tremors {
+                let key = (t.kind.as_str(), t.summary.as_deref());
+                if let Some(&pos) = self.tremor_index.get(&key) {
+                    self.tremors[pos].count = self.tremors[pos].count.saturating_add(t.count);
+                } else {
+                    let pos = self.tremors.len();
+                    self.tremor_index.insert(key, pos);
+                    self.tremors.push(t.clone());
+                }
+            }
+        }
     }
 
     let mut group_index: HashMap<AspectKey, usize> = HashMap::with_capacity(records.len());
@@ -614,7 +645,7 @@ pub fn build_fault_line_overlay(
     for rec in records {
         let key = aspect_key(&rec.aspect_digest);
         let rec_strain = sanitize_strain(rec.strain);
-        if let Some(&idx) = group_index.get(&key) {
+        let grp = if let Some(&idx) = group_index.get(&key) {
             let grp = &mut grouped[idx];
             let rep_strain = sanitize_strain(grp.representative.strain);
             let rec_beats_rep = rec
@@ -630,19 +661,6 @@ pub fn build_fault_line_overlay(
                 .is_gt();
             if rec_beats_rep {
                 grp.representative = rec;
-                if rec.file.is_some() {
-                    grp.file = rec.file.clone();
-                }
-                if rec.symbol.is_some() {
-                    grp.symbol = rec.symbol.clone();
-                }
-            } else {
-                if grp.file.is_none() && rec.file.is_some() {
-                    grp.file = rec.file.clone();
-                }
-                if grp.symbol.is_none() && rec.symbol.is_some() {
-                    grp.symbol = rec.symbol.clone();
-                }
             }
             if rec.severity.sort_priority() > grp.severity.sort_priority() {
                 grp.severity = rec.severity;
@@ -653,17 +671,7 @@ pub fn build_fault_line_overlay(
             if rec_strain > grp.strain {
                 grp.strain = rec_strain;
             }
-            for t in &rec.tremors {
-                if let Some(existing) = grp
-                    .tremors
-                    .iter_mut()
-                    .find(|e| e.kind == t.kind && e.summary == t.summary)
-                {
-                    existing.count = existing.count.saturating_add(t.count);
-                } else {
-                    grp.tremors.push(t.clone());
-                }
-            }
+            grp
         } else {
             let idx = grouped.len();
             group_index.insert(key.clone(), idx);
@@ -673,11 +681,12 @@ pub fn build_fault_line_overlay(
                 strain: rec_strain,
                 trend: rec.trend,
                 severity: rec.severity,
-                file: rec.file.clone(),
-                symbol: rec.symbol.clone(),
-                tremors: rec.tremors.clone(),
+                tremors: Vec::new(),
+                tremor_index: HashMap::new(),
             });
-        }
+            &mut grouped[idx]
+        };
+        grp.merge_tremors(&rec.tremors);
     }
 
     grouped.sort_by(|a, b| {
@@ -746,8 +755,8 @@ pub fn build_fault_line_overlay(
             id: format!("fault-{:02}-{}", idx + 1, rec.module),
             aspect_digest: rec.aspect_digest.clone(),
             module: rec.module.clone(),
-            file: grp.file,
-            symbol: grp.symbol,
+            file: rec.file.clone(),
+            symbol: rec.symbol.clone(),
             strain,
             trend: grp.trend,
             severity: grp.severity,
@@ -1030,4 +1039,61 @@ pub fn digest_fault_lines_json(raw: &str) -> Result<Value, String> {
 pub fn digest_fault_lines_pretty(raw: &str) -> Result<String, String> {
     let v = digest_fault_lines_json(raw)?;
     Ok(serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{aspect_key_with_decoder, AspectKey, MAX_ASPECT_DECODE_BYTES};
+
+    #[test]
+    fn t3_over_cap_input_never_reaches_marain_decoder() {
+        let x_len = |target: usize| -> String {
+            let payload = "x".repeat(target - 32);
+            let s = format!("@aspect sig=[{payload}] taint=[] motif=[]");
+            assert_eq!(s.len(), target);
+            s
+        };
+
+        // At and just below the cap (149, 150 raw bytes), the decoder is invoked and succeeds.
+        for len in [MAX_ASPECT_DECODE_BYTES - 1, MAX_ASPECT_DECODE_BYTES] {
+            let input = x_len(len);
+            let mut calls = 0usize;
+            let key = aspect_key_with_decoder(&input, |trimmed| {
+                calls += 1;
+                assert!(trimmed.len() <= MAX_ASPECT_DECODE_BYTES);
+                marain::decode_aspect_line(trimmed)
+            });
+            assert_eq!(calls, 1, "input of {len} bytes must reach decoder");
+            assert!(matches!(key, AspectKey::Decoded(_)));
+        }
+
+        // Over-cap inputs (both unpadded and whitespace-padded) must never invoke the decoder.
+        let a = "@aspect sig=[a] taint=[] motif=[]";
+        let b = "@aspect [a] [] []";
+        let c = "@aspect sig=[fn:a] taint=[guard] motif=[01234567]";
+        let over_cap_cases = [
+            ("unpadded 151 bytes", x_len(MAX_ASPECT_DECODE_BYTES + 1)),
+            ("118 spaces + A (151 bytes)", format!("{}{a}", " ".repeat(118))),
+            (
+                "spaces + C (151 bytes)",
+                format!("{}{c}", " ".repeat(151 - c.len())),
+            ),
+            ("B + 134 spaces (151 bytes)", format!("{b}{}", " ".repeat(134))),
+            ("45 U+2003 + B (152 bytes)", format!("{}{b}", "\u{2003}".repeat(45))),
+            ("1 MiB hostile", format!("@aspect [{}] [] []", "x".repeat(1_048_576))),
+        ];
+        for (label, input) in over_cap_cases {
+            assert!(
+                input.len() > MAX_ASPECT_DECODE_BYTES,
+                "{label}: test vector must exceed MAX_ASPECT_DECODE_BYTES"
+            );
+            let mut calls = 0usize;
+            let key = aspect_key_with_decoder(&input, |_trimmed| -> Result<marain::AspectDigest, ()> {
+                calls += 1;
+                panic!("{label}: over-cap input ({} raw bytes) must never reach decoder", input.len());
+            });
+            assert_eq!(calls, 0, "{label}: decoder must not be called");
+            assert_eq!(key, AspectKey::Raw(input.trim().to_string()), "{label}");
+        }
+    }
 }

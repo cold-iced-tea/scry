@@ -481,3 +481,308 @@ fn t4_mixed_version_v03_and_marain1_group_into_single_fault_line() {
     assert_eq!(dom["truncated_count"], 0);
     assert_eq!(dom["capped"], false);
 }
+
+/// M1 regression: a merged fault line must copy module, file, and symbol together
+/// from the single winning representative record rather than splicing missing fields
+/// from a lower-ranked record.
+#[test]
+fn m1_merged_line_copies_location_from_representative_only() {
+    let rec_high = json!({
+        "aspect_digest": "@aspect [a] [] []",
+        "module": "m",
+        "trend": "steady",
+        "strain": 0.7,
+        "file": "m/lib.rs",
+        "tremors": ["x", "x"]
+    });
+    let rec_low = json!({
+        "aspect_digest": "@aspect sig=[a] taint=[] motif=[]",
+        "module": "n",
+        "trend": "steady",
+        "strain": 0.2,
+        "symbol": "n::foo",
+        "tremors": ["x"]
+    });
+
+    for (label, records) in [
+        ("forward", vec![rec_high.clone(), rec_low.clone()]),
+        ("reversed", vec![rec_low, rec_high]),
+    ] {
+        let payload = json!({
+            "format": "leyline-strain/1",
+            "records": records,
+        })
+        .to_string();
+        let dom = digest_fault_lines_json(&payload).expect("digest fixture");
+        let lines = dom["fault_lines"].as_array().expect("fault_lines array");
+        assert_eq!(lines.len(), 1, "{label}: expected one merged fault line");
+        let fl = &lines[0];
+        assert_eq!(fl["module"], "m", "{label}: representative module");
+        assert_eq!(fl["file"], "m/lib.rs", "{label}: representative file");
+        assert!(
+            fl["symbol"].is_null(),
+            "{label}: symbol must stay null when representative has none, got {}",
+            fl["symbol"]
+        );
+    }
+
+    // Also check the converse: when a higher-ranked record arrives second with
+    // `file: None` and `symbol: Some(...)`, it must not inherit `file` from the earlier loser.
+    let records = vec![
+        StrainRecord {
+            aspect_digest: "@aspect [a] [] []".into(),
+            module: "loser".into(),
+            file: Some("loser/lib.rs".into()),
+            symbol: None,
+            strain: 0.2,
+            trend: StrainTrend::Steady,
+            severity: SeverityKind::FaultPrecursor,
+            tremors: vec![],
+        },
+        StrainRecord {
+            aspect_digest: "@aspect sig=[a] taint=[] motif=[]".into(),
+            module: "winner".into(),
+            file: None,
+            symbol: Some("winner::entry".into()),
+            strain: 0.8,
+            trend: StrainTrend::Rising,
+            severity: SeverityKind::FaultPrecursor,
+            tremors: vec![],
+        },
+    ];
+    let overlay = build_fault_line_overlay(&records, None, MAX_FAULT_LINES);
+    assert_eq!(overlay.fault_lines.len(), 1);
+    let fl = &overlay.fault_lines[0];
+    assert_eq!(fl.module, "winner");
+    assert_eq!(fl.file, None);
+    assert_eq!(fl.symbol.as_deref(), Some("winner::entry"));
+}
+
+/// M2 regression: merging many distinct tremors into one fault line must be indexed
+/// by `(kind, summary)` (non-quadratic) while preserving first-seen order.
+#[test]
+fn m2_tremor_merge_is_indexed_and_preserves_first_seen_order() {
+    let n: usize = 15_000;
+    let records: Vec<StrainRecord> = (0..n)
+        .map(|i| StrainRecord {
+            aspect_digest: "@aspect [a] [] []".into(),
+            module: "m".into(),
+            file: Some("m/lib.rs".into()),
+            symbol: None,
+            strain: 0.5,
+            trend: StrainTrend::Steady,
+            severity: SeverityKind::FaultPrecursor,
+            tremors: vec![TremorSummary {
+                kind: format!("tremor_{i}"),
+                count: 1,
+                summary: (i % 2 == 0).then(|| format!("detail_{i}")),
+            }],
+        })
+        .collect();
+
+    let start = std::time::Instant::now();
+    let overlay = build_fault_line_overlay(&records, None, MAX_FAULT_LINES);
+    let elapsed = start.elapsed();
+
+    assert_eq!(overlay.fault_lines.len(), 1);
+    let tremors = &overlay.fault_lines[0].tremors;
+    assert_eq!(tremors.len(), n);
+    assert_eq!(tremors[0].kind, "tremor_0");
+    assert_eq!(tremors[0].summary.as_deref(), Some("detail_0"));
+    assert_eq!(tremors[1].kind, "tremor_1");
+    assert_eq!(tremors[1].summary, None);
+    assert_eq!(tremors[n - 1].kind, format!("tremor_{}", n - 1));
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "merging {n} distinct tremors took {elapsed:?} (expected indexed O(n) merge < 500ms)"
+    );
+}
+
+/// Low regression: duplicate tremors within the first record must aggregate the same way
+/// as subsequent records, so merged tremor counts do not depend on record order.
+#[test]
+fn low_duplicate_tremors_order_independent() {
+    let rec_dup_first = json!({
+        "aspect_digest": "@aspect [a] [] []",
+        "module": "m",
+        "trend": "steady",
+        "strain": 0.7,
+        "file": "m/lib.rs",
+        "tremors": ["x", "x"]
+    });
+    let rec_single = json!({
+        "aspect_digest": "@aspect sig=[a] taint=[] motif=[]",
+        "module": "n",
+        "trend": "steady",
+        "strain": 0.2,
+        "symbol": "n::foo",
+        "tremors": ["x"]
+    });
+
+    for (label, records) in [
+        ("forward", vec![rec_dup_first.clone(), rec_single.clone()]),
+        ("reversed", vec![rec_single, rec_dup_first]),
+    ] {
+        let payload = json!({
+            "format": "leyline-strain/1",
+            "records": records,
+        })
+        .to_string();
+        let dom = digest_fault_lines_json(&payload).expect("digest fixture");
+        let tremors = dom["fault_lines"][0]["tremors"]
+            .as_array()
+            .expect("tremors array");
+        assert_eq!(
+            tremors.len(),
+            1,
+            "{label}: duplicate tremors should aggregate into one entry, got {tremors:?}"
+        );
+        assert_eq!(tremors[0]["kind"], "x", "{label}");
+        assert_eq!(tremors[0]["count"], 3, "{label}");
+        assert!(tremors[0]["summary"].is_null(), "{label}");
+    }
+
+    // Single record with duplicate tremors and saturating count addition.
+    let single = vec![StrainRecord {
+        aspect_digest: "@aspect [a] [] []".into(),
+        module: "m".into(),
+        file: None,
+        symbol: None,
+        strain: 0.5,
+        trend: StrainTrend::Steady,
+        severity: SeverityKind::FaultPrecursor,
+        tremors: vec![
+            TremorSummary {
+                kind: "x".into(),
+                count: u64::MAX,
+                summary: None,
+            },
+            TremorSummary {
+                kind: "x".into(),
+                count: 5,
+                summary: None,
+            },
+        ],
+    }];
+    let overlay = build_fault_line_overlay(&single, None, MAX_FAULT_LINES);
+    assert_eq!(overlay.fault_lines.len(), 1);
+    assert_eq!(overlay.fault_lines[0].tremors.len(), 1);
+    assert_eq!(overlay.fault_lines[0].tremors[0].count, u64::MAX);
+}
+
+/// Decode-cap parity regression (Summonr PR 172 H2): the byte cap must be enforced on
+/// the raw untrimmed `s.len()`, before trimming. Anything over 150 raw bytes stays Raw
+/// (with trimmed raw payload), matching Summonr on all four of Bob's mismatch vectors.
+#[test]
+fn parity_decode_cap_enforced_on_raw_len_before_trim() {
+    let a = "@aspect sig=[a] taint=[] motif=[]";
+    let b = "@aspect [a] [] []";
+    let c = "@aspect sig=[fn:a] taint=[guard] motif=[01234567]";
+    assert_eq!(a.len(), 33);
+    assert_eq!(b.len(), 17);
+    assert_eq!(c.len(), 49);
+
+    let decoded_a = aspect_key(a);
+    let decoded_b = aspect_key(b);
+    let decoded_c = aspect_key(c);
+    assert!(matches!(decoded_a, AspectKey::Decoded(_)));
+    assert_eq!(decoded_a, decoded_b);
+    assert!(matches!(decoded_c, AspectKey::Decoded(_)));
+
+    // Padded up to 149 or 150 raw bytes still decodes.
+    let a_pad_149 = format!("{}{a}", " ".repeat(149 - a.len()));
+    let a_pad_150 = format!("{}{a}", " ".repeat(150 - a.len()));
+    let b_pad_149 = format!("{b}{}", " ".repeat(149 - b.len()));
+    let b_pad_150 = format!("{b}{}", " ".repeat(150 - b.len()));
+    assert_eq!(a_pad_149.len(), 149);
+    assert_eq!(a_pad_150.len(), 150);
+    assert_eq!(b_pad_149.len(), 149);
+    assert_eq!(b_pad_150.len(), 150);
+    assert_eq!(aspect_key(&a_pad_149), decoded_a);
+    assert_eq!(aspect_key(&a_pad_150), decoded_a);
+    assert_eq!(aspect_key(&b_pad_149), decoded_b);
+    assert_eq!(aspect_key(&b_pad_150), decoded_b);
+
+    // Bob's four parity vectors (> 150 raw bytes, <= 150 trimmed bytes): all must stay Raw(trimmed).
+    let vec1 = format!("{}{a}", " ".repeat(118));
+    assert_eq!(vec1.len(), 151);
+    let vec2 = format!("{}{c}", " ".repeat(151 - c.len()));
+    assert_eq!(vec2.len(), 151);
+    let vec3 = format!("{b}{}", " ".repeat(134));
+    assert_eq!(vec3.len(), 151);
+    let vec4 = format!("{}{b}", "\u{2003}".repeat(45));
+    assert_eq!(vec4.len(), 152);
+
+    assert_eq!(aspect_key(&vec1), AspectKey::Raw(a.to_string()));
+    assert_eq!(aspect_key(&vec2), AspectKey::Raw(c.to_string()));
+    assert_eq!(aspect_key(&vec3), AspectKey::Raw(b.to_string()));
+    assert_eq!(aspect_key(&vec4), AspectKey::Raw(b.to_string()));
+
+    // None of the four over-cap padded vectors may group with the decoded surface.
+    assert_ne!(aspect_key(&vec1), decoded_a);
+    assert_ne!(aspect_key(&vec2), decoded_c);
+    assert_ne!(aspect_key(&vec3), decoded_a);
+    assert_ne!(aspect_key(&vec4), decoded_a);
+
+    // End-to-end JSON digest must also keep over-cap padded digest separate from decoded A.
+    let payload = json!({
+        "format": "leyline-strain/1",
+        "records": [
+            {
+                "aspect_digest": a,
+                "module": "m",
+                "strain": 0.6,
+                "trend": "steady"
+            },
+            {
+                "aspect_digest": vec3,
+                "module": "n",
+                "strain": 0.4,
+                "trend": "steady"
+            }
+        ]
+    })
+    .to_string();
+    let dom = digest_fault_lines_json(&payload).expect("digest padded vector");
+    assert_eq!(
+        dom["rendered_count"], 2,
+        "over-cap padded B must not merge with decoded A through JSON digest"
+    );
+}
+
+/// Control-character refusal regression (Summonr PR 172 M1): digests containing any
+/// control character (including NUL, TAB, LF, CR, ESC) must be refused on ingestion
+/// rather than stripped into a valid digest, and `B + NUL` stays Raw at `aspect_key`.
+#[test]
+fn parity_control_char_digest_refused_not_stripped() {
+    let b = "@aspect [a] [] []";
+    let b_nul = format!("{b}\u{0000}");
+    assert_eq!(aspect_key(&b_nul), AspectKey::Raw(b_nul.clone()));
+    assert_ne!(aspect_key(&b_nul), aspect_key(b));
+
+    for (label, bad_digest) in [
+        ("trailing NUL", format!("{b}\u{0000}")),
+        ("leading TAB + trailing LF", format!("\t{b}\n")),
+        ("trailing CR", format!("{b}\r")),
+        ("embedded ESC", format!("{b}\x1b[31m")),
+    ] {
+        let payload = json!({
+            "format": "leyline-strain/1",
+            "records": [
+                {
+                    "aspect_digest": bad_digest,
+                    "module": "m",
+                    "strain": 0.5,
+                    "trend": "steady"
+                }
+            ]
+        })
+        .to_string();
+        let err = digest_fault_lines_json(&payload)
+            .expect_err(&format!("{label}: digest with control char must be refused"));
+        assert!(
+            err.contains("control"),
+            "{label}: error should mention control character, got: {err}"
+        );
+    }
+}
