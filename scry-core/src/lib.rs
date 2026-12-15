@@ -74,11 +74,11 @@ pub use egraph::{
     MAX_SEMANTIC_ATOMS_CEILING, MAX_TERM_DEPTH,
 };
 pub use fault_lines::{
-    append_fault_lines_to_orbit_scene, append_fault_lines_to_scene, build_fault_line_overlay,
-    digest_fault_lines_json, digest_fault_lines_pretty, parse_leyline_strain_json,
-    validate_strain_score, FaultLine, FaultLineOverlay, SeverityKind, StrainRecord, StrainTrend,
-    TremorSummary, AMBER_FAULT_HEX, GLAMOUR_BROKEN_HEX, LEYLINE_STRAIN_FORMAT, MAX_FAULT_LINES,
-    SCRY_FAULT_LINES_FORMAT,
+    append_fault_lines_to_orbit_scene, append_fault_lines_to_scene, aspect_key,
+    build_fault_line_overlay, digest_fault_lines_json, digest_fault_lines_pretty,
+    parse_leyline_strain_json, validate_strain_score, AspectKey, FaultLine, FaultLineOverlay,
+    SeverityKind, StrainRecord, StrainTrend, TremorSummary, AMBER_FAULT_HEX, GLAMOUR_BROKEN_HEX,
+    LEYLINE_STRAIN_FORMAT, MAX_ASPECT_DECODE_BYTES, MAX_FAULT_LINES, SCRY_FAULT_LINES_FORMAT,
 };
 pub use federated::{
     normalize_canonical_path, normalize_repo_key, FederatedAtlas, NyxAgentLock, TerritoryCollision,
