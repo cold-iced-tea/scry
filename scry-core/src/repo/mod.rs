@@ -211,7 +211,7 @@ pub fn compute_repo_blast_radius(
     rep
 }
 
-pub(super) fn module_for_path(rel_path: &str) -> String {
+pub(crate) fn module_for_path(rel_path: &str) -> String {
     let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
     match parts.as_slice() {
         ["crates", name, ..] => format!("crates/{name}"),

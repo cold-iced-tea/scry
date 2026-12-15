@@ -4410,6 +4410,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "scry-core",
+ "serde_json",
 ]
 
 [[package]]

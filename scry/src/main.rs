@@ -138,6 +138,7 @@ fn main() {
             | CliMode::DigestActuarial(_)
             | CliMode::DigestPoisonPill { .. }
             | CliMode::Pierce { .. }
+            | CliMode::Residual(_)
             | CliMode::Fathom { .. }
             | CliMode::DigestTrace(_)
     ) {

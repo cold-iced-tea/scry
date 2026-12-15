@@ -24,7 +24,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 const VERSION: &str = concat!("scry-cli ", env!("CARGO_PKG_VERSION"), " (headless)");
-const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | pierce [PATH] --source MOD --target MOD [--kind ward|crate|trust_domain|repo] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | pierce [PATH] --vows WARDS_FILE [--vow ID] [--commits N] [--format json] | pierce --before TRACE_A --after TRACE_B [--max-nodes N] [--format json] | fathom [PATH] --source MOD [--direction reverse|forward|both] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | watch [--threshold F] [--sock PATH]]";
+const USAGE: &str = "usage: scry-cli [--help|-h | --version|-V | pierce [PATH] --source MOD --target MOD [--kind ward|crate|trust_domain|repo] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | pierce [PATH] --vows WARDS_FILE [--vow ID] [--commits N] [--format json] | pierce --before TRACE_A --after TRACE_B [--max-nodes N] [--format json] | fathom [PATH] --source MOD [--direction reverse|forward|both] [--max-depth N] [--max-nodes N] [--commits N] [--opaque MOD] [--allow-empty-static-edges] [--format json] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--demo|--erdos|FILE] | trace FILE> | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | residual [PATH] --forecast FILE [--head REV|--worktree] [--commits N] [--timeout-ms MS] | watch [--threshold F] [--sock PATH]]";
 
 const HELP_MAIN: &str = concat!(
     "scry-cli ",
@@ -41,6 +41,7 @@ COMMANDS:\n\
     fathom         Depth & blast-radius traversal with K3 unfathomed frontier\n\
     dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
     query          Run counterfactual queries (e.g. `query blast-radius`)\n\
+    residual       Predicted-effects check: forecast vs observed change (clear=0 | flagged=1 | unknown=3)\n\
     watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
     help           Print help for scry-cli or a subcommand\n\
 \n\
@@ -947,6 +948,7 @@ fn dispatch(args: &[String]) -> Result<(String, i32), String> {
                 "query" => Ok((HELP_QUERY.to_string(), 0)),
                 "dom" | "digest" => Ok((HELP_DOM.to_string(), 0)),
                 "watch" => Ok((HELP_WATCH.to_string(), 0)),
+                "residual" => Ok((scry_core::efference::HELP_RESIDUAL.to_string(), 0)),
                 _ => Err(USAGE.to_string()),
             },
             _ => Err(USAGE.to_string()),
@@ -957,6 +959,12 @@ fn dispatch(args: &[String]) -> Result<(String, i32), String> {
                 return Ok((HELP_PIERCE.to_string(), 0));
             }
             run_pierce_args(rest)
+        }
+        "residual" => {
+            if has_help_flag(rest) {
+                return Ok((scry_core::efference::HELP_RESIDUAL.to_string(), 0));
+            }
+            scry_core::efference::run_residual_cli(rest)
         }
         "fathom" => {
             if has_help_flag(rest) {

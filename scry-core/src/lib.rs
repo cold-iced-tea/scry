@@ -5,6 +5,7 @@ pub mod cloister;
 pub mod color;
 pub mod digest;
 pub mod divination;
+pub mod efference;
 pub mod egraph;
 pub mod fault_lines;
 pub mod federated;

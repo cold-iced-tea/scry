@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(crate) const VERSION: &str = concat!("scry ", env!("CARGO_PKG_VERSION"));
-pub(crate) const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | watch [--threshold F] [--sock PATH]>";
+pub(crate) const USAGE: &str = "usage: scry <--help|-h | --version|-V | lean [--demo | --erdos | FILE] | raft | siege | repo [PATH] [--commits N] | query blast-radius [PATH] --source MOD [--kind interface|body_only] [--commits N] | dom|digest <repo [PATH] [--commits N] [--focus MOD] [--focus-file FILE] | check-diff [PATH] [--base REF] [--commits N] [--min-weight W] [--working-tree] [--wards FILE] | petition FILE | fault-lines FILE | lapses FILE | actuarial FILE | poison-pill [PATH] --source MOD [--kind interface|body_only] [--commits N] | raft | siege | lean [--erdos] | trace FILE | FILE> | residual [PATH] --forecast FILE [--head REV|--worktree] [--commits N] [--timeout-ms MS] | watch [--threshold F] [--sock PATH]>";
 
 pub(crate) const HELP_MAIN: &str = concat!(
     "scry ",
@@ -35,6 +35,7 @@ HEADLESS COMMANDS (no display required):\n\
     fathom         Depth & blast-radius traversal with K3 unfathomed frontier\n\
     dom, digest    Emit structured Floorplan DOM, diff gate, petition, or trace digests\n\
     query          Run counterfactual queries (e.g. `query blast-radius`)\n\
+    residual       Predicted-effects check: forecast vs observed change (clear=0 | flagged=1 | unknown=3)\n\
     watch          Stream live beta1 cycle / Hold circuit breaker alerts over NDJSON\n\
     help           Print help for scry or a subcommand\n\
 \n\
@@ -193,6 +194,8 @@ pub(crate) enum DigestTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CliMode {
     Help(&'static str),
+    /// `scry residual ...` (arguments parsed by `scry_core::efference::run_residual_cli`).
+    Residual(Vec<String>),
     Version,
     LeanDemo,
     LeanErdos,
@@ -329,6 +332,7 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<CliMode, String> {
                 "query" => Ok(CliMode::Help(HELP_QUERY)),
                 "dom" | "digest" => Ok(CliMode::Help(HELP_DOM)),
                 "watch" => Ok(CliMode::Help(HELP_WATCH)),
+                "residual" => Ok(CliMode::Help(scry_core::efference::HELP_RESIDUAL)),
                 "repo" => Ok(CliMode::Help(HELP_REPO)),
                 "lean" => Ok(CliMode::Help(HELP_LEAN)),
                 "raft" => Ok(CliMode::Help(HELP_RAFT)),
@@ -338,6 +342,12 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<CliMode, String> {
             _ => Err(USAGE.to_string()),
         },
         "--version" | "-V" if rest.is_empty() => Ok(CliMode::Version),
+        "residual" => {
+            if has_help_flag(rest) {
+                return Ok(CliMode::Help(scry_core::efference::HELP_RESIDUAL));
+            }
+            Ok(CliMode::Residual(rest.to_vec()))
+        }
         "pierce" => {
             if has_help_flag(rest) {
                 return Ok(CliMode::Help(HELP_PIERCE));
@@ -970,6 +980,7 @@ pub(crate) fn load_proof(mode: &CliMode) -> Result<ProofStrand, String> {
         | CliMode::DigestActuarial(_)
         | CliMode::DigestPoisonPill { .. }
         | CliMode::Pierce { .. }
+        | CliMode::Residual(_)
         | CliMode::Fathom { .. }
         | CliMode::DigestTrace(_)
         | CliMode::Watch { .. } => {
@@ -1046,6 +1057,7 @@ pub(crate) fn run_headless_digest(mode: &CliMode) -> Result<(String, i32), Strin
             let json = report.to_json(&graph);
             Ok((json.to_string(), 0))
         }
+        CliMode::Residual(args) => scry_core::efference::run_residual_cli(args),
         CliMode::Pierce {
             path,
             source,
