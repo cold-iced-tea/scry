@@ -111,6 +111,179 @@ impl ContextRoot {
             Err(_) => ReadOutcome::Refused,
         }
     }
+
+    /// Confined recursive listing of regular files ending with `ext` (e.g. `".rs"`) under
+    /// `rel_dir` (`""` for the root itself). Returns `None` on any symlink, unreadable entry,
+    /// path escape, or if more than `max_files` matching files exist, so callers fail closed.
+    pub fn list_files_with_ext(&self, rel_dir: &str, ext: &str, max_files: usize) -> Option<Vec<String>> {
+        let start = if rel_dir.is_empty() {
+            self.canon_root.clone()
+        } else {
+            let rel = safe_rel_path(rel_dir)?;
+            let mut cur = self.canon_root.clone();
+            for comp in rel.split('/') {
+                cur.push(comp);
+                let meta = std::fs::symlink_metadata(&cur).ok()?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return None;
+                }
+            }
+            let canon = std::fs::canonicalize(&cur).ok()?;
+            if !canon.starts_with(&self.canon_root) {
+                return None;
+            }
+            canon
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![(start, rel_dir.to_string())];
+        let mut visited_dirs = 0usize;
+        while let Some((dir_path, rel_prefix)) = stack.pop() {
+            visited_dirs += 1;
+            if visited_dirs > max_files * 2 + 64 {
+                return None;
+            }
+            let entries = std::fs::read_dir(&dir_path).ok()?;
+            for entry in entries {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let name_str = name.to_str()?;
+                let child_path = entry.path();
+                let meta = std::fs::symlink_metadata(&child_path).ok()?;
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                let child_rel = if rel_prefix.is_empty() {
+                    name_str.to_string()
+                } else {
+                    format!("{rel_prefix}/{name_str}")
+                };
+                if meta.is_dir() {
+                    if name_str == ".git" || name_str == "target" {
+                        continue;
+                    }
+                    stack.push((child_path, child_rel));
+                } else if meta.is_file() && name_str.ends_with(ext) {
+                    if out.len() >= max_files {
+                        return None;
+                    }
+                    out.push(child_rel);
+                }
+            }
+        }
+        out.sort();
+        Some(out)
+    }
+}
+
+/// Compute the 40-hex-character git blob SHA-1 for `bytes` (`SHA1("blob <len>\0" + bytes)`).
+pub fn git_blob_sha1(bytes: &[u8]) -> String {
+    let header = format!("blob {}\0", bytes.len());
+    let mut h = Sha1::new();
+    h.update(header.as_bytes());
+    h.update(bytes);
+    h.finalize_hex()
+}
+
+struct Sha1 {
+    state: [u32; 5],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha1 {
+    fn new() -> Self {
+        Self {
+            state: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            let block = self.buf;
+            self.compress(&block);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = self.state;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        let zeros = [0u8; 64];
+        if self.buf_len > 56 {
+            self.update(&zeros[..64 - self.buf_len]);
+        }
+        self.update(&zeros[..56 - self.buf_len]);
+        self.update(&bit_len.to_be_bytes());
+        let mut hex = String::with_capacity(40);
+        for word in self.state {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{word:08x}");
+        }
+        hex
+    }
 }
 
 /// Outcome of one confined read.

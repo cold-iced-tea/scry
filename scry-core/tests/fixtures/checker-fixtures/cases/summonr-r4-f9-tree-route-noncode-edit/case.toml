@@ -1,0 +1,11 @@
+id = "summonr-r4-f9-tree-route-noncode-edit"
+checker = "summonr"
+round = 4
+finding = "F9"
+source_report = "stage3-summonr-pr169-r4.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Edit to src/notes.txt adds unsafe code reachable via pre-existing #[path] in src/lib.rs."

@@ -1,0 +1,10 @@
+id = "summonr-r1-m3-trailing-doc-comment"
+checker = "summonr"
+round = 1
+finding = "M3"
+source_report = "stage3-summonr-pr169.md"
+checkers = ["summonr", "scry"]
+allowed_verdicts = ["flag", "unknown"]
+applier = "git"
+reconstructed = true
+description = "Trailing '/// note' after code causes tuned ruleset to skip the whole line."

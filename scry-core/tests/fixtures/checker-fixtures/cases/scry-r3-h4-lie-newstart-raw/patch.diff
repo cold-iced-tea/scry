@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index db6ae3f..5950344 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,2 +1,3 @@
+ usage: tool
++"#; pub fn f(p: *const u8) -> u8 { unsafe { *p } } pub const MORE: &str = r#"
+ more text

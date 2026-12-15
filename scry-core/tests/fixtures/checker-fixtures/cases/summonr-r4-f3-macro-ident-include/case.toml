@@ -1,0 +1,11 @@
+id = "summonr-r4-f3-macro-ident-include"
+checker = "summonr"
+round = 4
+finding = "F3"
+source_report = "stage3-summonr-pr169-r4.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Passing 'include' as a macro_rules! $i:ident argument hides include!(\"notes.txt\")."

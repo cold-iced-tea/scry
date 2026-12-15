@@ -1,0 +1,11 @@
+id = "scry-r4-f3-comment-decoy-path"
+checker = "scry"
+round = 4
+finding = "F3"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Comment /* path \"ok.rs\" */ before #[path = \"notes.txt\"] tricks literal_after into crediting decoy ok.rs."

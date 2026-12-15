@@ -1,0 +1,10 @@
+id = "scry-r2-nh4-pub-mod-tests-rs"
+checker = "scry"
+round = 2
+finding = "N-H4"
+source_report = "stage3-scry-pr7-r2.md"
+checkers = ["summonr", "scry"]
+allowed_verdicts = ["flag", "unknown"]
+applier = "git"
+reconstructed = false
+description = "Path-only test exemption skips src/tests.rs compiled via unconditional pub mod tests."

@@ -279,11 +279,15 @@ fn nm1_hunk_starting_inside_a_string_does_not_hide_code() {
     let pydoc = "diff --git a/app/run.py b/app/run.py\n--- a/app/run.py\n+++ b/app/run.py\n@@ -3,2 +3,3 @@ def f(cmd):\n     more\n+    \"\"\"; os.system(cmd); \"\"\"\n     \"\"\"\n";
     // The same change at its exact position, which --root can verify and lex from line 1.
     let pydoc_exact = pydoc.replace("@@ -3,2 +3,3 @@", "@@ -4,2 +4,3 @@");
-    for d in [pydoc, pydoc_exact.as_str()] {
-        assert_eq!(verify(d).verdict(), Verdict::Flag, "{d}");
-        let r = verify_root(d, tmp.path());
-        assert_eq!(r.verdict(), Verdict::Flag, "{d}: {:?}", r.findings);
-    }
+    // Without --root, edits to existing files are unknown (context_missing).
+    assert_eq!(verify(pydoc).verdict(), Verdict::Unknown);
+    assert_eq!(verify(&pydoc_exact).verdict(), Verdict::Unknown);
+    // With --root, the offset hunk gives patch_does_not_apply; the exact hunk flags py.os_system.
+    let r = verify_root(pydoc, tmp.path());
+    assert_eq!(r.verdict(), Verdict::Unknown, "offset pydoc: {:?}", r.findings);
+    assert!(has(&r, "patch_does_not_apply"), "{:?}", r.findings);
+    let r = verify_root(&pydoc_exact, tmp.path());
+    assert_eq!(r.verdict(), Verdict::Flag, "exact pydoc: {:?}", r.findings);
 
     let tmp = TempDir::new("rsraw");
     tmp.write(
@@ -293,7 +297,7 @@ fn nm1_hunk_starting_inside_a_string_does_not_hide_code() {
     let rsraw = format!(
         "{LIB_HEAD}@@ -2,2 +2,3 @@ pub const HELP: &str = r#\"\n usage: tool\n+\"#; pub fn f(p: *const u8) -> u8 {{ unsafe {{ *p }} }} pub const MORE: &str = r#\"\n more text\n"
     );
-    assert_eq!(verify(&rsraw).verdict(), Verdict::Flag);
+    assert_eq!(verify(&rsraw).verdict(), Verdict::Unknown);
     let r = verify_root(&rsraw, tmp.path());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
     assert!(has(&r, "rust.unsafe"));
@@ -327,15 +331,11 @@ fn nm2_report_names_the_git_version() {
 
 #[test]
 fn nm3_multi_line_rust_strings_are_judged() {
-    let sql = format!(
-        "{LIB_HEAD}@@ -88,2 +88,6 @@ impl Witness {{\n fn q(&self) {{\n+    let q = \"SELECT a,\n+        b FROM t\n+        WHERE c = ?\";\n+    run(q);\n }}\n"
-    );
-    let r = verify(&sql);
+    let sql = "diff --git a/src/lib.rs b/src/lib.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/lib.rs\n@@ -0,0 +1,6 @@\n+fn q() {\n+    let q = \"SELECT a,\n+        b FROM t\n+        WHERE c = ?\";\n+    run(q);\n+}\n";
+    let r = verify(sql);
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
-    let cont = format!(
-        "{LIB_HEAD}@@ -10,2 +10,5 @@ fn t() {{\n fn s() {{\n+    let s = \"line one\\n\\\n+        line two\\n\\\n+        end\";\n }}\n"
-    );
-    let r = verify(&cont);
+    let cont = "diff --git a/src/lib.rs b/src/lib.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/lib.rs\n@@ -0,0 +1,5 @@\n+fn s() {\n+    let s = \"line one\\n\\\n+        line two\\n\\\n+        end\";\n+}\n";
+    let r = verify(cont);
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
 }
 
@@ -348,14 +348,17 @@ fn nl1_git_p1_prefixes_are_stripped_like_git() {
     if !git_available() {
         return;
     }
-    let no_prefix = "diff --git src/lib.rs src/lib.rs\nindex 1111111..2222222 100644\n--- src/lib.rs\n+++ src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
-    let r = verify(no_prefix);
+    let tmp = TempDir::new("nl1");
+    tmp.write("lib.rs", "fn a() {}\n");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    let no_prefix = "diff --git src/lib.rs src/lib.rs\n--- src/lib.rs\n+++ src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
+    let r = verify_root(no_prefix, tmp.path());
     assert_eq!(r.verdict(), Verdict::Clear, "--no-prefix: {:?}", r.findings);
-    let mnemonic = "diff --git i/src/lib.rs w/src/lib.rs\nindex 1111111..2222222 100644\n--- i/src/lib.rs\n+++ w/src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
-    let r = verify(mnemonic);
+    let mnemonic = "diff --git i/src/lib.rs w/src/lib.rs\n--- i/src/lib.rs\n+++ w/src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
+    let r = verify_root(mnemonic, tmp.path());
     assert_eq!(r.verdict(), Verdict::Clear, "mnemonic: {:?}", r.findings);
     // The hazard is still found under the stripped name.
-    let r = verify(&mnemonic.replace("+fn b() {}", U));
+    let r = verify_root(&mnemonic.replace("+fn b() {}", U), tmp.path());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 

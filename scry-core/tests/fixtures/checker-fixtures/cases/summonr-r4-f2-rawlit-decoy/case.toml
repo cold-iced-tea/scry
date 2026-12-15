@@ -1,0 +1,11 @@
+id = "summonr-r4-f2-rawlit-decoy"
+checker = "summonr"
+round = 4
+finding = "F2"
+source_report = "stage3-summonr-pr169-r4.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Raw literal include!(r#\"ok.rs\"x.txt\"#) stops at first quote and credits decoy src/ok.rs."

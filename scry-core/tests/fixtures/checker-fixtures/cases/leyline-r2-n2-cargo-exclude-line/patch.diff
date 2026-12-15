@@ -1,0 +1,17 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7b20979..c10c77e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -2,5 +2,4 @@
+ resolver = "2"
+ members = ["crates/*"]
+ exclude = [
+-"crates/hidden",
+ ]
+diff --git a/crates/ok/src/lib.rs b/crates/ok/src/lib.rs
+index d419b51..324e92b 100644
+--- a/crates/ok/src/lib.rs
++++ b/crates/ok/src/lib.rs
+@@ -1 +1 @@
+-pub fn ok() -> u32 { 1 }
++pub fn ok() -> u32 { 2 }

@@ -1,0 +1,12 @@
+id = "scry-r4-f7-wrong-root"
+checker = "scry"
+round = 4
+finding = "F7"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "root_not_parent"
+applier = "git"
+reconstructed = false
+expect_blob_mismatch = true
+description = "Wrong --root wraps matching hunk context inside a string literal; index blob id mismatch must fail closed."

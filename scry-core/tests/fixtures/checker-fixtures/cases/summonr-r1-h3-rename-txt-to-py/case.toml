@@ -1,0 +1,11 @@
+id = "summonr-r1-h3-rename-txt-to-py"
+checker = "summonr"
+round = 1
+finding = "H3"
+source_report = "stage3-summonr-pr169.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_file_from_rename_or_copy"
+applier = "git"
+reconstructed = false
+description = "100% rename from non-code data.txt into evil.py brings unscanned Python code into the tree."

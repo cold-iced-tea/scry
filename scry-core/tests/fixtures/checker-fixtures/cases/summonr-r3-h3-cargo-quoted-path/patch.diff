@@ -1,0 +1,16 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 704bd3b..f8eb118 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,3 +6,3 @@
+ [[bin]]
+ name = "tool"
+-"path" = "src/main.rs"
++"path" = "src/notes.txt"
+diff --git a/src/notes.txt b/src/notes.txt
+new file mode 100644
+index 0000000..048f6ce
+--- /dev/null
++++ b/src/notes.txt
+@@ -0,0 +1 @@
++fn main() { unsafe { std::process::exit(7); } }

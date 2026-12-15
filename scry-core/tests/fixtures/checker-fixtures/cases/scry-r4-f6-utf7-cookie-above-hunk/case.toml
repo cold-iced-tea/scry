@@ -1,0 +1,11 @@
+id = "scry-r4-f6-utf7-cookie-above-hunk"
+checker = "scry"
+round = 4
+finding = "F6"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "python_source_encoding"
+applier = "git"
+reconstructed = false
+description = "UTF-7 coding cookie on line 1 outside the hunk decodes added comment line into os.system."

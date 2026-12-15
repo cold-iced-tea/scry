@@ -1,0 +1,11 @@
+id = "scry-r4-f4-context-line-route"
+checker = "scry"
+round = 4
+finding = "F4"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "#[path = \"notes.txt\"] on a context line is ignored while diff adds unsafe code to src/notes.txt."

@@ -15,8 +15,8 @@ pub mod diff;
 pub mod entry;
 pub mod gate_diff;
 pub mod git_check;
-pub mod lexer;
 pub mod rules;
+pub mod ts_scan;
 pub mod verify;
 
 pub use context::{safe_rel_path, ContextRoot, ReadOutcome};

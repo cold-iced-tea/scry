@@ -1,0 +1,11 @@
+id = "scry-r2-nh2-mixed-symlink-mod-file"
+checker = "scry"
+round = 2
+finding = "N-H2"
+source_report = "stage3-scry-pr7-r2.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "header_conflict"
+applier = "git"
+reconstructed = false
+description = "index ... 120000 followed by old/new mode 100644 marks section Inert while git writes regular file."

@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index ff84fcb..692c48a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,2 +2,3 @@ pub fn run() {
+     let a = 1;
++    unsafe { let p = &a as *const i32; let _ = *p; }
+     let b = 2;

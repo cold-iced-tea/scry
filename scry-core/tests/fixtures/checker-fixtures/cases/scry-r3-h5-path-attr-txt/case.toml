@@ -1,0 +1,11 @@
+id = "scry-r3-h5-path-attr-txt"
+checker = "scry"
+round = 3
+finding = "R3-H5"
+source_report = "stage3-scry-pr7-r3.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "#[path = \"notes.txt\"] compiles Rust unsafe code stored in Inert .txt file."

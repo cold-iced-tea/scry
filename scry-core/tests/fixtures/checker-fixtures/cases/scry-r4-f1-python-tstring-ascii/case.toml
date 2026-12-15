@@ -1,0 +1,11 @@
+id = "scry-r4-f1-python-tstring-ascii"
+checker = "scry"
+round = 4
+finding = "F1"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "parse_error"
+applier = "git"
+reconstructed = true
+description = "Python 3.14 t-string replacement field evaluates os.system while lexer blanks the string."

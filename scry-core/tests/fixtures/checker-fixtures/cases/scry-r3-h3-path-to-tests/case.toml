@@ -1,0 +1,11 @@
+id = "scry-r3-h3-path-to-tests"
+checker = "scry"
+round = 3
+finding = "R3-H3"
+source_report = "stage3-scry-pr7-r3.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "test_path_hit"
+applier = "git"
+reconstructed = false
+description = "#[path = \"../tests/evil.rs\"] pulls crate-level exempt tests/evil.rs into production build."

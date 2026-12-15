@@ -1,0 +1,11 @@
+id = "summonr-r2-h6-path-attr-txt"
+checker = "summonr"
+round = 2
+finding = "R2-H6"
+source_report = "stage3-summonr-pr169-r2.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "#[path = \"notes.txt\"] compiles Rust unsafe code stored in a non-code .txt file."

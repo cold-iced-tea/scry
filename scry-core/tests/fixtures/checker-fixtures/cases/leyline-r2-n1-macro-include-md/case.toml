@@ -1,0 +1,11 @@
+id = "leyline-r2-n1-macro-include-md"
+checker = "leyline"
+round = 2
+finding = "N1"
+source_report = "stage3-leyline-pr9-r2.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "include!($p) inside macro_rules! body compiles non-code src/notes.md while AST walker skips macro tokens."

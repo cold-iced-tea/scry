@@ -1,0 +1,12 @@
+id = "leyline-r1-m3-wrong-root"
+checker = "leyline"
+round = 1
+finding = "M3"
+source_report = "stage3-leyline-pr9-3fef5a9.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "root_not_parent"
+applier = "git"
+reconstructed = true
+expect_blob_mismatch = true
+description = "Wrong --root already contains a write outside the hunk; index blob id mismatch must return root_not_parent."

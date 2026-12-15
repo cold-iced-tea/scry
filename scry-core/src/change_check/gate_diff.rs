@@ -13,15 +13,17 @@
 //! Manifest post-images come from new-file hunks, or from `--root` plus the hunks (the root
 //! may be the pre- or post-change checkout). Without them the manifest is `unknown`.
 
-use super::context::{ContextRoot, ReadOutcome};
+use super::context::{git_blob_sha1, ContextRoot, ReadOutcome};
 use super::contract::{CheckReport, Finding, FindingSink};
 use super::diff::{
     apply_forward, matches_post_image, parse_unified_diff, Deadline, FileDiff, LineKind, Limits,
     Transfer,
 };
 use super::git_check::{cross_check, git_version};
+use super::ts_scan::rust_file_routes;
 use super::verify::{
-    all_binary_assets, changes_code_route, is_gate_file, rust_routes, transfer_post_image,
+    all_binary_assets, changes_code_route, is_gate_file, transfer_post_image,
+    verified_post_image_checked, PostImage,
 };
 use crate::cloister::{find_cloisters_crossed, find_policy_files_touched, parse_wards_toml};
 use crate::digest::{detect_directed_cycles, scan_cargo_toml_non_dev_test_support_leaks_checked};
@@ -68,28 +70,53 @@ fn leak_line(leak: &str) -> usize {
 
 /// Full text of a new file from its hunks.
 fn new_file_text(file: &FileDiff) -> String {
-    let lines: Vec<&str> = file
+    let mut s = String::new();
+    for line in file
         .hunks
         .iter()
         .flat_map(|h| h.lines.iter())
         .filter(|l| l.kind != LineKind::Removed)
-        .map(|l| l.text.as_str())
-        .collect();
-    lines.join("\n")
+    {
+        s.push_str(&line.text);
+        s.push('\n');
+    }
+    s
 }
 
-fn post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> Option<String> {
+fn post_image(file: &FileDiff, root: Option<&mut ContextRoot>) -> PostImage {
     if file.is_new() {
         // Only one `-0,0 +1,N` hunk is a whole file; any other shape is placed by offset.
-        return file.is_clean_new().then(|| new_file_text(file));
+        return if file.is_clean_new() {
+            PostImage::Verified(new_file_text(file))
+        } else {
+            PostImage::PatchDoesNotApply
+        };
     }
-    let root = root?;
-    let old = file.old_path.as_deref()?;
-    let text = root.read(old)?;
+    let Some(root) = root else {
+        return PostImage::ContextMissing;
+    };
+    let Some(old) = file.old_path.as_deref() else {
+        return PostImage::PatchDoesNotApply;
+    };
+    if let Some((old_hex, _)) = &file.index_blobs {
+        let Some(text) = root.read(old) else {
+            return PostImage::RootNotParent;
+        };
+        if !git_blob_sha1(text.as_bytes()).starts_with(old_hex.as_str()) {
+            return PostImage::RootNotParent;
+        }
+        return match apply_forward(&text, file) {
+            Some(p) => PostImage::Verified(p),
+            None => PostImage::PatchDoesNotApply,
+        };
+    }
+    let Some(text) = root.read(old) else {
+        return PostImage::PatchDoesNotApply;
+    };
     match apply_forward(&text, file) {
-        Some(p) => Some(p),
-        None if matches_post_image(&text, file) => Some(text),
-        None => None,
+        Some(p) => PostImage::Verified(p),
+        None if matches_post_image(&text, file) => PostImage::Verified(text),
+        None => PostImage::PatchDoesNotApply,
     }
 }
 
@@ -184,7 +211,13 @@ fn transfer_needs_scan(cfg: &WardConfig, file: &FileDiff) -> bool {
 /// `Cargo.toml` target change) can land outside every `[[forbidden_pattern]]` scope, so it is
 /// `unknown` (`code_include`) while any forbidden pattern is configured. In gate-diff no
 /// include target counts as scanned: a scope can exclude it.
-fn code_route_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink) {
+fn code_route_findings(
+    cfg: &WardConfig,
+    file: &FileDiff,
+    root: Option<&mut ContextRoot>,
+    deadline: &Deadline,
+    out: &mut FindingSink,
+) {
     if cfg.forbidden_patterns.is_empty() {
         return;
     }
@@ -194,23 +227,45 @@ fn code_route_findings(cfg: &WardConfig, file: &FileDiff, out: &mut FindingSink)
             &path,
             0,
             "code_include",
-            "change to build.rs or to a Cargo.toml target path or workspace members",
+            "change touches a build configuration file (D6)",
         ));
     }
-    if !file.all_names().iter().any(|n| n.to_ascii_lowercase().ends_with(".rs")) {
+    if !file
+        .all_names()
+        .iter()
+        .any(|n| n.to_ascii_lowercase().ends_with(".rs"))
+        || !file.has_additions()
+    {
         return;
     }
-    for line in file.added_lines() {
-        for seg in line.text.split('\r') {
-            if !rust_routes(&strip_rust_like_comments(seg), seg).is_empty() {
-                out.push(Finding::abstain(
-                    &path,
-                    line.new_no,
-                    "code_include",
-                    "#[path] or include! brings in code from another file",
-                ));
-            }
-        }
+    match verified_post_image_checked(file, root) {
+        PostImage::Verified(post) => match rust_file_routes(&post, deadline) {
+            Some(routes) if routes.is_empty() => {}
+            _ => out.push(Finding::abstain(
+                &path,
+                0,
+                "code_include",
+                "#[path], include! or unparseable Rust syntax could bring in code from another file",
+            )),
+        },
+        PostImage::ContextMissing => out.push(Finding::abstain(
+            &path,
+            0,
+            "context_missing",
+            "edit to an existing Rust file requires --root to verify routes under forbidden_pattern",
+        )),
+        PostImage::RootNotParent => out.push(Finding::abstain(
+            &path,
+            0,
+            "root_not_parent",
+            "the --root file's git blob id does not match the diff's index <old> hash",
+        )),
+        PostImage::PatchDoesNotApply => out.push(Finding::abstain(
+            &path,
+            0,
+            "patch_does_not_apply",
+            "hunks did not apply to the --root file at old_start with exact context",
+        )),
     }
 }
 
@@ -362,7 +417,7 @@ pub fn gate_diff(
             ));
         }
         if let Some(cfg) = &ward_cfg {
-            code_route_findings(cfg, file, &mut out);
+            code_route_findings(cfg, file, root.as_deref_mut(), &deadline, &mut out);
             if transfer_needs_scan(cfg, file) {
                 match transfer_post_image(file, root.as_deref_mut()) {
                     Some(expanded) => forbidden_pattern_findings(cfg, &expanded, &mut out),
@@ -379,8 +434,14 @@ pub fn gate_diff(
         }
         if is_manifest(&path) && !file.is_deleted() {
             match post_image(file, root.as_deref_mut()) {
-                Some(post) => manifests.push((path.clone(), post)),
-                None => out.push(Finding::abstain(
+                PostImage::Verified(post) => manifests.push((path.clone(), post)),
+                PostImage::RootNotParent => out.push(Finding::abstain(
+                    &path,
+                    0,
+                    "root_not_parent",
+                    "the --root file's git blob id does not match the diff's index <old> hash; ignoring --root",
+                )),
+                PostImage::ContextMissing | PostImage::PatchDoesNotApply => out.push(Finding::abstain(
                     &path,
                     0,
                     "manifest_context_unavailable",

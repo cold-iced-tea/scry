@@ -54,19 +54,29 @@ A flag outranks unknown: when a hazard is found elsewhere in the change, the ver
   the target's content from (`copy_rename_unscanned`);
 - `verify`: added lines in a language without rules (`unsupported_language`); Rust and Python
   are supported, and docs, config and binary assets are judged (conflict markers only);
-- `verify`: a hit that only a test exemption would drop (`test_path_hit`); a hit that only
-  shows when a hunk is lexed from another possible string or comment start state
-  (`lex_state_unverified`); an added line the verified post-image does not hold
-  (`post_image_line_missing`);
-- code that arrives by another route (`code_include`): in `verify`, an added `#[path = ..]`
-  (also through `cfg_attr`) or a use of `include!`, `include_str!` or `include_bytes!` whose
-  target is not a `.rs` file scanned in the same diff; in both commands (in `gate-diff` while any
-  `[[forbidden_pattern]]` is configured, where every include counts), any change to a
-  `build.rs`, and a `Cargo.toml` change that touches `path =`, `build =`, `[[bin]]`, `[lib]`,
-  `members` or a bare string array element;
-- `verify`, Python read differently from scry: a coding cookie naming any encoding but
-  `utf-8`, `utf8`, `ascii`, `latin-1` or `iso-8859-1` (`python_source_encoding`), or a non-ASCII
-  character in code outside strings and comments, which Python folds with NFKC
+- `verify`: a hit that only a test exemption would drop (`test_path_hit`); an edit to an
+  existing code file without `--root` (`context_missing`); a `--root` file whose git blob id
+  does not match the diff's `index <old>..<new>` prefix (`root_not_parent`, in both commands);
+  hunks that do not apply to `--root` at `old_start` with exact context (`patch_does_not_apply`);
+  a tree-sitter `ERROR` or `MISSING` node overlapping or enclosing an added line (`parse_error`);
+  a `macro_rules!` definition or call on a touched line (`macro_unverified`); an added line the
+  verified post-image does not hold (`post_image_line_missing`); a post-image over 2 MiB
+  (`input_too_large`);
+- code that arrives by another route (`code_include`): in `verify`, any touched (added or
+  context) line containing `#[path = ..]` (including multi-line and `cfg_attr`) or `include!`/
+  `include_str!`/`include_bytes!` (including inside `macro_rules!`) whose own literal target
+  does not resolve to a non-test `.rs` file parsed in the same diff; a symlink (`120000`) on a
+  code path; in both commands (in `gate-diff` while any `[[forbidden_pattern]]` is configured,
+  where every include counts), any change to a build-configuration file (`Cargo.toml`,
+  `.cargo/config*`, `build.rs`, `rust-toolchain*`, `pyproject.toml`, `setup.py`, `setup.cfg`,
+  `*.pth`, `sitecustomize*`, `usercustomize*`);
+- `verify`: a non-code file added or changed inside a Rust crate's `src/` tree or inside a
+  Python package (`code_reach_unproven`), unless `--root` proves no `mod`, `#[path]`, `include`
+  or build route reaches it;
+- `verify`, Python read differently from scry: a coding cookie on lines 1–2 of the post-image
+  naming any encoding but `utf-8`, `utf8`, `ascii`, `latin-1` or `iso-8859-1`
+  (`python_source_encoding`), or a non-ASCII identifier in Python code — including inside
+  f-string and t-string replacement fields — which Python folds with NFKC
   (`python_non_ascii_code`);
 - the change adds or edits a `scry-gate/*` file (`gate_verifier_unavailable`): this build
   has no gate verifier;
@@ -130,20 +140,17 @@ the grammar above does not depend on the cross-check for any known input.
 
 ## `verify` rules
 
-These are built-in hazard rules for added lines. The lexer strips comments and string
-literals first, and every rule is a token or substring check, so a scan runs in linear time.
-String and comment state carries across lines, as in Rust and Python. A hunk's numbers prove
-nothing about where it lands (appliers place hunks by offset), so:
+These are built-in hazard rules evaluated on tree-sitter syntax nodes (`tree-sitter` 0.25,
+`tree-sitter-rust` 0.24, `tree-sitter-python` 0.25) of the complete post-change file. There is
+no hand-written lexer and no dual-reading fallback:
 
-- a clean new file (one `-0,0 +1,N` hunk) is lexed from its first line;
-- with `--root`, scry always tries to build a verified post-image (the root's copy, or the
-  root's copy with the hunks applied, holding every hunk's new side at its stated position) and
-  lexes it from line 1;
-- otherwise every hunk is read three ways: lexed from the default state, raw (strings and
-  comments left in), and lexed from every other string or comment start state that one of its
-  lines could close. A hit in the first two flags. A hit only in the third is `unknown`
-  (`lex_state_unverified`): the true start state is one of those read, so a hit in the true
-  reading is never `clear`.
+- a clean new file (`--- /dev/null`, single `-0,0 +1,N` hunk) supplies its own complete
+  post-image and can clear without `--root`;
+- an edit to an existing code file requires `--root` naming the parent tree: when `index
+  <old>..<new>` is present the root file's git blob SHA-1 must start with `<old>`
+  (`root_not_parent` otherwise), and hunks must apply at `old_start` with exact context and no
+  fuzz (`patch_does_not_apply` otherwise);
+- without `--root`, any edit to an existing code file is `unknown` (`context_missing`).
 
 - Rust: `rust.unsafe`, `rust.unchecked_access`, `rust.transmute`, `rust.uninit_memory`,
   `rust.mem_forget`, `rust.static_mut`, `rust.placeholder_macro` (`todo!`, `unimplemented!`,

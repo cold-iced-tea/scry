@@ -1,0 +1,11 @@
+id = "summonr-r4-f4-macro-callsite-include"
+checker = "summonr"
+round = 4
+finding = "F4"
+source_report = "stage3-summonr-pr169-r4.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "include!(\"evil.rs\") inside macro_rules! resolves at callsite src/lib.rs while decoy sits in src/a/evil.rs."

@@ -1,0 +1,11 @@
+id = "summonr-r1-m1-git-path-mismatch"
+checker = "summonr"
+round = 1
+finding = "M1"
+source_report = "stage3-summonr-pr169.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "inconsistent_paths"
+applier = "patch"
+reconstructed = false
+description = "Header +++ b/m.md disagrees with diff --git and --- a/m.py; GNU patch writes to m.py."

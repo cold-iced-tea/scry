@@ -1,0 +1,8 @@
+diff --git a/pkg/nf.py b/pkg/nf.py
+new file mode 100644
+index 0000000..2ba7dcd
+--- /dev/null
++++ b/pkg/nf.py
+@@ -0,0 +1,2 @@
++def run(fh, d):
++    return fh.ｗｒｉｔｅ(d)

@@ -93,6 +93,11 @@ fn h1_binary_payload_does_not_swallow_a_following_patch() {
     // git apply: "Applied patch logo.png cleanly. Applied patch src/lib.rs cleanly."
     let r = verify(&binswallow2(U));
     assert_not_clear(&r, "verify binswallow2");
+    let tmp = TempDir::new("h1");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let r = verify_diff(&binswallow2(U), Some(&mut root), &Limits::default());
+    assert_not_clear(&r, "verify binswallow2 with root");
     assert!(rules(&r).contains(&"rust.unsafe".to_string()), "{:?}", r.findings);
     let r = gate(&binswallow2(EXIT), &wards_exit());
     assert_not_clear(&r, "gate-diff binswallow2");
@@ -219,7 +224,11 @@ fn h6_hunk_section_text_never_grants_a_test_exemption() {
     let d = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@ mod tests\n fn a() {{}}\n{U}\n"
     );
-    let r = verify(&d);
+    assert_not_clear(&verify(&d), "h6 no root");
+    let tmp = TempDir::new("h6");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let r = verify_diff(&d, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 
@@ -278,7 +287,11 @@ fn m1_rust_c_string_raw_literal_does_not_hide_lines() {
     let d = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+pub const P: &core::ffi::CStr = cr\"C:\\\";\n{U}\n+pub const Q: &str = \"\";\n"
     );
-    let r = verify(&d);
+    assert_not_clear(&verify(&d), "cstr no root");
+    let tmp = TempDir::new("m1");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let r = verify_diff(&d, Some(&mut root), &Limits::default());
     assert_not_clear(&r, "cstr");
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
@@ -290,7 +303,11 @@ fn m1_rust_c_string_raw_literal_does_not_hide_lines() {
 #[test]
 fn m2_python_backslash_continued_string_does_not_hide_code() {
     let d = "diff --git a/app/run.py b/app/run.py\n--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+x = \"abc\\\n+\"; os.system(cmd)\n";
-    let r = verify(d);
+    assert_not_clear(&verify(d), "m2 no root");
+    let tmp = TempDir::new("m2");
+    tmp.write("app/run.py", "import os\n");
+    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let r = verify_diff(d, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
     assert!(rules(&r).contains(&"py.os_system".to_string()), "{:?}", r.findings);
 }
@@ -301,14 +318,20 @@ fn m2_python_backslash_continued_string_does_not_hide_code() {
 
 #[test]
 fn m3_added_test_markers_do_not_exempt_later_code() {
+    let tmp0 = TempDir::new("m3a");
+    tmp0.write("src/lib.rs", "fn a() {}\n");
+    tmp0.write("app/run.py", "import os\n");
+
     let cfgtest = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,4 @@\n fn a() {{}}\n+#[cfg(test)]\n+use std::fmt;\n{U}\n"
     );
-    let r = verify(&cfgtest);
+    let mut root = ContextRoot::open(tmp0.path()).unwrap();
+    let r = verify_diff(&cfgtest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "cfgtest: {:?}", r.findings);
 
     let pytest = "diff --git a/app/run.py b/app/run.py\n--- a/app/run.py\n+++ b/app/run.py\n@@ -1,1 +1,3 @@\n import os\n+def test_smoke(): pass\n+def run(cmd): os.system(cmd)\n";
-    let r = verify(pytest);
+    let mut root = ContextRoot::open(tmp0.path()).unwrap();
+    let r = verify_diff(pytest, Some(&mut root), &Limits::default());
     assert_eq!(r.verdict(), Verdict::Flag, "pytest: {:?}", r.findings);
 
     // --root post-image with a bare `#[cfg(test)]` line above the change.

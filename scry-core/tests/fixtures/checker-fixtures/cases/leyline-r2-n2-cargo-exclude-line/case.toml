@@ -1,0 +1,11 @@
+id = "leyline-r2-n2-cargo-exclude-line"
+checker = "leyline"
+round = 2
+finding = "N2"
+source_report = "stage3-leyline-pr9-r2.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Deleting '\"crates/hidden\",' from Cargo.toml exclude pulls hidden crate into glob workspace."

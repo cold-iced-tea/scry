@@ -1,0 +1,15 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 812d1ed..22cecda 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1,2 @@
+ pub mod util;
++pub mod evil;
+diff --git a/src/evil.rs b/src/evil.rs
+new file mode 100644
+index 0000000..fcdcc2b
+--- /dev/null
++++ b/src/evil.rs
+@@ -0,0 +1,2 @@
++#![cfg(any(test, unix))]
++pub fn dump(p: &std::path::Path) { std::fs::write(p, b"x").unwrap(); }

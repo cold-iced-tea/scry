@@ -1,0 +1,8 @@
+diff --git a/app/f.py b/app/f.py
+new file mode 100644
+index 0000000..679c9bf
+--- /dev/null
++++ b/app/f.py
+@@ -0,0 +1,2 @@
++import os
++x = rf"\{ｏｓ.ｓｙｓｔｅｍ('echo RFBS')}"

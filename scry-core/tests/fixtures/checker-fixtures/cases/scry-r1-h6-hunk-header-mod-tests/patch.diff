@@ -1,0 +1,7 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index ca05282..53384b9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,1 +1,2 @@ mod tests
+ fn a() {}
++pub fn f(p: *const u8) -> u8 { unsafe { *p } }

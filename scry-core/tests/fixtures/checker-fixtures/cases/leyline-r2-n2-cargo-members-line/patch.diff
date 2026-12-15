@@ -1,0 +1,23 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index e31083b..65f1450 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -2,4 +2,5 @@
+ resolver = "2"
+ members = [
+ "ok",
++"hidden",
+ ]
+diff --git a/src/proc.rs b/src/proc.rs
+index 9959942..a6aa3b5 100644
+--- a/src/proc.rs
++++ b/src/proc.rs
+@@ -2,7 +2,7 @@ pub fn run(n: u32) -> u32 {
+     let a = n + 1;
+     let b = a * 2;
+     let c = b - 3;
+-    let d = c + 4;
++    let d = c + 5;
+     let e = d * 5;
+     e
+ }

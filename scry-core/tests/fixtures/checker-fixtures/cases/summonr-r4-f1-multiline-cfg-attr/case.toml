@@ -1,0 +1,11 @@
+id = "summonr-r4-f1-multiline-cfg-attr"
+checker = "summonr"
+round = 4
+finding = "F1"
+source_report = "stage3-summonr-pr169-r4.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Multi-line #[cfg_attr(unix,\\npath = \"notes.txt\")] ending in ';' bypasses include_net."

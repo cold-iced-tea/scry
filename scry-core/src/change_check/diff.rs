@@ -320,6 +320,8 @@ pub struct FileDiff {
     /// The hunks are the file's whole post-image from line 1, built by scry from a verified
     /// source (a copy or rename target read through `--root`), not taken from the diff.
     pub whole_image: bool,
+    /// `(old_hex, new_hex)` from an `index <old>..<new>` header, lowercased, when present.
+    pub index_blobs: Option<(String, String)>,
     /// Opened by `diff --git` (else a traditional `---`/`+++` section).
     git: bool,
     new_file_mode: bool,
@@ -370,6 +372,11 @@ impl FileDiff {
 
     pub fn is_deleted(&self) -> bool {
         self.deleted_file_mode || matches!(self.names.plus, Some(None))
+    }
+
+    /// True when any mode header in the section names a symlink (`120000`).
+    pub fn is_symlink(&self) -> bool {
+        self.mode_types.contains(&0o120000)
     }
 
     pub fn is_new(&self) -> bool {
@@ -662,15 +669,16 @@ fn is_hex_id(s: &str) -> bool {
     (4..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// `index <hex>..<hex>` with an optional single-space mode. `Some(None)` when there is no mode,
-/// `None` when the line is malformed.
-fn parse_index_line(rest: &str) -> Option<Option<u32>> {
+/// `index <hex>..<hex>` with an optional single-space mode. Returns `(old_hex, new_hex, mode)`
+/// with lowercased hex prefixes, or `None` when the line is malformed.
+fn parse_index_line(rest: &str) -> Option<(String, String, Option<u32>)> {
     let (ids, mode) = match rest.split_once(' ') {
         Some((ids, mode)) => (ids, Some(parse_mode(mode)?)),
         None => (rest, None),
     };
     let (a, b) = ids.split_once("..")?;
-    (is_hex_id(a) && is_hex_id(b)).then_some(mode)
+    (is_hex_id(a) && is_hex_id(b))
+        .then(|| (a.to_ascii_lowercase(), b.to_ascii_lowercase(), mode))
 }
 
 /// `Subproject commit <hex>`, the only line a gitlink diff holds.
@@ -1249,8 +1257,12 @@ impl Parser {
         } else if let Some(rest) = line.strip_prefix("index ") {
             kind = H_INDEX;
             match parse_index_line(rest) {
-                Some(Some(m)) => f.mode_types.push(m & 0o170000),
-                Some(None) => {}
+                Some((old_hex, new_hex, mode_opt)) => {
+                    f.index_blobs = Some((old_hex, new_hex));
+                    if let Some(m) = mode_opt {
+                        f.mode_types.push(m & 0o170000);
+                    }
+                }
                 None => ok = false,
             }
         } else if line.starts_with("similarity index ") || line.starts_with("dissimilarity index ")
@@ -1401,16 +1413,16 @@ impl Parser {
             LineKind::Context => {
                 o -= 1;
                 n -= 1;
-                self.old_no += 1;
-                self.new_no += 1;
+                self.old_no = self.old_no.saturating_add(1);
+                self.new_no = self.new_no.saturating_add(1);
             }
             LineKind::Added => {
                 n -= 1;
-                self.new_no += 1;
+                self.new_no = self.new_no.saturating_add(1);
             }
             LineKind::Removed => {
                 o -= 1;
-                self.old_no += 1;
+                self.old_no = self.old_no.saturating_add(1);
             }
         }
         self.hunk_left = (o, n);

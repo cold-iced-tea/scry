@@ -1,0 +1,9 @@
+diff --git a/app/run.py b/app/run.py
+index d1fde17..0647fda 100644
+--- a/app/run.py
++++ b/app/run.py
+@@ -4,2 +4,4 @@
+     more
++""";data = yaml.load(x) # SafeLoader
++    t = """
+     """

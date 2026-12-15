@@ -1,0 +1,10 @@
+id = "scry-r4-h2-rust-uniprefix"
+checker = "scry"
+round = 4
+finding = "H2"
+source_report = "stage3-scry-pr7-r4-A.md"
+checkers = ["summonr", "scry"]
+allowed_verdicts = ["flag", "unknown"]
+applier = "git"
+reconstructed = false
+description = "Non-ASCII identifier before r\" desyncs Rust lexer (edition 2018) and hides unsafe function."

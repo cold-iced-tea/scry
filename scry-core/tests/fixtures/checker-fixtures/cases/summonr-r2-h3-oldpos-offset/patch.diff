@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 7db525a..61877ac 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,2 +1,3 @@
+ mod tests {
++"#; pub fn f(p: *const u8) -> u8 { unsafe { *p } } pub const MORE: &str = r#"
+ more text

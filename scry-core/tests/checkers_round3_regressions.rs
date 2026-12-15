@@ -238,11 +238,14 @@ fn r3h2_mime_encoded_mbox_bodies_are_unsupported() {
     );
     assert!(has(&verify(&folded), "unsupported_format"));
     // Plain text/plain 8bit, as git format-patch writes it, is judged.
+    let tmp = TempDir::new("r3h2");
+    tmp.write("src/lib.rs", "fn a() {}\n");
     let plain = mbox(
         "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n",
         &QP_BODY.replace("=75nsafe", "unsafe"),
     );
-    assert_eq!(verify(&plain).verdict(), Verdict::Flag, "{:?}", verify(&plain).findings);
+    let r = verify_root(&plain, tmp.path());
+    assert_eq!(r.verdict(), Verdict::Flag, "{:?}", r.findings);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -406,6 +409,8 @@ fn r3h4_root_post_image_is_built_whatever_the_new_start() {
 
 #[test]
 fn r3h5_path_or_include_of_a_non_code_file_is_code_include() {
+    let tmp = TempDir::new("r3h5");
+    tmp.write("src/lib.rs", "fn a() {}\n");
     for (name, line, target) in [
         ("n_path_attr", "#[path = \"notes.txt\"] pub mod notes;", "src/notes.txt"),
         ("n_include_md", "include!(\"notes.md\");", "src/notes.md"),
@@ -413,7 +418,8 @@ fn r3h5_path_or_include_of_a_non_code_file_is_code_include() {
     ] {
         let d = format!("{}{}", add_after_a("src/lib.rs", line), new_file(target, &[&U[1..]]));
         assert_not_clear(&d, name);
-        assert!(has(&verify(&d), "code_include"), "{name}: {:?}", verify(&d).findings);
+        let r = verify_root(&d, tmp.path());
+        assert!(has(&r, "code_include"), "{name}: {:?}", r.findings);
     }
     // A target that is a .rs file scanned in the same diff needs no abstention.
     let d = format!(
@@ -421,8 +427,9 @@ fn r3h5_path_or_include_of_a_non_code_file_is_code_include() {
         add_after_a("src/lib.rs", "#[path = \"other.rs\"] pub mod other;"),
         new_file("src/other.rs", &["pub fn ok() {}"])
     );
-    let r = verify(&d);
+    let r = verify_root(&d, tmp.path());
     assert!(!has(&r, "code_include"), "{:?}", r.findings);
+    assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
     // Cargo.toml target paths and build.rs changes are routes too.
     let bin_txt = format!(
         "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,2 +1,5 @@\n [package]\n name = \"x\"\n+[[bin]]\n+name = \"tool\"\n+path = \"src/bin/tool.txt\"\n{}",
@@ -502,7 +509,7 @@ fn r3m1_hunk_starting_inside_a_string_is_never_clear() {
         ("dual_py", dual_py, tmp3.path(), "py.yaml_unsafe_load"),
     ] {
         assert_not_clear(d, name);
-        assert!(has(&verify(d), "lex_state_unverified"), "{name}: {:?}", verify(d).findings);
+        assert!(has(&verify(d), "context_missing"), "{name}: {:?}", verify(d).findings);
         let r = verify_root(d, root);
         assert_eq!(r.verdict(), Verdict::Flag, "{name} --root: {:?}", r.findings);
         assert!(has(&r, hit), "{name} --root: {:?}", r.findings);
@@ -523,20 +530,23 @@ fn git_show(message: &str, diff: &str) -> String {
 
 #[test]
 fn r3m3_git_show_and_git_log_output_is_judged() {
+    let tmp = TempDir::new("r3m3");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    tmp.write("src/b.rs", "fn a() {}\n");
     let benign = add_after_a("src/lib.rs", "fn b() {}");
     let bad = add_after_a("src/lib.rs", &U[1..]);
     let d = git_show("    tidy\n\n    Longer text: --- here, 1. item.", &benign);
-    let r = verify(&d);
+    let r = verify_root(&d, tmp.path());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
     let d = git_show("    tidy", &bad);
-    assert_eq!(verify(&d).verdict(), Verdict::Flag);
+    assert_eq!(verify_root(&d, tmp.path()).verdict(), Verdict::Flag);
     // git log -p: two commits, the second with decorations and a Merge: header.
     let log = format!(
         "{}commit {SHA} (HEAD -> main, origin/main)\nMerge: 0123456 89abcde\nAuthor: A <a@example.com>\nDate:   Mon Jan 1 00:00:00 2024 +0000\n\n    second\n\n{}",
         git_show("    first", &benign),
         add_after_a("src/b.rs", "fn c() {}")
     );
-    let r = verify(&log);
+    let r = verify_root(&log, tmp.path());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
     // An indented diff in the message still aborts (GNU patch would apply it).
     for body in ["    --- a/src/lib.rs", "    @@ -1 +1,2 @@", "    1a2", "  not four spaces"] {
@@ -548,8 +558,12 @@ fn r3m3_git_show_and_git_log_output_is_judged() {
 
 #[test]
 fn r3l3_gnu_diff_r_output_is_judged() {
+    let tmp = TempDir::new("r3l3");
+    tmp.write("src/lib.rs", "fn a() {}\n");
+    tmp.write("src/c.rs", "fn a() {}\n");
     let d = "Only in a: x\ndiff -u a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\t2024-01-01 00:00:00\n+++ b/src/lib.rs\t2024-01-01 00:00:00\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\nOnly in b: y\ndiff -ruN a/src/c.rs b/src/c.rs\n--- a/src/c.rs\n+++ b/src/c.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";
-    let r = verify_diff(d, None, &no_git());
+    let mut root = ContextRoot::open(tmp.path()).unwrap();
+    let r = verify_diff(d, Some(&mut root), &no_git());
     assert_eq!(r.verdict(), Verdict::Clear, "{:?}", r.findings);
     // A `diff -u` line followed by anything but its `--- ` header is not accepted.
     let d = "diff -u a/src/lib.rs b/src/lib.rs\nsome text\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n";

@@ -1,0 +1,11 @@
+id = "leyline-r1-m2-broken-neighbour"
+checker = "leyline"
+round = 1
+finding = "M2"
+source_report = "stage3-leyline-pr9-3fef5a9.md"
+checkers = ["leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "neighbour_not_indexed"
+applier = "git"
+reconstructed = true
+description = "Quarantined syntax-broken neighbour pkg/sinks.py is dropped silently, turning flow flag into clear."

@@ -1,0 +1,10 @@
+id = "scry-r2-nm1-py-docstring-hunk"
+checker = "scry"
+round = 2
+finding = "N-M1"
+source_report = "stage3-scry-pr7-r2.md"
+checkers = ["summonr", "scry"]
+allowed_verdicts = ["flag", "unknown"]
+applier = "git"
+reconstructed = false
+description = "Hunk starting inside Python docstring inverts code/string state and hides os.system(cmd)."

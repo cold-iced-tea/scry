@@ -1,0 +1,11 @@
+id = "scry-r3-h1-new-file-hunk-start2"
+checker = "scry"
+round = 3
+finding = "R3-H1"
+source_report = "stage3-scry-pr7-r3.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "new_file_hunk_shape"
+applier = "git"
+reconstructed = false
+description = "New file with hunk header @@ -0,0 +2 @@ shifts past post-image index and skips scanning."

@@ -1,0 +1,11 @@
+id = "scry-r4-f2-multiline-path-attr"
+checker = "scry"
+round = 4
+finding = "F2"
+source_report = "stage3-scry-pr7-r4-B.md"
+checkers = ["summonr", "scry", "leyline"]
+allowed_verdicts = ["flag", "unknown"]
+expected_reason = "code_include"
+applier = "git"
+reconstructed = false
+description = "Multi-line #[\\npath = \"notes.txt\"] attribute bypasses single-line rust_routes."
