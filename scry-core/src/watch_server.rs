@@ -45,7 +45,11 @@ fn watch_client_line_timeout(idle_timeout: Duration) -> Duration {
     }
     idle_timeout
         .saturating_mul(2)
-        .clamp(Duration::from_millis(200), Duration::from_secs(30))
+        .clamp(
+            Duration::from_millis(200),
+            Duration::from_millis(MAX_WATCH_LINE_TIMEOUT_MS),
+        )
+        .max(idle_timeout)
 }
 
 fn watch_ingest_error_payload(reason: &str, detail: &str) -> serde_json::Value {
@@ -134,50 +138,94 @@ mod unix_watch {
         }
     }
 
-    /// Wrapper around `UnixStream` enforcing both an idle per-read timeout and a
-    /// per-unfinished-line deadline (reset after each completed valid NDJSON event).
+    /// Wrapper around `UnixStream` enforcing:
+    /// - an idle per-read silence timeout (`idle_timeout`),
+    /// - a per-unfinished-line completion deadline (`line_timeout`) starting at the first byte of
+    ///   each line,
+    /// - a separate time-without-valid-event limit (`no_valid_event_timeout >= idle_timeout`), and
+    /// - prompt shutdown on `SIGINT`/`SIGTERM` (`WATCH_SHUTDOWN_REQUESTED`) even while a client is
+    ///   actively sending or paused inside a long idle timeout.
     pub struct DeadlineStream {
         inner: UnixStream,
         idle_timeout: Duration,
         line_timeout: Duration,
-        line_deadline: Instant,
+        no_valid_event_timeout: Duration,
+        no_valid_event_deadline: Instant,
+        line_started_at: Option<Instant>,
     }
 
     impl DeadlineStream {
         pub fn new(inner: UnixStream, idle_timeout: Duration, line_timeout: Duration) -> Self {
+            let no_valid_event_timeout = line_timeout.max(idle_timeout);
             Self {
                 inner,
                 idle_timeout,
                 line_timeout,
-                line_deadline: Instant::now() + line_timeout,
+                no_valid_event_timeout,
+                no_valid_event_deadline: Instant::now() + no_valid_event_timeout,
+                line_started_at: None,
             }
         }
 
-        pub fn line_deadline(&self) -> Instant {
-            self.line_deadline
+        pub fn effective_deadline(&self) -> Instant {
+            let mut dl = self.no_valid_event_deadline;
+            if let Some(started) = self.line_started_at {
+                dl = dl.min(started + self.line_timeout);
+            }
+            dl
         }
 
-        pub fn reset_line_deadline(&mut self) {
-            self.line_deadline = Instant::now() + self.line_timeout;
+        pub fn finish_line(&mut self) {
+            self.line_started_at = None;
+        }
+
+        pub fn mark_valid_event(&mut self) {
+            self.line_started_at = None;
+            self.no_valid_event_deadline = Instant::now() + self.no_valid_event_timeout;
         }
     }
 
     impl Read for DeadlineStream {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let now = Instant::now();
-            if now >= self.line_deadline {
-                return Err(std::io::Error::new(
-                    ErrorKind::TimedOut,
-                    "watch client line completion deadline exceeded",
-                ));
+            let idle_deadline = Instant::now() + self.idle_timeout;
+            loop {
+                if WATCH_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        ErrorKind::ConnectionAborted,
+                        "watch shutdown requested",
+                    ));
+                }
+                let now = Instant::now();
+                let hard_deadline = self.effective_deadline();
+                if now >= hard_deadline || now >= idle_deadline {
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "watch client read timed out",
+                    ));
+                }
+                let remaining = hard_deadline.min(idle_deadline).saturating_duration_since(now);
+                let slice = remaining
+                    .min(Duration::from_millis(100))
+                    .max(Duration::from_millis(1));
+                self.inner.set_read_timeout(Some(slice))?;
+                match self.inner.read(buf) {
+                    Ok(n) => {
+                        if n > 0 && self.line_started_at.is_none() {
+                            self.line_started_at = Some(Instant::now());
+                        }
+                        return Ok(n);
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
-            let remaining = self.line_deadline.saturating_duration_since(now);
-            let next_timeout = self
-                .idle_timeout
-                .min(remaining)
-                .max(Duration::from_millis(1));
-            self.inner.set_read_timeout(Some(next_timeout))?;
-            self.inner.read(buf)
         }
     }
 
@@ -357,23 +405,29 @@ mod unix_watch {
 }
 
 trait WatchBufRead: BufRead {
-    fn line_deadline(&self) -> Option<Instant> {
+    fn effective_deadline(&self) -> Option<Instant> {
         None
     }
 
-    fn reset_line_deadline(&mut self) {}
+    fn finish_line(&mut self) {}
+
+    fn mark_valid_event(&mut self) {}
 }
 
 impl WatchBufRead for std::io::StdinLock<'_> {}
 
 #[cfg(unix)]
 impl WatchBufRead for std::io::BufReader<unix_watch::DeadlineStream> {
-    fn line_deadline(&self) -> Option<Instant> {
-        Some(self.get_ref().line_deadline())
+    fn effective_deadline(&self) -> Option<Instant> {
+        Some(self.get_ref().effective_deadline())
     }
 
-    fn reset_line_deadline(&mut self) {
-        self.get_mut().reset_line_deadline();
+    fn finish_line(&mut self) {
+        self.get_mut().finish_line();
+    }
+
+    fn mark_valid_event(&mut self) {
+        self.get_mut().mark_valid_event();
     }
 }
 
@@ -386,7 +440,13 @@ fn process_watch_reader<R: WatchBufRead>(
     let mut buf: Vec<u8> = Vec::new();
     let cap = (MAX_WATCH_LINE_BYTES + 1) as u64;
     loop {
-        if let Some(dl) = reader.line_deadline() {
+        #[cfg(unix)]
+        if is_socket
+            && unix_watch::WATCH_SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(false);
+        }
+        if let Some(dl) = reader.effective_deadline() {
             if Instant::now() >= dl {
                 let alert = watch_ingest_error_payload(
                     "client_timeout",
@@ -398,6 +458,23 @@ fn process_watch_reader<R: WatchBufRead>(
         buf.clear();
         let n = match (&mut *reader).take(cap).read_until(b'\n', &mut buf) {
             Ok(n) => n,
+            Err(e)
+                if is_socket
+                    && e.kind() == std::io::ErrorKind::ConnectionAborted
+                    && {
+                        #[cfg(unix)]
+                        {
+                            unix_watch::WATCH_SHUTDOWN_REQUESTED
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            false
+                        }
+                    } =>
+            {
+                return Ok(false);
+            }
             Err(e)
                 if is_socket
                     && matches!(
@@ -431,6 +508,23 @@ fn process_watch_reader<R: WatchBufRead>(
                         Ok(avail) => avail,
                         Err(e)
                             if is_socket
+                                && e.kind() == std::io::ErrorKind::ConnectionAborted
+                                && {
+                                    #[cfg(unix)]
+                                    {
+                                        unix_watch::WATCH_SHUTDOWN_REQUESTED
+                                            .load(std::sync::atomic::Ordering::SeqCst)
+                                    }
+                                    #[cfg(not(unix))]
+                                    {
+                                        false
+                                    }
+                                } =>
+                        {
+                            return Ok(false);
+                        }
+                        Err(e)
+                            if is_socket
                                 && matches!(
                                     e.kind(),
                                     std::io::ErrorKind::WouldBlock
@@ -457,6 +551,7 @@ fn process_watch_reader<R: WatchBufRead>(
                     reader.consume(len);
                 }
             }
+            reader.finish_line();
             let alert = watch_ingest_error_payload(
                 "line_too_large",
                 &format!("NDJSON line exceeds {MAX_WATCH_LINE_BYTES} byte cap"),
@@ -466,6 +561,7 @@ fn process_watch_reader<R: WatchBufRead>(
             }
             continue;
         }
+        reader.finish_line();
         let Ok(line) = std::str::from_utf8(&buf) else {
             let alert =
                 watch_ingest_error_payload("invalid_utf8", "NDJSON line is not valid UTF-8");
@@ -477,7 +573,7 @@ fn process_watch_reader<R: WatchBufRead>(
         match watcher.ingest_line(line) {
             Ok(alerts) => {
                 if !line.trim().is_empty() {
-                    reader.reset_line_deadline();
+                    reader.mark_valid_event();
                 }
                 for alert in alerts {
                     if emit_watch_json_line(stdout, &alert.payload.to_string())? {
@@ -556,4 +652,57 @@ pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
         let _ = emit_watch_json_line(&mut stdout, &watcher.final_digest_json().to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_line_timeout_never_undercuts_idle_timeout_above_30s() {
+        // Without explicit SCRY_WATCH_LINE_TIMEOUT_MS, an idle timeout above 30s (e.g. 40s)
+        // must not be silently truncated to 30s.
+        let idle = Duration::from_millis(40_000);
+        let line = watch_client_line_timeout(idle);
+        assert!(
+            line >= idle,
+            "default line timeout ({line:?}) must not undercut idle timeout ({idle:?})"
+        );
+
+        let max_idle = Duration::from_millis(MAX_WATCH_CLIENT_TIMEOUT_MS);
+        let max_line = watch_client_line_timeout(max_idle);
+        assert!(
+            max_line >= max_idle,
+            "default line timeout ({max_line:?}) must not undercut max idle timeout ({max_idle:?})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deadline_stream_starts_line_timer_on_first_byte_not_previous_event() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (mut writer, reader_sock) = UnixStream::pair().expect("unix socket pair");
+        // Quiet idle window is 600ms, unfinished-line completion timeout is 200ms.
+        // A 280ms quiet pause BEFORE sending the first byte of the next line must succeed
+        // because the per-line deadline only starts when the first byte arrives.
+        let mut stream = unix_watch::DeadlineStream::new(
+            reader_sock,
+            Duration::from_millis(600),
+            Duration::from_millis(200),
+        );
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(280));
+            writer.write_all(b"ok\n").unwrap();
+            writer.flush().unwrap();
+        });
+
+        let mut buf = [0u8; 8];
+        let n = stream
+            .read(&mut buf)
+            .expect("quiet pause shorter than idle_timeout must not trip line_timeout");
+        assert_eq!(&buf[..n], b"ok\n");
+        handle.join().unwrap();
+    }
 }

@@ -126,3 +126,84 @@ fn scry_watch_sock_refuses_active_socket_and_times_out_silent_peer() {
         "expected final digest with steps=1, got: {final_digest}"
     );
 }
+
+#[test]
+fn scry_watch_sock_stops_promptly_on_sigterm_and_sigint_while_client_is_sending() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let bin = env!("CARGO_BIN_EXE_scry");
+    let dir = TempDirGuard::new("gui-sig-while-sending");
+
+    for sig in ["-TERM", "-INT"] {
+        let sock_path = dir.0.join(format!("watch{sig}.sock"));
+        let mut child = Command::new(bin)
+            .args(["watch", "--sock", sock_path.to_str().unwrap()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn scry watch --sock");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut client = loop {
+            match UnixStream::connect(&sock_path) {
+                Ok(s) => break s,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("scry watch did not listen for {sig}: {e}"),
+            }
+        };
+
+        let stop_client = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop_client);
+        let sender = std::thread::spawn(move || {
+            let mut i = 0u64;
+            while !stop_clone.load(Ordering::Relaxed) {
+                let msg = format!(
+                    "{{\"event\":\"node\",\"id\":\"n{i}\",\"kind\":\"Subgoal\",\"title\":\"s{i}\"}}\n"
+                );
+                if client.write_all(msg.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = client.flush();
+                i += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+
+        std::thread::sleep(Duration::from_millis(160));
+        let pid = child.id().to_string();
+        assert!(Command::new("kill")
+            .args([sig, &pid])
+            .status()
+            .unwrap()
+            .success());
+
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        let exited = loop {
+            match child.try_wait().expect("try_wait") {
+                Some(status) => break Some(status),
+                None if Instant::now() < wait_deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                None => break None,
+            }
+        };
+
+        stop_client.store(true, Ordering::Relaxed);
+        let _ = sender.join();
+
+        if exited.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("scry watch ignored {sig} while a client was actively sending");
+        }
+        let status = exited.unwrap();
+        assert_eq!(status.code(), Some(0), "scry watch must exit 0 on {sig}");
+        assert!(
+            !sock_path.exists(),
+            "socket must be unlinked on {sig} shutdown"
+        );
+    }
+}
