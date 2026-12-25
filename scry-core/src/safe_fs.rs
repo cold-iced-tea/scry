@@ -11,14 +11,47 @@
 //!   eliminating pathname-to-open TOCTOU escapes and intermediate-symlink traversal.
 
 use crate::cloister::read_bounded_reader;
+use std::fmt;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
+
+/// Outcome of a confined regular-file read distinguishing benign absence (`NotFound`)
+/// from a security/type/size refusal (`Refused`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfinedReadError {
+    /// Target path does not exist on disk (e.g., deleted in working tree).
+    NotFound(String),
+    /// Target path was refused (symlink, non-regular file, oversized, escaping path, or I/O error).
+    Refused(String),
+}
+
+impl ConfinedReadError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotFound(m) | Self::Refused(m) => m,
+        }
+    }
+
+    pub fn into_message(self) -> String {
+        match self {
+            Self::NotFound(m) | Self::Refused(m) => m,
+        }
+    }
+}
+
+impl fmt::Display for ConfinedReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
 
 #[cfg(unix)]
 mod unix_open {
+    use super::ConfinedReadError;
     use std::ffi::{c_char, c_int, CString};
     use std::fs::{File, OpenOptions};
+    use std::io::ErrorKind;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
@@ -205,14 +238,14 @@ mod unix_open {
         fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
     }
 
-    fn verify_regular_fd(file: File, label: &str) -> Result<File, String> {
+    fn verify_regular_fd(file: File, label: &str) -> Result<File, ConfinedReadError> {
         let meta = file
             .metadata()
-            .map_err(|e| format!("failed to stat `{label}`: {e}"))?;
+            .map_err(|e| ConfinedReadError::Refused(format!("failed to stat `{label}`: {e}")))?;
         if !meta.file_type().is_file() {
-            return Err(format!(
+            return Err(ConfinedReadError::Refused(format!(
                 "`{label}` is not a regular file (refusing special file or directory)"
-            ));
+            )));
         }
         Ok(file)
     }
@@ -226,45 +259,53 @@ mod unix_open {
             .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             .open(path)
             .map_err(|e| format!("failed to open `{label}`: {e}"))?;
-        verify_regular_fd(file, &label)
+        verify_regular_fd(file, &label).map_err(ConfinedReadError::into_message)
     }
 
     /// Open `rel_path` strictly beneath `root_dir` by opening a directory descriptor for
     /// `root_dir` and walking each component via `openat` with `O_NOFOLLOW`.
-    pub fn open_confined_regular(root_dir: &Path, rel_path: &Path) -> Result<File, String> {
+    pub fn open_confined_regular(
+        root_dir: &Path,
+        rel_path: &Path,
+    ) -> Result<File, ConfinedReadError> {
         let mut segments: Vec<CString> = Vec::new();
         for comp in rel_path.components() {
             match comp {
                 Component::Normal(seg) => {
                     let c = CString::new(seg.as_bytes()).map_err(|_| {
-                        format!(
+                        ConfinedReadError::Refused(format!(
                             "invalid NUL byte in relative path `{}`",
                             rel_path.display()
-                        )
+                        ))
                     })?;
                     segments.push(c);
                 }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
+                    return Err(ConfinedReadError::Refused(format!(
                         "relative path `{}` escapes repository root",
                         rel_path.display()
-                    ));
+                    )));
                 }
             }
         }
         if segments.is_empty() {
-            return Err(format!(
+            return Err(ConfinedReadError::Refused(format!(
                 "`{}` is not a regular file (refusing special file or directory)",
                 rel_path.display()
-            ));
+            )));
         }
 
         let mut cur_dir = OpenOptions::new()
             .read(true)
             .custom_flags(O_DIRECTORY | O_CLOEXEC)
             .open(root_dir)
-            .map_err(|e| format!("failed to open root directory `{}`: {e}", root_dir.display()))?;
+            .map_err(|e| {
+                ConfinedReadError::Refused(format!(
+                    "failed to open root directory `{}`: {e}",
+                    root_dir.display()
+                ))
+            })?;
 
         let label = rel_path.display().to_string();
         let last_idx = segments.len() - 1;
@@ -280,7 +321,14 @@ mod unix_open {
             };
             if fd < 0 {
                 let err = std::io::Error::last_os_error();
-                return Err(format!("failed to traverse `{label}` without symlinks: {err}"));
+                if err.kind() == ErrorKind::NotFound {
+                    return Err(ConfinedReadError::NotFound(format!(
+                        "`{label}` not found: {err}"
+                    )));
+                }
+                return Err(ConfinedReadError::Refused(format!(
+                    "failed to traverse `{label}` without symlinks: {err}"
+                )));
             }
             // SAFETY: `fd` was just returned by `openat` and is uniquely owned here.
             cur_dir = unsafe { File::from_raw_fd(fd) };
@@ -298,7 +346,14 @@ mod unix_open {
         };
         if leaf_fd < 0 {
             let err = std::io::Error::last_os_error();
-            return Err(format!("failed to open `{label}` without symlinks: {err}"));
+            if err.kind() == ErrorKind::NotFound {
+                return Err(ConfinedReadError::NotFound(format!(
+                    "`{label}` not found: {err}"
+                )));
+            }
+            return Err(ConfinedReadError::Refused(format!(
+                "failed to open `{label}` without symlinks: {err}"
+            )));
         }
         // SAFETY: `leaf_fd` was just returned by `openat` and is uniquely owned here.
         let file = unsafe { File::from_raw_fd(leaf_fd) };
@@ -308,7 +363,9 @@ mod unix_open {
 
 #[cfg(not(unix))]
 mod unix_open {
+    use super::ConfinedReadError;
     use std::fs::File;
+    use std::io::ErrorKind;
     use std::path::{Component, Path};
 
     pub fn open_regular_nofollow_nonblock(path: &Path) -> Result<File, String> {
@@ -334,46 +391,83 @@ mod unix_open {
         Ok(file)
     }
 
-    pub fn open_confined_regular(root_dir: &Path, rel_path: &Path) -> Result<File, String> {
+    pub fn open_confined_regular(
+        root_dir: &Path,
+        rel_path: &Path,
+    ) -> Result<File, ConfinedReadError> {
+        let mut cur = root_dir.to_path_buf();
+        let mut count = 0usize;
         for comp in rel_path.components() {
             match comp {
-                Component::Normal(_) | Component::CurDir => {}
+                Component::Normal(seg) => {
+                    cur.push(seg);
+                    count += 1;
+                    let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
+                        if e.kind() == ErrorKind::NotFound {
+                            ConfinedReadError::NotFound(format!(
+                                "`{}` not found: {e}",
+                                rel_path.display()
+                            ))
+                        } else {
+                            ConfinedReadError::Refused(format!(
+                                "failed to stat `{}`: {e}",
+                                rel_path.display()
+                            ))
+                        }
+                    })?;
+                    if meta.file_type().is_symlink() {
+                        return Err(ConfinedReadError::Refused(format!(
+                            "refusing symlink component in `{}`",
+                            rel_path.display()
+                        )));
+                    }
+                }
+                Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
+                    return Err(ConfinedReadError::Refused(format!(
                         "relative path `{}` escapes repository root",
                         rel_path.display()
-                    ));
+                    )));
                 }
             }
         }
-        let full = root_dir.join(rel_path);
-        open_regular_nofollow_nonblock(&full)
+        if count == 0 {
+            return Err(ConfinedReadError::Refused(format!(
+                "`{}` is not a regular file (refusing special file or directory)",
+                rel_path.display()
+            )));
+        }
+        open_regular_nofollow_nonblock(&cur).map_err(ConfinedReadError::Refused)
     }
 }
 
-fn read_regular_fd_bytes(file: File, label: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+fn read_regular_fd_bytes(
+    file: File,
+    label: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ConfinedReadError> {
     let meta = file
         .metadata()
-        .map_err(|e| format!("failed to stat `{label}`: {e}"))?;
+        .map_err(|e| ConfinedReadError::Refused(format!("failed to stat `{label}`: {e}")))?;
     if !meta.file_type().is_file() {
-        return Err(format!(
+        return Err(ConfinedReadError::Refused(format!(
             "`{label}` is not a regular file (refusing special file or directory)"
-        ));
+        )));
     }
     if meta.len() > max_bytes {
-        return Err(format!(
+        return Err(ConfinedReadError::Refused(format!(
             "`{label}` exceeds maximum allowed size of {max_bytes} bytes"
-        ));
+        )));
     }
     let cap = meta.len().min(max_bytes) as usize;
     let mut buf = Vec::with_capacity(cap);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
-        .map_err(|e| format!("failed to read `{label}`: {e}"))?;
+        .map_err(|e| ConfinedReadError::Refused(format!("failed to read `{label}`: {e}")))?;
     if (buf.len() as u64) > max_bytes {
-        return Err(format!(
+        return Err(ConfinedReadError::Refused(format!(
             "`{label}` exceeds maximum allowed size of {max_bytes} bytes"
-        ));
+        )));
     }
     Ok(buf)
 }
@@ -395,57 +489,37 @@ pub fn read_regular_file_nofollow_bounded(path: &Path, max_bytes: u64) -> Result
 }
 
 /// Open `rel_path` strictly inside `root_dir` via component-wise `openat` (`O_NOFOLLOW`),
-/// verify regular-file type on the opened fd, and read up to `max_bytes` bytes from that same fd.
-pub fn read_confined_regular_bytes(
+/// verify regular-file type on the opened fd, and read up to `max_bytes` bytes from that same fd,
+/// distinguishing missing files (`NotFound`) from refused files (`Refused`).
+pub fn read_confined_regular_bytes_checked(
     root_dir: &Path,
     rel_path: &Path,
     max_bytes: u64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ConfinedReadError> {
     let file = unix_open::open_confined_regular(root_dir, rel_path)?;
     read_regular_fd_bytes(file, &rel_path.display().to_string(), max_bytes)
 }
 
-/// UTF-8 wrapper around [`read_confined_regular_bytes`].
+/// UTF-8 wrapper around [`read_confined_regular_bytes_checked`].
+pub fn read_confined_regular_string_checked(
+    root_dir: &Path,
+    rel_path: &Path,
+    max_bytes: u64,
+) -> Result<String, ConfinedReadError> {
+    let bytes = read_confined_regular_bytes_checked(root_dir, rel_path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| {
+        ConfinedReadError::Refused(format!("`{}` is not valid UTF-8: {e}", rel_path.display()))
+    })
+}
+
+/// String-error wrapper around [`read_confined_regular_bytes_checked`].
 pub fn read_confined_regular_string(
     root_dir: &Path,
     rel_path: &Path,
     max_bytes: u64,
 ) -> Result<String, String> {
-    let bytes = read_confined_regular_bytes(root_dir, rel_path, max_bytes)?;
-    String::from_utf8(bytes)
-        .map_err(|e| format!("`{}` is not valid UTF-8: {e}", rel_path.display()))
-}
-
-/// Read a regular file confined inside `canon_root` given either a relative path or an absolute
-/// path rooted at `canon_root` (or an alias whose shallowest matching ancestor canonicalizes to
-/// `canon_root`), walking all components beneath `canon_root` via `openat` without following links.
-pub fn read_repo_confined_bytes_by_path(
-    canon_root: &Path,
-    path: &Path,
-    max_bytes: u64,
-) -> Option<Vec<u8>> {
-    if path.is_relative() {
-        return read_confined_regular_bytes(canon_root, path, max_bytes).ok();
-    }
-    if let Ok(rel) = path.strip_prefix(canon_root) {
-        return read_confined_regular_bytes(canon_root, rel, max_bytes).ok();
-    }
-    // Handle callers that constructed `repo_path.join(rel)` where `repo_path` itself had a
-    // symlinked system ancestor (e.g. `/var` -> `/private/var`), stopping at the shallowest
-    // prefix matching `canon_root` so no symlink inside the repository is ever traversed.
-    let mut prefix = std::path::PathBuf::new();
-    let comps: Vec<Component<'_>> = path.components().collect();
-    for (idx, comp) in comps.iter().enumerate() {
-        prefix.push(comp.as_os_str());
-        if idx + 1 >= comps.len() {
-            break;
-        }
-        if std::fs::canonicalize(&prefix).ok().as_deref() == Some(canon_root) {
-            let rel = path.strip_prefix(&prefix).ok()?;
-            return read_confined_regular_bytes(canon_root, rel, max_bytes).ok();
-        }
-    }
-    None
+    read_confined_regular_string_checked(root_dir, rel_path, max_bytes)
+        .map_err(ConfinedReadError::into_message)
 }
 
 #[cfg(all(test, unix))]
@@ -487,47 +561,53 @@ mod tests {
         std::fs::write(&real_file, "fn ok() {}\n").unwrap();
         let canon_root = std::fs::canonicalize(&repo).unwrap();
 
-        // 1. Valid regular file succeeds (relative and canonical absolute).
+        // 1. Valid regular file succeeds.
         assert_eq!(
-            read_repo_confined_bytes_by_path(&canon_root, Path::new("real_sub/ok.rs"), 1024),
-            Some(b"fn ok() {}\n".to_vec())
-        );
-        assert_eq!(
-            read_repo_confined_bytes_by_path(&canon_root, &canon_root.join("real_sub/ok.rs"), 1024),
-            Some(b"fn ok() {}\n".to_vec())
+            read_confined_regular_bytes_checked(&canon_root, Path::new("real_sub/ok.rs"), 1024),
+            Ok(b"fn ok() {}\n".to_vec())
         );
 
-        // 2. Intermediate directory symlink inside repo is refused without following.
+        // 2. Missing file returns NotFound (distinct from Refused).
+        assert!(matches!(
+            read_confined_regular_bytes_checked(&canon_root, Path::new("real_sub/missing.rs"), 1024),
+            Err(ConfinedReadError::NotFound(_))
+        ));
+
+        // 3. Intermediate directory symlink inside repo is Refused without following.
         let sym_sub = repo.join("sym_sub");
         symlink(&real_sub, &sym_sub).unwrap();
-        assert!(
-            read_repo_confined_bytes_by_path(&canon_root, &canon_root.join("sym_sub/ok.rs"), 1024)
-                .is_none(),
-            "intermediate directory symlink must be rejected"
-        );
+        assert!(matches!(
+            read_confined_regular_bytes_checked(&canon_root, Path::new("sym_sub/ok.rs"), 1024),
+            Err(ConfinedReadError::Refused(_))
+        ));
 
-        // 3. Leaf symlink inside repo is refused without following.
+        // 4. Leaf symlink inside repo is Refused without following.
         let sym_leaf = real_sub.join("link.rs");
         symlink(&real_file, &sym_leaf).unwrap();
-        assert!(
-            read_repo_confined_bytes_by_path(&canon_root, &canon_root.join("real_sub/link.rs"), 1024)
-                .is_none(),
-            "leaf symlink must be rejected"
-        );
+        assert!(matches!(
+            read_confined_regular_bytes_checked(&canon_root, Path::new("real_sub/link.rs"), 1024),
+            Err(ConfinedReadError::Refused(_))
+        ));
 
-        // 4. Oversized file is refused.
-        assert!(
-            read_repo_confined_bytes_by_path(&canon_root, Path::new("real_sub/ok.rs"), 4).is_none(),
-            "file exceeding max_bytes must be rejected"
-        );
+        // 5. Oversized file is Refused.
+        assert!(matches!(
+            read_confined_regular_bytes_checked(&canon_root, Path::new("real_sub/ok.rs"), 4),
+            Err(ConfinedReadError::Refused(_))
+        ));
 
-        // 5. Unattached FIFO is refused immediately without blocking.
+        // 6. Parent traversal is Refused.
+        assert!(matches!(
+            read_confined_regular_bytes_checked(&canon_root, Path::new("../repo/real_sub/ok.rs"), 1024),
+            Err(ConfinedReadError::Refused(_))
+        ));
+
+        // 7. Unattached FIFO is Refused immediately without blocking.
         let fifo = real_sub.join("pipe.rs");
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let (tx, rx) = std::sync::mpsc::channel();
         let cr = canon_root.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(read_repo_confined_bytes_by_path(
+            let _ = tx.send(read_confined_regular_bytes_checked(
                 &cr,
                 Path::new("real_sub/pipe.rs"),
                 1024,
@@ -536,6 +616,6 @@ mod tests {
         let got = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("confined open blocked on FIFO");
-        assert!(got.is_none(), "FIFO must be rejected");
+        assert!(matches!(got, Err(ConfinedReadError::Refused(_))));
     }
 }

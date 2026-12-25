@@ -1,7 +1,7 @@
-use super::cargo_deps::discover_cargo_deps;
+use super::cargo_deps::discover_cargo_deps_with_refused;
 use super::git_numstat::{
     is_copy_status, is_rename_status, is_single_path_status, parse_commit_frame_header,
-    read_repo_confined_bytes, COMMIT_FRAME_SENTINEL, GIT_COMMIT_FORMAT_ARG,
+    COMMIT_FRAME_SENTINEL, GIT_COMMIT_FORMAT_ARG,
 };
 use super::{classify_module, module_for_path, CommitFrame, Coupling, ModuleSnapshot, RepoAtlas};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -238,6 +238,7 @@ fn build_headless_atlas_from_commits(
             file_symbols: HashMap::new(),
             file_co_changes: Vec::new(),
             voronoi_cells: Vec::new(),
+            refused_files: Vec::new(),
         };
     }
 
@@ -438,6 +439,7 @@ fn build_headless_atlas_from_commits(
         file_symbols: HashMap::new(),
         file_co_changes,
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     }
 }
 
@@ -651,7 +653,15 @@ pub fn index_git_repo_headless(
 
     type HeadLocMap = HashMap<String, Vec<(String, i64)>>;
 
-    let (commits_res, static_deps, head_data) = std::thread::scope(|s| {
+    let canon_root = repo_path.canonicalize().map_err(|e| {
+        format!(
+            "failed to canonicalize repository root `{}`: {e}",
+            repo_path.display()
+        )
+    })?;
+    let canon_root_ref = canon_root.as_path();
+
+    let (commits_res, (static_deps, mut refused_files), head_data) = std::thread::scope(|s| {
         let h_deps = s.spawn(|| {
             let deps_root = if repo_path.join(".git").exists() {
                 repo_path.to_path_buf()
@@ -667,40 +677,43 @@ pub fn index_git_repo_headless(
                     .filter(|p| p.is_dir())
                     .unwrap_or_else(|| repo_path.to_path_buf())
             };
-            discover_cargo_deps(&deps_root)
+            discover_cargo_deps_with_refused(&deps_root)
         });
 
-        let h_ls = s.spawn(|| -> Option<(HashSet<String>, Option<HeadLocMap>)> {
-            if mode == HeadlessIndexMode::HistoryForCheckDiff {
-                return None;
-            }
-            let ls_out = Command::new("git")
-                .arg("-C")
-                .arg(repo_path)
-                .args([
-                    "-c",
-                    "core.quotepath=false",
-                    "ls-tree",
-                    "-r",
-                    "-z",
-                    "--name-only",
-                    "HEAD",
-                ])
-                .output()
-                .ok()?;
-            if !ls_out.status.success() {
-                return None;
-            }
-            let head_files: HashSet<String> = ls_out
-                .stdout
-                .split(|&b| b == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect();
-            let loc_map = if need_head_loc {
-                let canon_root = repo_path.canonicalize().ok();
-                let mut by_mod: HeadLocMap = HashMap::new();
-                if let Some(cr) = canon_root.as_deref() {
+        type HeadLocWithRefused = (HeadLocMap, Vec<(String, String)>);
+        type HeadTreeScan = (HashSet<String>, Option<HeadLocWithRefused>);
+
+        let h_ls =
+            s.spawn(|| -> Option<HeadTreeScan> {
+                if mode == HeadlessIndexMode::HistoryForCheckDiff {
+                    return None;
+                }
+                let ls_out = Command::new("git")
+                    .arg("-C")
+                    .arg(repo_path)
+                    .args([
+                        "-c",
+                        "core.quotepath=false",
+                        "ls-tree",
+                        "-r",
+                        "-z",
+                        "--name-only",
+                        "HEAD",
+                    ])
+                    .output()
+                    .ok()?;
+                if !ls_out.status.success() {
+                    return None;
+                }
+                let head_files: HashSet<String> = ls_out
+                    .stdout
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect();
+                let loc_map = if need_head_loc {
+                    let mut by_mod: HeadLocMap = HashMap::new();
+                    let mut loc_refused: Vec<(String, String)> = Vec::new();
                     let candidates: Vec<&str> = head_files
                         .iter()
                         .map(String::as_str)
@@ -708,48 +721,58 @@ pub fn index_git_repo_headless(
                         .collect();
                     let loc_workers = 4usize.min(candidates.len().max(1));
                     let chunk_size = candidates.len().div_ceil(loc_workers).max(1);
-                    let partials: Vec<HeadLocMap> = std::thread::scope(|ls| {
-                        let handles: Vec<_> = candidates
-                            .chunks(chunk_size)
-                            .map(|chunk| {
-                                ls.spawn(move || {
-                                    let mut local: HeadLocMap = HashMap::new();
-                                    for &p in chunk {
-                                        let Some(bytes) = read_repo_confined_bytes(
-                                            cr,
-                                            &repo_path.join(p),
-                                            crate::cloister::MAX_INPUT_BYTES,
-                                        ) else {
-                                            continue;
-                                        };
-                                        if bytes.contains(&0) {
-                                            continue;
+                    let partials: Vec<(HeadLocMap, Vec<(String, String)>)> =
+                        std::thread::scope(|ls| {
+                            let handles: Vec<_> = candidates
+                                .chunks(chunk_size)
+                                .map(|chunk| {
+                                    ls.spawn(move || {
+                                        let mut local: HeadLocMap = HashMap::new();
+                                        let mut local_refused: Vec<(String, String)> = Vec::new();
+                                        for &p in chunk {
+                                            let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
+                                                canon_root_ref,
+                                                Path::new(p),
+                                                crate::cloister::MAX_INPUT_BYTES,
+                                            ) {
+                                                Ok(b) => b,
+                                                Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => continue,
+                                                Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                                                    local_refused.push((p.to_string(), reason));
+                                                    continue;
+                                                }
+                                            };
+                                            if bytes.contains(&0) {
+                                                continue;
+                                            }
+                                            let lines = bytes
+                                                .iter()
+                                                .filter(|&&b| b == b'\n')
+                                                .count()
+                                                as i64;
+                                            local
+                                                .entry(module_for_path(p))
+                                                .or_default()
+                                                .push((p.to_string(), lines.max(1)));
                                         }
-                                        let lines =
-                                            bytes.iter().filter(|&&b| b == b'\n').count() as i64;
-                                        local
-                                            .entry(module_for_path(p))
-                                            .or_default()
-                                            .push((p.to_string(), lines.max(1)));
-                                    }
-                                    local
+                                        (local, local_refused)
+                                    })
                                 })
-                            })
-                            .collect();
-                        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-                    });
-                    for partial in partials {
+                                .collect();
+                            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                        });
+                    for (partial, mut part_refused) in partials {
                         for (m, mut entries) in partial {
                             by_mod.entry(m).or_default().append(&mut entries);
                         }
+                        loc_refused.append(&mut part_refused);
                     }
-                }
-                Some(by_mod)
-            } else {
-                None
-            };
-            Some((head_files, loc_map))
-        });
+                    Some((by_mod, loc_refused))
+                } else {
+                    None
+                };
+                Some((head_files, loc_map))
+            });
 
         let commits = fetch_git_name_status_commits(repo_path, max_commits);
 
@@ -761,10 +784,9 @@ pub fn index_git_repo_headless(
     });
 
     let raw_commits = commits_res?;
-    let name = repo_path
-        .canonicalize()
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+    let name = canon_root
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| repo_path.display().to_string());
 
     let mut atlas = build_headless_atlas_from_commits(
@@ -780,7 +802,8 @@ pub fn index_git_repo_headless(
 
     if let Some((head_files, loc_map_opt)) = head_data {
         if let Some(latest) = atlas.frames.last_mut() {
-            if let Some(mut by_mod) = loc_map_opt {
+            if let Some((mut by_mod, mut loc_refused)) = loc_map_opt {
+                refused_files.append(&mut loc_refused);
                 let mut total_loc = 0_i64;
                 for m in &mut latest.modules {
                     if let Some(mut sorted) = by_mod.remove(&m.name) {
@@ -827,6 +850,9 @@ pub fn index_git_repo_headless(
         }
     }
 
+    refused_files.sort();
+    refused_files.dedup();
+    atlas.refused_files = refused_files;
     Ok(atlas)
 }
 
@@ -836,7 +862,7 @@ pub fn index_git_repo_headless(
 ///
 /// Ideal for pure static dependency traversals like `scry-cli fathom`.
 pub fn index_git_repo_deps_only(repo_path: &Path) -> Result<RepoAtlas, String> {
-    let (static_deps, ls_res) = std::thread::scope(|s| {
+    let ((static_deps, refused_files), ls_res) = std::thread::scope(|s| {
         let h_deps = s.spawn(|| {
             let deps_root = Command::new("git")
                 .arg("-C")
@@ -848,7 +874,7 @@ pub fn index_git_repo_deps_only(repo_path: &Path) -> Result<RepoAtlas, String> {
                 .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| repo_path.to_path_buf());
-            discover_cargo_deps(&deps_root)
+            discover_cargo_deps_with_refused(&deps_root)
         });
         let ls_out = Command::new("git")
             .arg("-C")
@@ -934,5 +960,6 @@ pub fn index_git_repo_deps_only(repo_path: &Path) -> Result<RepoAtlas, String> {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files,
     })
 }

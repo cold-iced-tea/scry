@@ -204,6 +204,7 @@ fn make_atlas_with_modules(repo_path: &std::path::Path, mod_names: &[&str]) -> R
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     }
 }
 

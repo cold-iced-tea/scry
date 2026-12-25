@@ -92,6 +92,7 @@ fn bb_r14_0003_horizon_strips_match_modules_by_name_across_commits() {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
 
     let strips = build_horizon_strips(&atlas, 7);

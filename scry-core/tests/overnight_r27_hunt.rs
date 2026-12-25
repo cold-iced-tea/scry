@@ -88,6 +88,7 @@ fn non_contiguous_repo_atlas() -> RepoAtlas {
             },
         ],
         file_co_changes: Vec::new(),
+        refused_files: Vec::new(),
     }
 }
 

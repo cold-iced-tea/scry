@@ -1125,6 +1125,7 @@ fn perf_bench_digest_and_divination() {
         file_co_changes: Vec::new(),
         file_symbols: std::collections::HashMap::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
 
     let t0 = Instant::now();

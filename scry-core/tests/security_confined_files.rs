@@ -240,3 +240,262 @@ fn load_wards_file_concurrent_fifo_and_symlink_swap_never_blocks_or_escapes() {
     stop.store(true, Ordering::Relaxed);
     let _ = swapper.join();
 }
+
+#[test]
+fn repo_indexing_and_dom_repo_identical_across_all_path_forms() {
+    use scry_core::{
+        digest_repo_json, discover_cargo_deps, index_git_repo_headless, HeadlessIndexMode,
+    };
+    use serde_json::Value;
+
+    let dir = TempDirGuard::new("path-forms");
+    let real_parent = dir.0.join("real_parent");
+    let repo = real_parent.join("my_repo");
+    let sibling = real_parent.join("sibling");
+    std::fs::create_dir_all(repo.join("crates/alpha/src")).unwrap();
+    std::fs::create_dir_all(repo.join("crates/beta/src")).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+
+    git(&repo, &["init"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/alpha\", \"crates/beta\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("crates/alpha/Cargo.toml"),
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbeta = { path = \"../beta\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("crates/alpha/src/lib.rs"),
+        "pub fn alpha_one() -> i32 { 1 }\npub fn alpha_two() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("crates/beta/Cargo.toml"),
+        "[package]\nname = \"beta\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("crates/beta/src/lib.rs"),
+        "pub fn beta_one() -> i32 { 3 }\n",
+    )
+    .unwrap();
+
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    let sym_parent = dir.0.join("sym_parent");
+    symlink(&real_parent, &sym_parent).unwrap();
+    let via_sym = sym_parent.join("my_repo");
+
+    let abs_str = repo.to_string_lossy().into_owned();
+    let abs_slash = format!("{abs_str}/");
+    let via_sym_str = via_sym.to_string_lossy().into_owned();
+    let via_sym_slash = format!("{via_sym_str}/");
+
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+
+    let run_cli = |cwd: &Path, arg: &str| -> Value {
+        let out = Command::new(bin)
+            .args(["dom", "repo", arg])
+            .current_dir(cwd)
+            .output()
+            .expect("run scry-cli dom repo");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "scry-cli dom repo {arg:?} (cwd={}) failed: stderr={}",
+            cwd.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "clean repo must not emit refused-file warnings for {arg:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("valid dom repo json")
+    };
+
+    let baseline = run_cli(&real_parent, &abs_str);
+    let baseline_loc = baseline["total_loc"].as_i64().unwrap_or(0);
+    assert!(
+        baseline_loc >= 10,
+        "expected non-zero total_loc for baseline, got: {baseline}"
+    );
+    assert!(
+        baseline.get("refused_files").is_none(),
+        "clean repo must have no refused_files: {baseline}"
+    );
+    assert!(
+        baseline["extinct_lots"]
+            .as_array()
+            .is_some_and(|a| a.is_empty()),
+        "clean repo must have no extinct_lots: {baseline}"
+    );
+
+    let cases: Vec<(&str, &Path, &str)> = vec![
+        ("dot", &repo, "."),
+        ("rel_dot_slash", &real_parent, "./my_repo"),
+        ("rel_dot_slash_trailing", &real_parent, "./my_repo/"),
+        ("rel_dot_dot", &sibling, "../my_repo"),
+        ("abs_trailing_slash", &real_parent, &abs_slash),
+        ("symlinked_parent", &dir.0, &via_sym_str),
+        ("symlinked_parent_trailing", &dir.0, &via_sym_slash),
+    ];
+
+    for (label, cwd, arg) in &cases {
+        let got = run_cli(cwd, arg);
+        assert_eq!(
+            got, baseline,
+            "scry-cli dom repo output differed for case `{label}` (arg={arg:?}, cwd={})",
+            cwd.display()
+        );
+    }
+
+    // Also verify full `index_git_repo`, headless `index_git_repo_headless`, and `discover_cargo_deps`
+    // produce identical results for absolute, trailing-slash, and symlinked-parent paths.
+    let expected_deps = vec![("crates/alpha".to_string(), "crates/beta".to_string())];
+    for p in [
+        repo.clone(),
+        PathBuf::from(&abs_slash),
+        via_sym.clone(),
+        PathBuf::from(&via_sym_slash),
+    ] {
+        assert_eq!(
+            discover_cargo_deps(&p),
+            expected_deps,
+            "discover_cargo_deps failed for {}",
+            p.display()
+        );
+        let full = index_git_repo(&p, 10).expect("index_git_repo");
+        assert!(full.refused_files.is_empty());
+        assert_eq!(digest_repo_json(&full), baseline);
+        let headless =
+            index_git_repo_headless(&p, 10, HeadlessIndexMode::HistoryAndHeadLoc)
+                .expect("index_git_repo_headless");
+        assert!(headless.refused_files.is_empty());
+        assert_eq!(digest_repo_json(&headless), baseline);
+    }
+}
+
+#[test]
+fn refused_repository_file_is_reported_not_silently_empty() {
+    use scry_core::{digest_repo_json, index_git_repo_headless, HeadlessIndexMode};
+    use serde_json::Value;
+
+    let dir = TempDirGuard::new("refused-report");
+    let repo = dir.0.join("repo");
+    let outside = dir.0.join("outside");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join("lonely")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    git(&repo, &["init"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"refused-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn good() {}\n").unwrap();
+    std::fs::write(repo.join("src/bad_sym.rs"), "pub fn s() {}\n").unwrap();
+    std::fs::write(repo.join("src/bad_fifo.rs"), "pub fn f() {}\n").unwrap();
+    std::fs::write(repo.join("src/bad_huge.rs"), "pub fn h() {}\n").unwrap();
+    std::fs::write(repo.join("lonely/only.rs"), "pub fn alone() {}\n").unwrap();
+
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    // Replace tracked files with hostile symlink, FIFO, and oversized file.
+    let outside_secret = outside.join("secret.rs");
+    std::fs::write(&outside_secret, "pub fn leaked() {}\n").unwrap();
+
+    std::fs::remove_file(repo.join("src/bad_sym.rs")).unwrap();
+    symlink(&outside_secret, repo.join("src/bad_sym.rs")).unwrap();
+
+    std::fs::remove_file(repo.join("src/bad_fifo.rs")).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(repo.join("src/bad_fifo.rs"))
+        .status()
+        .unwrap()
+        .success());
+
+    let mut huge = b"// ".to_vec();
+    huge.resize((MAX_INPUT_BYTES as usize) + 64, b'z');
+    std::fs::write(repo.join("src/bad_huge.rs"), &huge).unwrap();
+
+    // Replace the sole file in `lonely/` with an escaping symlink.
+    std::fs::remove_file(repo.join("lonely/only.rs")).unwrap();
+    symlink(&outside_secret, repo.join("lonely/only.rs")).unwrap();
+
+    let expected_refused = [
+        "lonely/only.rs",
+        "src/bad_fifo.rs",
+        "src/bad_huge.rs",
+        "src/bad_sym.rs",
+    ];
+
+    // 1. Full indexer reports all refused files.
+    let full = index_git_repo(&repo, 10).expect("index_git_repo");
+    let full_paths: Vec<&str> = full.refused_files.iter().map(|(p, _)| p.as_str()).collect();
+    for exp in expected_refused {
+        assert!(
+            full_paths.contains(&exp),
+            "full index_git_repo must report refused file `{exp}`; got: {:?}",
+            full.refused_files
+        );
+    }
+    let full_json = digest_repo_json(&full);
+    let full_json_paths: Vec<&str> = full_json["refused_files"]
+        .as_array()
+        .expect("digest_repo_json must include refused_files")
+        .iter()
+        .filter_map(|v| v["path"].as_str())
+        .collect();
+    for exp in expected_refused {
+        assert!(
+            full_json_paths.contains(&exp),
+            "digest_repo_json must report `{exp}` in refused_files: {full_json}"
+        );
+    }
+
+    // 2. Headless indexer reports the exact same refused files.
+    let headless = index_git_repo_headless(&repo, 10, HeadlessIndexMode::HistoryAndHeadLoc)
+        .expect("index_git_repo_headless");
+    let headless_paths: Vec<&str> = headless
+        .refused_files
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(headless_paths, full_paths);
+
+    // 3. `scry-cli dom repo` reports refused files both in stdout JSON and on stderr.
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let out = Command::new(bin)
+        .args(["dom", "repo", "."])
+        .current_dir(&repo)
+        .output()
+        .expect("run scry-cli dom repo");
+    assert_eq!(out.status.code(), Some(0));
+    let cli_json: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for exp in expected_refused {
+        assert!(
+            cli_json["refused_files"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v["path"] == exp)),
+            "scry-cli stdout JSON must list refused file `{exp}`: {cli_json}"
+        );
+        assert!(
+            stderr.contains(exp),
+            "scry-cli stderr must warn user about refused file `{exp}`; stderr={stderr}"
+        );
+    }
+}

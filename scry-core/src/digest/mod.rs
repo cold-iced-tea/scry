@@ -151,6 +151,7 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
         }
     }
 
+    let mut extra_refused: Vec<(String, String)> = Vec::new();
     let focused_json = focus.and_then(|q| {
         let m = last
             .modules
@@ -176,22 +177,30 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
             let Some(src_stem) = Path::new(p).file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if let Some(text) = canon_root.as_deref().and_then(|cr| {
-                crate::repo::read_repo_confined_string(
+            if let Some(cr) = canon_root.as_deref() {
+                match crate::safe_fs::read_confined_regular_string_checked(
                     cr,
-                    &root.join(p),
+                    Path::new(p),
                     crate::cloister::MAX_INPUT_BYTES,
-                )
-            }) {
-                for line in text.lines().take(260) {
-                    let t = line.trim();
-                    let target = t
-                        .strip_prefix("use crate::")
-                        .or_else(|| t.strip_prefix("mod "))
-                        .and_then(|r| r.split(|c: char| !c.is_alphanumeric() && c != '_').next())
-                        .unwrap_or("");
-                    if !target.is_empty() && target != src_stem && stems.contains(target) {
-                        intra.push(format!("{src_stem} -> {target}"));
+                ) {
+                    Ok(text) => {
+                        for line in text.lines().take(260) {
+                            let t = line.trim();
+                            let target = t
+                                .strip_prefix("use crate::")
+                                .or_else(|| t.strip_prefix("mod "))
+                                .and_then(|r| {
+                                    r.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+                                })
+                                .unwrap_or("");
+                            if !target.is_empty() && target != src_stem && stems.contains(target) {
+                                intra.push(format!("{src_stem} -> {target}"));
+                            }
+                        }
+                    }
+                    Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => {}
+                    Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                        extra_refused.push((p.clone(), reason));
                     }
                 }
             }
@@ -282,6 +291,16 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
     });
     if let Some(f) = focused_json {
         out["focused"] = f;
+    }
+    let mut refused = atlas.refused_files.clone();
+    refused.extend(extra_refused);
+    refused.sort();
+    refused.dedup();
+    if !refused.is_empty() {
+        out["refused_files"] = json!(refused
+            .into_iter()
+            .map(|(path, reason)| json!({ "path": path, "reason": reason }))
+            .collect::<Vec<_>>());
     }
     out
 }

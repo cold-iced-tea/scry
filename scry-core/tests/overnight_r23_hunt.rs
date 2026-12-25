@@ -316,6 +316,7 @@ fn r23_fuzz_0006_poison_pill_and_blast_radius_handle_non_contiguous_module_ids()
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
 
     // IndexedDependencyGraph::from_atlas must retain all 3 modules, static dep, and co-change ghost.

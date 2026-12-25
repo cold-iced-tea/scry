@@ -292,6 +292,7 @@ fn bb_r2_0002_taint_is_effectively_guarded_order_and_explicit_false() {
         static_deps: Vec::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_symbols: Default::default(),
     };
     let overlay = project_taint_ribbons(

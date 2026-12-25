@@ -1,4 +1,4 @@
-use super::cargo_deps::discover_cargo_deps;
+use super::cargo_deps::discover_cargo_deps_with_refused;
 use super::{classify_module, module_for_path, CommitFrame, Coupling, ModuleSnapshot, RepoAtlas};
 use crate::voronoi::{seed_sites_hilbert, solve_voronoi_level};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -401,48 +401,32 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         file_symbols: HashMap::new(),
         file_co_changes,
         voronoi_cells,
+        refused_files: Vec::new(),
     }
 }
 
-/// Read a regular file strictly confined inside `canon_root`, rejecting symlinks
-/// (intermediate or leaf), FIFOs/sockets/devices, paths escaping `canon_root`, and files
-/// exceeding `max_bytes` via directory-descriptor `openat` (`O_NOFOLLOW | O_NONBLOCK`).
-pub(crate) fn read_repo_confined_bytes(
-    canon_root: &Path,
-    path: &Path,
-    max_bytes: u64,
-) -> Option<Vec<u8>> {
-    crate::safe_fs::read_repo_confined_bytes_by_path(canon_root, path, max_bytes)
-}
-
-/// UTF-8 wrapper around [`read_repo_confined_bytes`].
-pub(crate) fn read_repo_confined_string(
-    canon_root: &Path,
-    path: &Path,
-    max_bytes: u64,
-) -> Option<String> {
-    let bytes = read_repo_confined_bytes(canon_root, path, max_bytes)?;
-    String::from_utf8(bytes).ok()
-}
-
 pub(super) fn scan_file_symbols(
-    repo_path: &Path,
+    canon_root: &Path,
     latest: &CommitFrame,
+    refused_files: &mut Vec<(String, String)>,
 ) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    let Ok(canon_root) = repo_path.canonicalize() else {
-        return map;
-    };
     for m in &latest.modules {
         for (rel, _) in m.top_files.iter().take(12) {
             if !rel.ends_with(".rs") {
                 continue;
             }
-            let full = repo_path.join(rel);
-            let Some(text) =
-                read_repo_confined_string(&canon_root, &full, crate::cloister::MAX_INPUT_BYTES)
-            else {
-                continue;
+            let text = match crate::safe_fs::read_confined_regular_string_checked(
+                canon_root,
+                Path::new(rel),
+                crate::cloister::MAX_INPUT_BYTES,
+            ) {
+                Ok(t) => t,
+                Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => continue,
+                Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                    refused_files.push((rel.clone(), reason));
+                    continue;
+                }
             };
             let mut syms = Vec::new();
             for line in text.lines() {
@@ -550,7 +534,14 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| repo_path.to_path_buf());
-    atlas.static_deps = discover_cargo_deps(&deps_root);
+    let canon_root = repo_path.canonicalize().map_err(|e| {
+        format!(
+            "failed to canonicalize repository root `{}`: {e}",
+            repo_path.display()
+        )
+    })?;
+    let (static_deps, mut refused_files) = discover_cargo_deps_with_refused(&deps_root);
+    atlas.static_deps = static_deps;
     // Hard invariant: only files present in HEAD may contribute to the latest frame's
     // active `top_modules` / `top_files`. Deleted paths belong strictly in `extinct_lots`.
     if let Some(Ok(ls_out)) = ls_res {
@@ -561,7 +552,6 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
                 .filter(|s| !s.is_empty())
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect();
-            let canon_root = repo_path.canonicalize().ok();
             if let Some(latest) = atlas.frames.last_mut() {
                 // Group HEAD files by module once in O(F) instead of O(M * F).
                 let mut files_by_mod: HashMap<String, Vec<&String>> = HashMap::new();
@@ -577,24 +567,28 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
                     let head_mod_files: Vec<(String, i64)> = files_by_mod
                         .get(&m.name)
                         .map(|paths| {
-                            paths
-                                .iter()
-                                .filter_map(|p| {
-                                    let bytes = canon_root.as_deref().and_then(|cr| {
-                                        read_repo_confined_bytes(
-                                            cr,
-                                            &repo_path.join(p.as_str()),
-                                            crate::cloister::MAX_INPUT_BYTES,
-                                        )
-                                    })?;
-                                    if bytes.contains(&0) {
-                                        return None;
+                            let mut kept = Vec::new();
+                            for p in paths {
+                                let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
+                                    &canon_root,
+                                    Path::new(p.as_str()),
+                                    crate::cloister::MAX_INPUT_BYTES,
+                                ) {
+                                    Ok(b) => b,
+                                    Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => continue,
+                                    Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                                        refused_files.push(((*p).clone(), reason));
+                                        continue;
                                     }
-                                    let lines =
-                                        bytes.iter().filter(|&&b| b == b'\n').count() as i64;
-                                    Some(((*p).clone(), lines.max(1)))
-                                })
-                                .collect()
+                                };
+                                if bytes.contains(&0) {
+                                    continue;
+                                }
+                                let lines =
+                                    bytes.iter().filter(|&&b| b == b'\n').count() as i64;
+                                kept.push(((*p).clone(), lines.max(1)));
+                            }
+                            kept
                         })
                         .unwrap_or_default();
                     if head_mod_files.is_empty() {
@@ -619,7 +613,10 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         }
     }
     if let Some(latest) = atlas.frames.last() {
-        atlas.file_symbols = scan_file_symbols(repo_path, latest);
+        atlas.file_symbols = scan_file_symbols(&canon_root, latest, &mut refused_files);
     }
+    refused_files.sort();
+    refused_files.dedup();
+    atlas.refused_files = refused_files;
     Ok(atlas)
 }
