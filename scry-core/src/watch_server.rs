@@ -8,8 +8,10 @@
 //!   same-UID, `ConnectionRefused`) socket inside a user-owned, non-world-writable parent.
 //! - Each line is strictly capped at [`MAX_WATCH_LINE_BYTES`] with O(1)-memory draining of
 //!   oversized lines.
-//! - Each socket peer is bounded by both an idle read timeout and a total connection
-//!   lifetime deadline so neither a silent peer nor a slow-drip peer can block the watcher.
+//! - Each socket peer is bounded by an idle read timeout and a per-unfinished-line
+//!   deadline (reset whenever a valid NDJSON event completes), so a steady client can
+//!   stay connected indefinitely while neither a silent peer nor a slow-drip peer can
+//!   block the watcher.
 
 use crate::watch::{LiveWatcher, WatchConfig, MAX_WATCH_LINE_BYTES};
 use std::io::{BufRead, Read, Write};
@@ -19,8 +21,8 @@ const DEFAULT_WATCH_CLIENT_TIMEOUT_MS: u64 = 5_000;
 const MIN_WATCH_CLIENT_TIMEOUT_MS: u64 = 50;
 const MAX_WATCH_CLIENT_TIMEOUT_MS: u64 = 300_000;
 
-const MIN_WATCH_CLIENT_LIFETIME_MS: u64 = 50;
-const MAX_WATCH_CLIENT_LIFETIME_MS: u64 = 600_000;
+const MIN_WATCH_LINE_TIMEOUT_MS: u64 = 50;
+const MAX_WATCH_LINE_TIMEOUT_MS: u64 = 600_000;
 
 fn watch_client_read_timeout() -> Duration {
     let ms = std::env::var("SCRY_WATCH_CLIENT_TIMEOUT_MS")
@@ -31,17 +33,18 @@ fn watch_client_read_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
-fn watch_client_max_lifetime(idle_timeout: Duration) -> Duration {
-    if let Some(ms) = std::env::var("SCRY_WATCH_CLIENT_MAX_LIFETIME_MS")
+fn watch_client_line_timeout(idle_timeout: Duration) -> Duration {
+    if let Some(ms) = std::env::var("SCRY_WATCH_LINE_TIMEOUT_MS")
         .ok()
+        .or_else(|| std::env::var("SCRY_WATCH_CLIENT_MAX_LIFETIME_MS").ok())
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
         return Duration::from_millis(
-            ms.clamp(MIN_WATCH_CLIENT_LIFETIME_MS, MAX_WATCH_CLIENT_LIFETIME_MS),
+            ms.clamp(MIN_WATCH_LINE_TIMEOUT_MS, MAX_WATCH_LINE_TIMEOUT_MS),
         );
     }
     idle_timeout
-        .saturating_mul(4)
+        .saturating_mul(2)
         .clamp(Duration::from_millis(200), Duration::from_secs(30))
 }
 
@@ -131,38 +134,44 @@ mod unix_watch {
         }
     }
 
-    /// Wrapper around `UnixStream` enforcing both an idle per-read timeout and a hard
-    /// total connection lifetime deadline on every underlying `read()` syscall.
+    /// Wrapper around `UnixStream` enforcing both an idle per-read timeout and a
+    /// per-unfinished-line deadline (reset after each completed valid NDJSON event).
     pub struct DeadlineStream {
         inner: UnixStream,
         idle_timeout: Duration,
-        deadline: Instant,
+        line_timeout: Duration,
+        line_deadline: Instant,
     }
 
     impl DeadlineStream {
-        pub fn new(inner: UnixStream, idle_timeout: Duration, max_lifetime: Duration) -> Self {
+        pub fn new(inner: UnixStream, idle_timeout: Duration, line_timeout: Duration) -> Self {
             Self {
                 inner,
                 idle_timeout,
-                deadline: Instant::now() + max_lifetime,
+                line_timeout,
+                line_deadline: Instant::now() + line_timeout,
             }
         }
 
-        pub fn deadline(&self) -> Instant {
-            self.deadline
+        pub fn line_deadline(&self) -> Instant {
+            self.line_deadline
+        }
+
+        pub fn reset_line_deadline(&mut self) {
+            self.line_deadline = Instant::now() + self.line_timeout;
         }
     }
 
     impl Read for DeadlineStream {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             let now = Instant::now();
-            if now >= self.deadline {
+            if now >= self.line_deadline {
                 return Err(std::io::Error::new(
                     ErrorKind::TimedOut,
-                    "watch client connection lifetime limit exceeded",
+                    "watch client line completion deadline exceeded",
                 ));
             }
-            let remaining = self.deadline.saturating_duration_since(now);
+            let remaining = self.line_deadline.saturating_duration_since(now);
             let next_timeout = self
                 .idle_timeout
                 .min(remaining)
@@ -199,9 +208,12 @@ mod unix_watch {
 
         let parent_meta = std::fs::metadata(parent_dir)
             .map_err(|e| format!("cannot inspect parent directory for `{sock_path}`: {e}"))?;
-        if parent_meta.uid() != euid || (parent_meta.permissions().mode() & 0o002) != 0 {
+        let parent_mode = parent_meta.permissions().mode();
+        let safe_parent = (parent_meta.uid() == euid && (parent_mode & 0o002) == 0)
+            || (parent_mode & 0o1000) != 0;
+        if !safe_parent {
             return Err(format!(
-                "refusing to replace existing unix socket `{sock_path}` in non-private or world-writable directory"
+                "refusing to replace existing unix socket `{sock_path}` in non-private world-writable directory; remove it manually with `rm` if stale"
             ));
         }
 
@@ -344,6 +356,146 @@ mod unix_watch {
     }
 }
 
+trait WatchBufRead: BufRead {
+    fn line_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    fn reset_line_deadline(&mut self) {}
+}
+
+impl WatchBufRead for std::io::StdinLock<'_> {}
+
+#[cfg(unix)]
+impl WatchBufRead for std::io::BufReader<unix_watch::DeadlineStream> {
+    fn line_deadline(&self) -> Option<Instant> {
+        Some(self.get_ref().line_deadline())
+    }
+
+    fn reset_line_deadline(&mut self) {
+        self.get_mut().reset_line_deadline();
+    }
+}
+
+fn process_watch_reader<R: WatchBufRead>(
+    reader: &mut R,
+    is_socket: bool,
+    watcher: &mut LiveWatcher,
+    stdout: &mut std::io::StdoutLock<'_>,
+) -> Result<bool, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let cap = (MAX_WATCH_LINE_BYTES + 1) as u64;
+    loop {
+        if let Some(dl) = reader.line_deadline() {
+            if Instant::now() >= dl {
+                let alert = watch_ingest_error_payload(
+                    "client_timeout",
+                    "watch client line completion deadline exceeded",
+                );
+                return emit_watch_json_line(stdout, &alert.to_string());
+            }
+        }
+        buf.clear();
+        let n = match (&mut *reader).take(cap).read_until(b'\n', &mut buf) {
+            Ok(n) => n,
+            Err(e)
+                if is_socket
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
+                let alert =
+                    watch_ingest_error_payload("client_timeout", "watch client read timed out");
+                return emit_watch_json_line(stdout, &alert.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                #[cfg(unix)]
+                if unix_watch::WATCH_SHUTDOWN_REQUESTED
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            Err(e) => return Err(format!("read error: {e}")),
+        };
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_WATCH_LINE_BYTES {
+            // Drain the remainder of this oversized line up to '\n' or EOF with O(1) memory.
+            if !buf.ends_with(b"\n") {
+                loop {
+                    let avail = match reader.fill_buf() {
+                        Ok(avail) => avail,
+                        Err(e)
+                            if is_socket
+                                && matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock
+                                        | std::io::ErrorKind::TimedOut
+                                ) =>
+                        {
+                            let alert = watch_ingest_error_payload(
+                                "client_timeout",
+                                "watch client timed out while draining oversized line",
+                            );
+                            return emit_watch_json_line(stdout, &alert.to_string());
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(format!("read error: {e}")),
+                    };
+                    if avail.is_empty() {
+                        break;
+                    }
+                    if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                        reader.consume(pos + 1);
+                        break;
+                    }
+                    let len = avail.len();
+                    reader.consume(len);
+                }
+            }
+            let alert = watch_ingest_error_payload(
+                "line_too_large",
+                &format!("NDJSON line exceeds {MAX_WATCH_LINE_BYTES} byte cap"),
+            );
+            if emit_watch_json_line(stdout, &alert.to_string())? {
+                return Ok(true);
+            }
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            let alert =
+                watch_ingest_error_payload("invalid_utf8", "NDJSON line is not valid UTF-8");
+            if emit_watch_json_line(stdout, &alert.to_string())? {
+                return Ok(true);
+            }
+            continue;
+        };
+        match watcher.ingest_line(line) {
+            Ok(alerts) => {
+                if !line.trim().is_empty() {
+                    reader.reset_line_deadline();
+                }
+                for alert in alerts {
+                    if emit_watch_json_line(stdout, &alert.payload.to_string())? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Err(err) => {
+                let alert = watch_ingest_error_payload("malformed_event", &err);
+                if emit_watch_json_line(stdout, &alert.to_string())? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Run the headless NDJSON live watcher over stdin or a Unix domain socket (`--sock`).
 pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
     let cfg = WatchConfig {
@@ -352,122 +504,6 @@ pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
     };
     let mut watcher = LiveWatcher::new("live-stream", cfg);
     let mut stdout = std::io::stdout().lock();
-
-    let mut process_reader =
-        |reader: &mut dyn BufRead, is_socket: bool, deadline: Option<Instant>| -> Result<bool, String> {
-            let mut buf: Vec<u8> = Vec::new();
-            let cap = (MAX_WATCH_LINE_BYTES + 1) as u64;
-            loop {
-                if let Some(dl) = deadline {
-                    if Instant::now() >= dl {
-                        let alert = watch_ingest_error_payload(
-                            "client_timeout",
-                            "watch client connection lifetime limit exceeded",
-                        );
-                        return emit_watch_json_line(&mut stdout, &alert.to_string());
-                    }
-                }
-                buf.clear();
-                let n = match (&mut *reader).take(cap).read_until(b'\n', &mut buf) {
-                    Ok(n) => n,
-                    Err(e)
-                        if is_socket
-                            && matches!(
-                                e.kind(),
-                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                            ) =>
-                    {
-                        let alert = watch_ingest_error_payload(
-                            "client_timeout",
-                            "watch client read timed out",
-                        );
-                        return emit_watch_json_line(&mut stdout, &alert.to_string());
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
-                        #[cfg(unix)]
-                        if unix_watch::WATCH_SHUTDOWN_REQUESTED
-                            .load(std::sync::atomic::Ordering::SeqCst)
-                        {
-                            return Ok(false);
-                        }
-                        continue;
-                    }
-                    Err(e) => return Err(format!("read error: {e}")),
-                };
-                if n == 0 {
-                    break;
-                }
-                if buf.len() > MAX_WATCH_LINE_BYTES {
-                    // Drain the remainder of this oversized line up to '\n' or EOF with O(1) memory.
-                    if !buf.ends_with(b"\n") {
-                        loop {
-                            let avail = match reader.fill_buf() {
-                                Ok(avail) => avail,
-                                Err(e)
-                                    if is_socket
-                                        && matches!(
-                                            e.kind(),
-                                            std::io::ErrorKind::WouldBlock
-                                                | std::io::ErrorKind::TimedOut
-                                        ) =>
-                                {
-                                    let alert = watch_ingest_error_payload(
-                                        "client_timeout",
-                                        "watch client timed out while draining oversized line",
-                                    );
-                                    return emit_watch_json_line(&mut stdout, &alert.to_string());
-                                }
-                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                                Err(e) => return Err(format!("read error: {e}")),
-                            };
-                            if avail.is_empty() {
-                                break;
-                            }
-                            if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
-                                reader.consume(pos + 1);
-                                break;
-                            }
-                            let len = avail.len();
-                            reader.consume(len);
-                        }
-                    }
-                    let alert = watch_ingest_error_payload(
-                        "line_too_large",
-                        &format!("NDJSON line exceeds {MAX_WATCH_LINE_BYTES} byte cap"),
-                    );
-                    if emit_watch_json_line(&mut stdout, &alert.to_string())? {
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                let Ok(line) = std::str::from_utf8(&buf) else {
-                    let alert = watch_ingest_error_payload(
-                        "invalid_utf8",
-                        "NDJSON line is not valid UTF-8",
-                    );
-                    if emit_watch_json_line(&mut stdout, &alert.to_string())? {
-                        return Ok(true);
-                    }
-                    continue;
-                };
-                match watcher.ingest_line(line) {
-                    Ok(alerts) => {
-                        for alert in alerts {
-                            if emit_watch_json_line(&mut stdout, &alert.payload.to_string())? {
-                                return Ok(true);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let alert = watch_ingest_error_payload("malformed_event", &err);
-                        if emit_watch_json_line(&mut stdout, &alert.to_string())? {
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
-            Ok(false)
-        };
 
     if let Some(sock_path) = sock {
         #[cfg(unix)]
@@ -478,7 +514,7 @@ pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
                 .set_nonblocking(true)
                 .map_err(|e| format!("cannot configure unix socket {sock_path}: {e}"))?;
             let client_timeout = watch_client_read_timeout();
-            let client_max_lifetime = watch_client_max_lifetime(client_timeout);
+            let line_timeout = watch_client_line_timeout(client_timeout);
 
             loop {
                 if unix_watch::WATCH_SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -490,11 +526,10 @@ pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
                         let bounded = unix_watch::DeadlineStream::new(
                             stream,
                             client_timeout,
-                            client_max_lifetime,
+                            line_timeout,
                         );
-                        let deadline = bounded.deadline();
                         let mut reader = std::io::BufReader::new(bounded);
-                        if process_reader(&mut reader, true, Some(deadline))? {
+                        if process_watch_reader(&mut reader, true, &mut watcher, &mut stdout)? {
                             break;
                         }
                     }
@@ -517,7 +552,7 @@ pub fn run_watch_cli(threshold: f32, sock: Option<&str>) -> Result<(), String> {
     } else {
         let stdin = std::io::stdin();
         let mut reader = stdin.lock();
-        let _ = process_reader(&mut reader, false, None)?;
+        let _ = process_watch_reader(&mut reader, false, &mut watcher, &mut stdout)?;
         let _ = emit_watch_json_line(&mut stdout, &watcher.final_digest_json().to_string())?;
     }
     Ok(())

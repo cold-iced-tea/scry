@@ -313,3 +313,157 @@ fn watch_sock_handles_relative_trailing_slash_and_symlinked_parent_paths() {
     check_sock_form("rel_parent", &sibling, "../sub/w.sock", &real_sock);
     check_sock_form("symlinked_parent", &dir.0, &sym_sock, &real_sock);
 }
+
+#[test]
+fn watch_sock_steady_client_completing_lines_is_not_cut_off() {
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let dir = TempDirGuard::new("steady-client");
+    let sock_path = dir.0.join("watch.sock");
+
+    // Idle timeout is 150ms. Under the previous 4x total-connection-lifetime cap (600ms),
+    // a steady client sending 1 valid line every 80ms for 10 lines (~800ms) was cut off.
+    let child = Command::new(bin)
+        .args(["watch", "--sock", sock_path.to_str().unwrap()])
+        .env("SCRY_WATCH_CLIENT_TIMEOUT_MS", "150")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn scry-cli watch --sock");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut client = loop {
+        match UnixStream::connect(&sock_path) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("watch did not listen: {e}"),
+        }
+    };
+
+    for i in 0..10 {
+        let msg = format!(
+            "{{\"event\":\"node\",\"id\":\"n{i}\",\"kind\":\"Subgoal\",\"title\":\"step {i}\"}}\n"
+        );
+        client
+            .write_all(msg.as_bytes())
+            .unwrap_or_else(|e| panic!("steady client cut off on event {i}: {e}"));
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    drop(client);
+    std::thread::sleep(Duration::from_millis(100));
+
+    let pid = child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let out = child.wait_with_output().expect("wait watch child");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid JSON line"))
+        .collect();
+    assert!(
+        !lines
+            .iter()
+            .any(|v| v["action"] == "warn_ingest_error" && v["reason"] == "client_timeout"),
+        "steady client must not trigger client_timeout, got: {lines:?}"
+    );
+    let final_digest = lines.last().expect("final digest");
+    assert_eq!(
+        final_digest["steps"].as_u64(),
+        Some(10),
+        "all 10 steady events must be ingested: {final_digest}"
+    );
+}
+
+#[test]
+fn watch_sock_replaces_own_stale_socket_in_sticky_tmp_dir_but_refuses_active() {
+    struct FileGuard(PathBuf);
+    impl Drop for FileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let sock_path = PathBuf::from(format!("/tmp/scry-sticky-test-{}.sock", std::process::id()));
+    let _guard = FileGuard(sock_path.clone());
+    let _ = std::fs::remove_file(&sock_path);
+
+    // 1. Active socket in /tmp must still be refused.
+    let active_listener = UnixListener::bind(&sock_path).expect("bind active listener in /tmp");
+    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let active_out = Command::new(bin)
+        .args(["watch", "--sock", sock_path.to_str().unwrap()])
+        .output()
+        .expect("run watch on active /tmp socket");
+    assert_eq!(
+        active_out.status.code(),
+        Some(2),
+        "active socket in /tmp must be refused; stderr={}",
+        String::from_utf8_lossy(&active_out.stderr)
+    );
+    assert!(UnixStream::connect(&sock_path).is_ok());
+
+    // 2. Drop the listener to simulate a crashed watcher leaving our own 0600 stale socket in /tmp.
+    drop(active_listener);
+
+    let child = Command::new(bin)
+        .args(["watch", "--sock", sock_path.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn watch over own stale /tmp socket");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut client = loop {
+        match UnixStream::connect(&sock_path) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let _ = Command::new("kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status();
+                let out = child.wait_with_output().unwrap();
+                panic!(
+                    "watch did not replace own stale socket in /tmp: {e}; stderr={}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    };
+    client
+        .write_all(b"{\"event\":\"node\",\"id\":\"n0\",\"kind\":\"Root\",\"title\":\"ok\"}\n")
+        .unwrap();
+    client.flush().unwrap();
+    drop(client);
+    std::thread::sleep(Duration::from_millis(100));
+
+    let pid = child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let out = child.wait_with_output().expect("wait watch child");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!sock_path.exists(), "socket must be unlinked on SIGTERM");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let final_digest: Value =
+        serde_json::from_str(stdout.lines().last().expect("digest")).expect("valid json");
+    assert_eq!(final_digest["steps"].as_u64(), Some(1));
+}
