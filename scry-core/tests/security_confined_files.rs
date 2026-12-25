@@ -710,3 +710,157 @@ fn in_repo_symlinks_allowed_while_escaping_symlinks_refused() {
         String::from_utf8_lossy(&out_esc.stderr)
     );
 }
+
+#[test]
+fn dom_repo_skips_tracked_symlinks_directory_links_and_submodules_without_double_counting_or_refusal()
+{
+    use scry_core::digest_repo_json;
+    use serde_json::Value;
+
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let dir = TempDirGuard::new("ls-tree-symlinks-submod");
+    let repo = dir.0.join("repo");
+    let subrepo = dir.0.join("subrepo");
+    let outside = dir.0.join("outside");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join("common")).unwrap();
+    std::fs::create_dir_all(repo.join("skills")).unwrap();
+    std::fs::create_dir_all(&subrepo).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Prepare a tiny git repository to add as a real mode-160000 submodule.
+    git(&subrepo, &["init"]);
+    git(&subrepo, &["config", "user.email", "test@example.com"]);
+    git(&subrepo, &["config", "user.name", "Test"]);
+    std::fs::write(subrepo.join("lib.rs"), "pub fn sub() {}\n").unwrap();
+    git(&subrepo, &["add", "."]);
+    git(&subrepo, &["commit", "-m", "sub init"]);
+
+    git(&repo, &["init"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"sym-count\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("AGENTS.md"),
+        (0..30).map(|i| format!("line {i}\n")).collect::<String>(),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("common/shared.rs"),
+        (0..20)
+            .map(|i| format!("pub fn f{i}() {{}}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n").unwrap();
+    std::fs::write(repo.join("skills/guide.md"), "# guide\nline 2\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "baseline"]);
+
+    let baseline_out = Command::new(bin)
+        .args(["dom", "repo", "."])
+        .current_dir(&repo)
+        .output()
+        .expect("baseline dom repo");
+    assert_eq!(baseline_out.status.code(), Some(0));
+    let baseline_json: Value = serde_json::from_slice(&baseline_out.stdout).expect("valid json");
+    let baseline_loc = baseline_json["total_loc"].as_i64().unwrap();
+    assert_eq!(baseline_loc, 4 + 30 + 20 + 2 + 2);
+
+    // Now add tracked file symlinks, a tracked directory link, a dangling link, and a submodule.
+    symlink("AGENTS.md", repo.join("CLAUDE.md")).unwrap();
+    symlink("../common/shared.rs", repo.join("src/shared.rs")).unwrap();
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    symlink("../skills", repo.join(".claude/skills")).unwrap();
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    symlink("nonexistent.md", repo.join("docs/dangling.md")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "add symlinks"]);
+
+    let sub_status = Command::new("git")
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            subrepo.to_str().unwrap(),
+            "ext/submod",
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("git submodule add");
+    assert!(
+        sub_status.status.success(),
+        "git submodule add failed: {}",
+        String::from_utf8_lossy(&sub_status.stderr)
+    );
+    git(&repo, &["commit", "-m", "add submodule"]);
+
+    // Note: `.gitmodules` is a regular file added by `git submodule add` (3 lines).
+    let gitmodules_lines = std::fs::read_to_string(repo.join(".gitmodules"))
+        .unwrap()
+        .lines()
+        .count() as i64;
+    let expected_loc = baseline_loc + gitmodules_lines;
+
+    // 1. Headless `scry-cli dom repo .`: no double counting, no refused_files, empty stderr.
+    let out = Command::new(bin)
+        .args(["dom", "repo", "."])
+        .current_dir(&repo)
+        .output()
+        .expect("dom repo with symlinks and submodule");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stderr.is_empty(),
+        "ordinary tracked symlinks, directory links, dangling links, and submodules must not warn on stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    assert!(
+        json.get("refused_files").is_none(),
+        "ordinary tracked symlinks, directory links, and submodules must not appear in refused_files: {json}"
+    );
+    assert_eq!(
+        json["total_loc"].as_i64(),
+        Some(expected_loc),
+        "tracked symlinks must not double-count target lines: {json}"
+    );
+
+    // 2. Full `index_git_repo` must agree identically.
+    let full = index_git_repo(&repo, 20).expect("index_git_repo");
+    assert!(
+        full.refused_files.is_empty(),
+        "full index_git_repo must not refuse ordinary links/submodules: {:?}",
+        full.refused_files
+    );
+    let full_json = digest_repo_json(&full);
+    assert_eq!(full_json["total_loc"].as_i64(), Some(expected_loc));
+
+    // 3. A tracked symlink escaping the repository root is still reported in refused_files
+    //    and never counted in total_loc.
+    let outside_secret = outside.join("secret.rs");
+    std::fs::write(&outside_secret, "pub fn leaked() {}\n").unwrap();
+    symlink(&outside_secret, repo.join("escape_link.rs")).unwrap();
+    git(&repo, &["add", "escape_link.rs"]);
+    git(&repo, &["commit", "-m", "add escaping symlink"]);
+
+    let esc_out = Command::new(bin)
+        .args(["dom", "repo", "."])
+        .current_dir(&repo)
+        .output()
+        .expect("dom repo with escaping tracked symlink");
+    assert_eq!(esc_out.status.code(), Some(0));
+    let esc_json: Value = serde_json::from_slice(&esc_out.stdout).expect("valid json");
+    assert_eq!(esc_json["total_loc"].as_i64(), Some(expected_loc));
+    assert!(
+        esc_json["refused_files"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v["path"] == "escape_link.rs")),
+        "escaping tracked symlink must be reported in refused_files: {esc_json}"
+    );
+}

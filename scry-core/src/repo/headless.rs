@@ -1,7 +1,7 @@
 use super::cargo_deps::discover_cargo_deps_with_refused;
 use super::git_numstat::{
-    is_copy_status, is_rename_status, is_single_path_status, parse_commit_frame_header,
-    COMMIT_FRAME_SENTINEL, GIT_COMMIT_FORMAT_ARG,
+    check_tracked_symlink_escape, is_copy_status, is_rename_status, is_single_path_status,
+    parse_commit_frame_header, parse_git_ls_tree_z, COMMIT_FRAME_SENTINEL, GIT_COMMIT_FORMAT_ARG,
 };
 use super::{classify_module, module_for_path, CommitFrame, Coupling, ModuleSnapshot, RepoAtlas};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -691,30 +691,20 @@ pub fn index_git_repo_headless(
                 let ls_out = Command::new("git")
                     .arg("-C")
                     .arg(repo_path)
-                    .args([
-                        "-c",
-                        "core.quotepath=false",
-                        "ls-tree",
-                        "-r",
-                        "-z",
-                        "--name-only",
-                        "HEAD",
-                    ])
+                    .args(["-c", "core.quotepath=false", "ls-tree", "-r", "-z", "HEAD"])
                     .output()
                     .ok()?;
                 if !ls_out.status.success() {
                     return None;
                 }
-                let head_files: HashSet<String> = ls_out
-                    .stdout
-                    .split(|&b| b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect();
+                let head_tree = parse_git_ls_tree_z(&ls_out.stdout);
                 let loc_map = if need_head_loc {
                     let mut by_mod: HeadLocMap = HashMap::new();
                     let mut loc_refused: Vec<(String, String)> = Vec::new();
-                    let candidates: Vec<&str> = head_files
+                    let symlinks_ref = &head_tree.symlinks;
+                    let submodules_ref = &head_tree.submodules;
+                    let candidates: Vec<&str> = head_tree
+                        .all_files
                         .iter()
                         .map(String::as_str)
                         .filter(|p| !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json"))
@@ -730,7 +720,18 @@ pub fn index_git_repo_headless(
                                         let mut local: HeadLocMap = HashMap::new();
                                         let mut local_refused: Vec<(String, String)> = Vec::new();
                                         for &p in chunk {
-                                            let bytes = match crate::safe_fs::read_confined_in_repo_bytes_checked(
+                                            if submodules_ref.contains(p) {
+                                                continue;
+                                            }
+                                            if symlinks_ref.contains(p) {
+                                                if let Some(reason) =
+                                                    check_tracked_symlink_escape(canon_root_ref, p)
+                                                {
+                                                    local_refused.push((p.to_string(), reason));
+                                                }
+                                                continue;
+                                            }
+                                            let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
                                                 canon_root_ref,
                                                 Path::new(p),
                                                 crate::cloister::MAX_INPUT_BYTES,
@@ -771,7 +772,7 @@ pub fn index_git_repo_headless(
                 } else {
                     None
                 };
-                Some((head_files, loc_map))
+                Some((head_tree.all_files, loc_map))
             });
 
         let commits = fetch_git_name_status_commits(repo_path, max_commits);
