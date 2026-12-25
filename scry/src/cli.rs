@@ -7,12 +7,12 @@ use scry_core::{
     generate_raft_jitter_baseline, generate_raft_livelock, generate_siege_active,
     generate_siege_baseline, generate_siege_ensemble, index_git_repo, load_wards_file,
     parse_lean_search_json, parse_lean_source, pierce_repo_atlas, pierce_traces,
-    pierce_ward_with_wards, read_bounded_reader, read_bounded_regular_file, validate_git_base_ref,
-    CheckDiffOptions, FathomConfig, FathomDirection, IndexedDependencyGraph, LiveWatcher,
-    MutationKind, PierceConfig, ProofStrand, SiegeConfig, Threshold, ThresholdKind, WatchConfig,
+    pierce_ward_with_wards, read_bounded_reader, read_bounded_regular_file, run_watch_cli,
+    validate_git_base_ref, CheckDiffOptions, FathomConfig, FathomDirection, IndexedDependencyGraph,
+    MutationKind, PierceConfig, ProofStrand, SiegeConfig, Threshold, ThresholdKind,
     DEFAULT_FATHOM_MAX_DEPTH, DEFAULT_FATHOM_MAX_NODES, DEFAULT_PIERCE_MAX_DEPTH,
     DEFAULT_PIERCE_MAX_NODES, DEFAULT_WARDS_FILENAME, MAX_ALLOWED_DEPTH, MAX_ALLOWED_NODES,
-    MAX_INPUT_BYTES, MAX_WATCH_LINE_BYTES,
+    MAX_INPUT_BYTES,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -1181,124 +1181,7 @@ pub(crate) fn run_headless_digest(mode: &CliMode) -> Result<(String, i32), Strin
 }
 
 pub(crate) fn run_headless_watch(threshold: f32, sock: Option<&str>) -> Result<(), String> {
-    use std::io::{BufRead, BufReader, Write};
-
-    let cfg = WatchConfig {
-        beta1_threshold: threshold,
-        interrupt_on_hold: true,
-    };
-    let mut watcher = LiveWatcher::new("live-stream", cfg);
-    let mut stdout = std::io::stdout().lock();
-
-    let mut process_reader = |reader: &mut dyn BufRead| -> Result<(), String> {
-        use std::io::Read;
-        let mut buf: Vec<u8> = Vec::new();
-        let cap = (MAX_WATCH_LINE_BYTES + 1) as u64;
-        loop {
-            buf.clear();
-            let n = (&mut *reader)
-                .take(cap)
-                .read_until(b'\n', &mut buf)
-                .map_err(|e| format!("read error: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            if buf.len() > MAX_WATCH_LINE_BYTES {
-                // Drain remainder of oversized line with O(1) memory.
-                if !buf.ends_with(b"\n") {
-                    loop {
-                        let avail = reader.fill_buf().map_err(|e| format!("read error: {e}"))?;
-                        if avail.is_empty() {
-                            break;
-                        }
-                        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
-                            reader.consume(pos + 1);
-                            break;
-                        }
-                        let len = avail.len();
-                        reader.consume(len);
-                    }
-                }
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(&buf) else {
-                continue;
-            };
-            if let Ok(alerts) = watcher.ingest_line(line) {
-                for alert in alerts {
-                    if let Err(e) =
-                        writeln!(stdout, "{}", alert.payload).and_then(|_| stdout.flush())
-                    {
-                        if e.kind() == std::io::ErrorKind::BrokenPipe {
-                            return Ok(());
-                        }
-                        return Err(format!("stdout write error: {e}"));
-                    }
-                }
-            }
-        }
-        Ok(())
-    };
-
-    if let Some(sock_path) = sock {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-            match std::fs::symlink_metadata(sock_path) {
-                Ok(meta) => {
-                    if meta.file_type().is_socket() {
-                        std::fs::remove_file(sock_path).map_err(|e| {
-                            format!("cannot remove stale unix socket {sock_path}: {e}")
-                        })?;
-                    } else {
-                        return Err(format!(
-                            "refusing to unlink non-socket path `{sock_path}` (existing path is not a unix socket)"
-                        ));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(format!(
-                        "cannot inspect unix socket path `{sock_path}`: {e}"
-                    ));
-                }
-            }
-            let listener = std::os::unix::net::UnixListener::bind(sock_path)
-                .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?;
-            std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600)).map_err(
-                |e| {
-                    let _ = std::fs::remove_file(sock_path);
-                    format!("cannot set 0600 permissions on unix socket {sock_path}: {e}")
-                },
-            )?;
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(s) => {
-                        let mut reader = BufReader::new(s);
-                        process_reader(&mut reader)?;
-                    }
-                    Err(e) => return Err(format!("socket accept error: {e}")),
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = sock_path;
-            return Err("unix domain sockets are only supported on unix targets".into());
-        }
-    } else {
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        process_reader(&mut reader)?;
-        if let Err(e) =
-            writeln!(stdout, "{}", watcher.final_digest_json()).and_then(|_| stdout.flush())
-        {
-            if e.kind() != std::io::ErrorKind::BrokenPipe {
-                return Err(format!("stdout write error: {e}"));
-            }
-        }
-    }
-    Ok(())
+    run_watch_cli(threshold, sock)
 }
 
 pub(crate) fn write_stdout_line(text: &str) -> std::io::Result<()> {

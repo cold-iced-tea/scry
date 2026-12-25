@@ -30,6 +30,7 @@ pub mod telemetry;
 pub mod voronoi;
 pub mod wards;
 pub mod watch;
+pub mod watch_server;
 
 pub use actuarial::{
     digest_actuarial_json, digest_actuarial_pretty, parse_actuarial_json,
@@ -173,6 +174,7 @@ pub use watch::{
     strand_to_ndjson_events, InterruptEvent, LiveWatcher, WatchConfig, MAX_WATCH_BETA1_NODES,
     MAX_WATCH_LINE_BYTES, MAX_WATCH_LINKS, MAX_WATCH_NODES, MAX_WATCH_OUTPOSTS,
 };
+pub use watch_server::run_watch_cli;
 
 /// Unwrap an optional `summonr` JSON CLI envelope `{ "ok": true, "data": { ... } }`.
 ///
