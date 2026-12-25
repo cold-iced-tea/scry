@@ -287,6 +287,12 @@ fn parse_poison_pill_args(
     ))
 }
 
+fn warn_refused_repo_files(atlas: &scry_core::RepoAtlas) {
+    for (path, reason) in &atlas.refused_files {
+        eprintln!("scry-cli: refused repository file `{path}`: {reason}");
+    }
+}
+
 fn run_poison_pill(
     path: &str,
     source: &str,
@@ -298,6 +304,7 @@ fn run_poison_pill(
         commits,
         HeadlessIndexMode::TopologyAndHistory,
     )?;
+    warn_refused_repo_files(&atlas);
     let last_idx = atlas.frames.len().saturating_sub(1);
     let graph = IndexedDependencyGraph::from_atlas(&atlas, last_idx);
     let src_id = graph
@@ -729,6 +736,7 @@ fn dispatch(args: &[String]) -> Result<(String, i32), String> {
                         commits,
                         HeadlessIndexMode::HistoryAndHeadLoc,
                     )?;
+                    warn_refused_repo_files(&atlas);
                     if let Some(rel) = focus_file.as_deref() {
                         Ok((digest_repo_file_pretty(&atlas, rel)?, 0))
                     } else {

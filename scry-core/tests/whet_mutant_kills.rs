@@ -710,6 +710,7 @@ fn whet_phase11_kills_digest_mutants() {
         file_symbols: HashMap::new(),
         file_co_changes: vec![],
         voronoi_cells: vec![],
+        refused_files: Vec::new(),
     };
 
     let dom = digest_repo_json(&atlas);
@@ -863,6 +864,7 @@ fn whet_phase14_kills_color_federated_and_flight_recorder_mutants() {
         frames: Vec::new(),
         static_deps: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
     };
@@ -1581,6 +1583,7 @@ fn whet_phase33_kills_taint_mutants() {
         frames: Vec::new(),
         static_deps: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
     };
@@ -2116,6 +2119,7 @@ fn whet_phase34_kills_taint_mutants() {
         frames: Vec::new(),
         static_deps: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
     };
@@ -2683,6 +2687,7 @@ fn whet_phase35_kills_taint_mutants() {
         }],
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
+        refused_files: Vec::new(),
     };
 
     // 1. Duplicate path.id: first has strictly higher risk key (unguarded, high, 2 hops) with
@@ -3283,6 +3288,7 @@ fn whet_phase36_kills_taint_mutants() {
         ],
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
+        refused_files: Vec::new(),
     };
 
     // 1. Duplicate path.id: lower p_key with smaller rule must NOT overwrite higher ex_key,
@@ -3756,6 +3762,7 @@ fn whet_phase36_kills_federated_and_actuarial_mutants() {
             frames: Vec::new(),
             static_deps: Vec::new(),
             voronoi_cells: Vec::new(),
+            refused_files: Vec::new(),
             file_co_changes: Vec::new(),
             file_symbols: Default::default(),
         },
@@ -3829,6 +3836,7 @@ fn whet_phase37_kills_taint_mutants() {
         frames: Vec::new(),
         static_deps: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_co_changes: Vec::new(),
         file_symbols: Default::default(),
     };
@@ -3981,6 +3989,7 @@ fn whet_phase37_kills_federated_and_actuarial_mutants() {
             frames: Vec::new(),
             static_deps: Vec::new(),
             voronoi_cells: Vec::new(),
+            refused_files: Vec::new(),
             file_co_changes: Vec::new(),
             file_symbols: Default::default(),
         },
@@ -4568,6 +4577,7 @@ fn whet_phase38a_kills_poison_pill_persistence_and_covers_equiv() {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
     let g_atlas = IndexedDependencyGraph::from_atlas(&atlas, 0);
     assert_eq!(
@@ -4858,6 +4868,7 @@ fn whet_phase38a_kills_petition_telemetry_voronoi_boundary_and_covers_equiv() {
             file_symbols: HashMap::new(),
             file_co_changes: Vec::new(),
             voronoi_cells: Vec::new(),
+            refused_files: Vec::new(),
         },
     )
     .unwrap();

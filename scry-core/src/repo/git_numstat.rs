@@ -1,4 +1,4 @@
-use super::cargo_deps::discover_cargo_deps;
+use super::cargo_deps::discover_cargo_deps_with_refused;
 use super::{classify_module, module_for_path, CommitFrame, Coupling, ModuleSnapshot, RepoAtlas};
 use crate::voronoi::{seed_sites_hilbert, solve_voronoi_level};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -401,69 +401,75 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
         file_symbols: HashMap::new(),
         file_co_changes,
         voronoi_cells,
+        refused_files: Vec::new(),
     }
 }
 
-/// Read a regular file strictly confined inside `canon_root`, rejecting symlinks,
-/// FIFOs/sockets/devices, paths escaping `canon_root`, and files exceeding `max_bytes`.
-pub(crate) fn read_repo_confined_bytes(
-    canon_root: &Path,
-    path: &Path,
-    max_bytes: u64,
-) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let sym_meta = std::fs::symlink_metadata(path).ok()?;
-    if !sym_meta.file_type().is_file() {
-        return None;
-    }
-    let canon = path.canonicalize().ok()?;
-    if !canon.starts_with(canon_root) {
-        return None;
-    }
-    let file = std::fs::File::open(&canon).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    let cap = meta.len().min(max_bytes) as usize;
-    let mut buf = Vec::with_capacity(cap);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .ok()?;
-    if (buf.len() as u64) > max_bytes {
-        return None;
-    }
-    Some(buf)
+pub(super) struct HeadTreeEntries {
+    pub all_files: HashSet<String>,
+    pub symlinks: HashSet<String>,
+    pub submodules: HashSet<String>,
 }
 
-/// UTF-8 wrapper around [`read_repo_confined_bytes`].
-pub(crate) fn read_repo_confined_string(
-    canon_root: &Path,
-    path: &Path,
-    max_bytes: u64,
-) -> Option<String> {
-    let bytes = read_repo_confined_bytes(canon_root, path, max_bytes)?;
-    String::from_utf8(bytes).ok()
+/// Parse NUL-terminated `git ls-tree -r -z HEAD` output (`<mode> <type> <oid>\t<path>\0`),
+/// separating tracked symlinks (`120000`) and git submodules (`160000`) from regular blobs.
+pub(super) fn parse_git_ls_tree_z(stdout: &[u8]) -> HeadTreeEntries {
+    let mut all_files = HashSet::new();
+    let mut symlinks = HashSet::new();
+    let mut submodules = HashSet::new();
+    for entry in stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let Some(tab_pos) = entry.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let meta = &entry[..tab_pos];
+        let path = String::from_utf8_lossy(&entry[tab_pos + 1..]).into_owned();
+        if path.is_empty() {
+            continue;
+        }
+        let mode = meta.split(|&b| b == b' ').next().unwrap_or(b"");
+        if mode == b"120000" {
+            symlinks.insert(path.clone());
+        } else if mode == b"160000" {
+            submodules.insert(path.clone());
+        }
+        all_files.insert(path);
+    }
+    HeadTreeEntries {
+        all_files,
+        symlinks,
+        submodules,
+    }
+}
+
+/// Check whether a tracked symlink (`mode 120000`) resolves outside `canon_root`.
+/// In-repository file/directory symlinks and dangling symlinks return `None` (skipped silently).
+pub(super) fn check_tracked_symlink_escape(canon_root: &Path, rel: &str) -> Option<String> {
+    let candidate = canon_root.join(rel);
+    match std::fs::canonicalize(&candidate) {
+        Ok(target) if !target.starts_with(canon_root) => {
+            Some(format!("symlink `{rel}` escapes repository root"))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn scan_file_symbols(
-    repo_path: &Path,
+    canon_root: &Path,
     latest: &CommitFrame,
 ) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    let Ok(canon_root) = repo_path.canonicalize() else {
-        return map;
-    };
     for m in &latest.modules {
         for (rel, _) in m.top_files.iter().take(12) {
             if !rel.ends_with(".rs") {
                 continue;
             }
-            let full = repo_path.join(rel);
-            let Some(text) =
-                read_repo_confined_string(&canon_root, &full, crate::cloister::MAX_INPUT_BYTES)
-            else {
-                continue;
+            let text = match crate::safe_fs::read_confined_regular_string(
+                canon_root,
+                Path::new(rel),
+                crate::cloister::MAX_INPUT_BYTES,
+            ) {
+                Ok(t) => t,
+                Err(_) => continue,
             };
             let mut syms = Vec::new();
             for line in text.lines() {
@@ -517,15 +523,7 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
             Command::new("git")
                 .arg("-C")
                 .arg(repo_path)
-                .args([
-                    "-c",
-                    "core.quotepath=false",
-                    "ls-tree",
-                    "-r",
-                    "-z",
-                    "--name-only",
-                    "HEAD",
-                ])
+                .args(["-c", "core.quotepath=false", "ls-tree", "-r", "-z", "HEAD"])
                 .output()
         });
         let log_out = Command::new("git")
@@ -571,22 +569,24 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| repo_path.to_path_buf());
-    atlas.static_deps = discover_cargo_deps(&deps_root);
+    let canon_root = repo_path.canonicalize().map_err(|e| {
+        format!(
+            "failed to canonicalize repository root `{}`: {e}",
+            repo_path.display()
+        )
+    })?;
+    let (static_deps, mut refused_files) = discover_cargo_deps_with_refused(&deps_root);
+    atlas.static_deps = static_deps;
     // Hard invariant: only files present in HEAD may contribute to the latest frame's
     // active `top_modules` / `top_files`. Deleted paths belong strictly in `extinct_lots`.
     if let Some(Ok(ls_out)) = ls_res {
         if ls_out.status.success() {
-            let head_files: HashSet<String> = ls_out
-                .stdout
-                .split(|&b| b == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect();
-            let canon_root = repo_path.canonicalize().ok();
+            let head_tree = parse_git_ls_tree_z(&ls_out.stdout);
+            let head_files = &head_tree.all_files;
             if let Some(latest) = atlas.frames.last_mut() {
                 // Group HEAD files by module once in O(F) instead of O(M * F).
                 let mut files_by_mod: HashMap<String, Vec<&String>> = HashMap::new();
-                for p in &head_files {
+                for p in head_files {
                     if !p.ends_with("Cargo.lock") && !p.ends_with("package-lock.json") {
                         files_by_mod.entry(module_for_path(p)).or_default().push(p);
                     }
@@ -598,24 +598,39 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
                     let head_mod_files: Vec<(String, i64)> = files_by_mod
                         .get(&m.name)
                         .map(|paths| {
-                            paths
-                                .iter()
-                                .filter_map(|p| {
-                                    let bytes = canon_root.as_deref().and_then(|cr| {
-                                        read_repo_confined_bytes(
-                                            cr,
-                                            &repo_path.join(p.as_str()),
-                                            crate::cloister::MAX_INPUT_BYTES,
-                                        )
-                                    })?;
-                                    if bytes.contains(&0) {
-                                        return None;
+                            let mut kept = Vec::new();
+                            for p in paths {
+                                if head_tree.submodules.contains(p.as_str()) {
+                                    continue;
+                                }
+                                if head_tree.symlinks.contains(p.as_str()) {
+                                    if let Some(reason) =
+                                        check_tracked_symlink_escape(&canon_root, p.as_str())
+                                    {
+                                        refused_files.push(((*p).clone(), reason));
                                     }
-                                    let lines =
-                                        bytes.iter().filter(|&&b| b == b'\n').count() as i64;
-                                    Some(((*p).clone(), lines.max(1)))
-                                })
-                                .collect()
+                                    continue;
+                                }
+                                let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
+                                    &canon_root,
+                                    Path::new(p.as_str()),
+                                    crate::cloister::MAX_INPUT_BYTES,
+                                ) {
+                                    Ok(b) => b,
+                                    Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => continue,
+                                    Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                                        refused_files.push(((*p).clone(), reason));
+                                        continue;
+                                    }
+                                };
+                                if bytes.contains(&0) {
+                                    continue;
+                                }
+                                let lines =
+                                    bytes.iter().filter(|&&b| b == b'\n').count() as i64;
+                                kept.push(((*p).clone(), lines.max(1)));
+                            }
+                            kept
                         })
                         .unwrap_or_default();
                     if head_mod_files.is_empty() {
@@ -640,7 +655,10 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
         }
     }
     if let Some(latest) = atlas.frames.last() {
-        atlas.file_symbols = scan_file_symbols(repo_path, latest);
+        atlas.file_symbols = scan_file_symbols(&canon_root, latest);
     }
+    refused_files.sort();
+    refused_files.dedup();
+    atlas.refused_files = refused_files;
     Ok(atlas)
 }

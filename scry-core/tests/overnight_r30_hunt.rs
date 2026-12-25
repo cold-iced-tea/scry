@@ -334,6 +334,7 @@ fn r30_fuzz_0003_fault_lines_nan_strain_does_not_evict_real_and_centroid_no_inf(
             area: 100.0,
             centroid: [f32::MAX as f64, f32::MAX as f64],
         }],
+        refused_files: Vec::new(),
     };
 
     let overlay = build_fault_line_overlay(&records, Some(&atlas), 64);
@@ -650,6 +651,7 @@ fn r30_fuzz_0011_blast_radius_excludes_self_coupling_and_missing_source_id() {
         file_co_changes: Vec::new(),
         file_symbols: std::collections::HashMap::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
 
     let rep_self = compute_repo_blast_radius(&atlas, 0, 0);

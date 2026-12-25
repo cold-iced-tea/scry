@@ -987,6 +987,9 @@ pub(crate) fn run_headless_digest(mode: &CliMode) -> Result<(String, i32), Strin
             focus_file,
         } => {
             let atlas = index_git_repo(Path::new(path), *commits)?;
+            for (rpath, reason) in &atlas.refused_files {
+                eprintln!("scry: refused repository file `{rpath}`: {reason}");
+            }
             if let Some(rel) = focus_file.as_deref() {
                 Ok((digest_repo_file_pretty(&atlas, rel)?, 0))
             } else {

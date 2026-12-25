@@ -445,20 +445,12 @@ fn read_confined_module_manifest(
         return None;
     }
 
-    let mut cur = canon_root.to_path_buf();
+    let mut rel = std::path::PathBuf::new();
     for seg in segments {
-        cur.push(seg);
-        let meta = std::fs::symlink_metadata(&cur).ok()?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return None;
-        }
+        rel.push(seg);
     }
-    cur.push("Cargo.toml");
-    let leaf_meta = std::fs::symlink_metadata(&cur).ok()?;
-    if leaf_meta.file_type().is_symlink() || !leaf_meta.file_type().is_file() {
-        return None;
-    }
-    crate::repo::read_repo_confined_string(canon_root, &cur, max_bytes)
+    rel.push("Cargo.toml");
+    crate::safe_fs::read_confined_regular_string(canon_root, &rel, max_bytes).ok()
 }
 
 /// Strictly iterative 3-color DFS checking whether the visited subgraph induced by `visited`

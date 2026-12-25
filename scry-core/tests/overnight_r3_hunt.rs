@@ -470,6 +470,7 @@ fn bb_r3_0004_taint_is_effectively_guarded_multiple_sources_and_sinks() {
         static_deps: Vec::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
         file_symbols: Default::default(),
     };
     let overlay = project_taint_ribbons(

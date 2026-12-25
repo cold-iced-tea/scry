@@ -7,7 +7,6 @@ mod vitrification_overlays;
 
 pub use cargo_deps::discover_cargo_deps;
 pub(crate) use cargo_deps::parse_cargo_package_name;
-pub(crate) use git_numstat::read_repo_confined_string;
 pub use git_numstat::{index_git_repo, parse_git_numstat};
 pub use headless::{
     index_git_repo_deps_only, index_git_repo_headless, parse_git_name_status_headless,
@@ -76,6 +75,8 @@ pub struct RepoAtlas {
     pub file_co_changes: Vec<(String, String, u32)>,
     /// Deterministic Hilbert-seeded Power-Diagram Voronoi floor (zero reflow across all commits!).
     pub voronoi_cells: Vec<VoronoiCell>,
+    /// Files refused by confinement, regular-file, or size-cap checks during indexing: `(rel_path, reason)`.
+    pub refused_files: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy)]

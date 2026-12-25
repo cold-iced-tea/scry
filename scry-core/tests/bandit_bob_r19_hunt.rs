@@ -262,6 +262,7 @@ fn bb_r19_0011_poison_pill_repo_escape_duplicates_aliases_and_self_loop() {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
     let g_nested = IndexedDependencyGraph::from_atlas(&atlas_nested, 0);
     assert!(
@@ -304,6 +305,7 @@ fn bb_r19_0011_poison_pill_repo_escape_duplicates_aliases_and_self_loop() {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
     let g_dup = IndexedDependencyGraph::from_atlas(&atlas_dup, 0);
     assert_eq!(
@@ -381,6 +383,7 @@ fn bb_r19_0011_poison_pill_repo_escape_duplicates_aliases_and_self_loop() {
         file_symbols: HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
     let g_ws = IndexedDependencyGraph::from_atlas(&atlas_ws, 0);
     assert_eq!(

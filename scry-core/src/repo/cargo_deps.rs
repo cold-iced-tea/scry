@@ -1,7 +1,6 @@
-use super::git_numstat::read_repo_confined_string;
 use super::module_for_path;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Strip a TOML `#` comment outside single- or double-quoted strings.
 fn strip_toml_inline_comment(line: &str) -> &str {
@@ -435,94 +434,95 @@ fn collect_runtime_dep_edges_for_kv(
 ///
 /// Strictly rejects any manifest whose canonical path escapes `repo_path` and excludes
 /// `[dev-dependencies]` (including `[target.*.dev-dependencies]`) and `[workspace.dependencies]`.
-pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
-    let mut manifests: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let mut seen_manifests: HashSet<std::path::PathBuf> = HashSet::new();
+pub(crate) type RefusedFileList = Vec<(String, String)>;
+pub(crate) type CargoDepsDiscovery = (Vec<(String, String)>, RefusedFileList);
+
+/// Discover static workspace/crate Cargo dependencies and record any manifests refused
+/// by confinement, regular-file, or size-cap checks.
+pub(crate) fn discover_cargo_deps_with_refused(repo_path: &Path) -> CargoDepsDiscovery {
+    let mut manifests: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_manifests: HashSet<PathBuf> = HashSet::new();
+    let mut refused: Vec<(String, String)> = Vec::new();
     let Ok(canon_root) = repo_path.canonicalize() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
 
-    let mut push_manifest = |mod_key: String, toml_path: std::path::PathBuf| {
-        let Ok(sym_meta) = std::fs::symlink_metadata(&toml_path) else {
-            return;
-        };
-        if !sym_meta.file_type().is_file() {
-            return;
-        }
-        let Ok(key_path) = toml_path.canonicalize() else {
-            return;
-        };
-        if !key_path.starts_with(&canon_root) {
-            return;
-        }
-        if seen_manifests.insert(key_path.clone()) {
-            manifests.push((mod_key, key_path));
+    let mut push_manifest = |mod_key: String, rel_path: PathBuf| {
+        if seen_manifests.insert(rel_path.clone()) {
+            manifests.push((mod_key, rel_path));
         }
     };
 
-    let root_toml = repo_path.join("Cargo.toml");
     let mut workspace_members: Vec<String> = Vec::new();
-    if let Some(text) =
-        read_repo_confined_string(&canon_root, &root_toml, crate::cloister::MAX_INPUT_BYTES)
-    {
-        let mut root_owner = "src".to_string();
-        let mut found_root_owner = false;
-        {
-            let mut in_bin = false;
-            let mut in_workspace = false;
-            let mut in_members_array = false;
-            for line in text.lines() {
-                let t = strip_toml_inline_comment(line).trim();
-                if t.is_empty() {
-                    continue;
-                }
-                if t.starts_with("[[") && t.ends_with("]]") {
-                    let inner = t[2..t.len() - 2].trim();
-                    in_bin = inner == "bin";
-                    in_workspace = false;
-                    in_members_array = false;
-                } else if t.starts_with('[') && t.ends_with(']') {
-                    let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
-                    in_workspace = keys.len() == 1 && keys[0] == "workspace";
-                    in_bin = false;
-                    in_members_array = false;
-                } else if in_bin && !found_root_owner {
-                    if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
-                        if lhs.trim() == "path" {
-                            if let Some(val) = parse_toml_string_token(rhs) {
-                                let m = module_for_path(&val);
-                                if m != "(root)" {
-                                    root_owner = m;
-                                    found_root_owner = true;
+    match crate::safe_fs::read_confined_in_repo_string_checked(
+        &canon_root,
+        Path::new("Cargo.toml"),
+        crate::cloister::MAX_INPUT_BYTES,
+    ) {
+        Ok(text) => {
+            let mut root_owner = "src".to_string();
+            let mut found_root_owner = false;
+            {
+                let mut in_bin = false;
+                let mut in_workspace = false;
+                let mut in_members_array = false;
+                for line in text.lines() {
+                    let t = strip_toml_inline_comment(line).trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if t.starts_with("[[") && t.ends_with("]]") {
+                        let inner = t[2..t.len() - 2].trim();
+                        in_bin = inner == "bin";
+                        in_workspace = false;
+                        in_members_array = false;
+                    } else if t.starts_with('[') && t.ends_with(']') {
+                        let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
+                        in_workspace = keys.len() == 1 && keys[0] == "workspace";
+                        in_bin = false;
+                        in_members_array = false;
+                    } else if in_bin && !found_root_owner {
+                        if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                            if lhs.trim() == "path" {
+                                if let Some(val) = parse_toml_string_token(rhs) {
+                                    let m = module_for_path(&val);
+                                    if m != "(root)" {
+                                        root_owner = m;
+                                        found_root_owner = true;
+                                    }
                                 }
                             }
                         }
-                    }
-                } else if in_workspace {
-                    let slice_to_scan = if !in_members_array {
-                        if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
-                            if lhs.trim() == "members" {
-                                in_members_array = true;
-                                rhs
+                    } else if in_workspace {
+                        let slice_to_scan = if !in_members_array {
+                            if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                                if lhs.trim() == "members" {
+                                    in_members_array = true;
+                                    rhs
+                                } else {
+                                    ""
+                                }
                             } else {
                                 ""
                             }
                         } else {
-                            ""
-                        }
-                    } else {
-                        t
-                    };
-                    if in_members_array {
-                        workspace_members.extend(extract_toml_string_literals(slice_to_scan));
-                        if slice_to_scan.contains(']') {
-                            in_members_array = false;
+                            t
+                        };
+                        if in_members_array {
+                            workspace_members.extend(extract_toml_string_literals(slice_to_scan));
+                            if slice_to_scan.contains(']') {
+                                in_members_array = false;
+                            }
                         }
                     }
                 }
             }
+            push_manifest(root_owner, PathBuf::from("Cargo.toml"));
         }
-        push_manifest(root_owner, root_toml);
+        Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => {}
+        Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+            refused.push(("Cargo.toml".to_string(), reason));
+        }
     }
 
     // 1. Explicitly declared `[workspace] members = [...]` (including `dir/*` globs).
@@ -532,44 +532,43 @@ pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
             continue;
         }
         if let Some(prefix) = trimmed.strip_suffix("/*") {
-            let dir = repo_path.join(prefix);
+            let dir = canon_root.join(prefix);
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
-                    let toml = entry.path().join("Cargo.toml");
-                    if toml.is_file() {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        let rel = format!("{prefix}/{name}");
-                        let mod_key = module_for_path(&format!("{rel}/lib.rs"));
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let rel = PathBuf::from(format!("{prefix}/{name}/Cargo.toml"));
+                    if std::fs::symlink_metadata(canon_root.join(&rel)).is_ok() {
+                        let mod_key = module_for_path(&format!("{prefix}/{name}/lib.rs"));
                         if mod_key != "(root)" {
-                            push_manifest(mod_key, toml);
+                            push_manifest(mod_key, rel);
                         }
                     }
                 }
             }
         } else {
-            let toml = repo_path.join(trimmed).join("Cargo.toml");
-            if toml.is_file() {
+            let rel = PathBuf::from(format!("{trimmed}/Cargo.toml"));
+            if std::fs::symlink_metadata(canon_root.join(&rel)).is_ok() {
                 let mod_key = module_for_path(&format!("{trimmed}/lib.rs"));
                 if mod_key != "(root)" {
-                    push_manifest(mod_key, toml);
+                    push_manifest(mod_key, rel);
                 }
             }
         }
     }
 
     // 2. Top-level workspace member directories (e.g. `scry/`, `scry-core/`).
-    if let Ok(entries) = std::fs::read_dir(repo_path) {
+    if let Ok(entries) = std::fs::read_dir(&canon_root) {
         for entry in entries.flatten() {
             let file_name = entry.file_name().to_string_lossy().into_owned();
             if file_name.starts_with('.') || matches!(file_name.as_str(), "target" | "node_modules")
             {
                 continue;
             }
-            let toml = entry.path().join("Cargo.toml");
-            if toml.is_file() {
+            let rel = PathBuf::from(format!("{file_name}/Cargo.toml"));
+            if std::fs::symlink_metadata(canon_root.join(&rel)).is_ok() {
                 let mod_key = module_for_path(&format!("{file_name}/lib.rs"));
                 if mod_key != "(root)" {
-                    push_manifest(mod_key, toml);
+                    push_manifest(mod_key, rel);
                 }
             }
         }
@@ -577,46 +576,58 @@ pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
 
     // 3. Conventional nested workspace directories (`crates/*`, `panels/*`).
     for parent in ["crates", "panels"] {
-        let dir = repo_path.join(parent);
+        let dir = canon_root.join(parent);
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
-                let toml = entry.path().join("Cargo.toml");
-                if toml.is_file() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    push_manifest(format!("{parent}/{name}"), toml);
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rel = PathBuf::from(format!("{parent}/{name}/Cargo.toml"));
+                if std::fs::symlink_metadata(canon_root.join(&rel)).is_ok() {
+                    push_manifest(format!("{parent}/{name}"), rel);
                 }
+            }
+        }
+    }
+
+    // Read each discovered manifest once via descriptor-confined openat (`O_NOFOLLOW | O_NONBLOCK`).
+    let mut loaded_manifests: Vec<(String, PathBuf, String)> = Vec::new();
+    for (mod_key, rel_path) in manifests {
+        match crate::safe_fs::read_confined_in_repo_string_checked(
+            &canon_root,
+            &rel_path,
+            crate::cloister::MAX_INPUT_BYTES,
+        ) {
+            Ok(text) => loaded_manifests.push((mod_key, rel_path, text)),
+            Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => {}
+            Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                refused.push((rel_path.to_string_lossy().replace('\\', "/"), reason));
             }
         }
     }
 
     // Build lookup from crate package name (both dir name and `[package] name = "..."`) -> module key.
     let mut pkg_to_mod: HashMap<String, String> = HashMap::new();
-    for (mod_key, toml_path) in &manifests {
+    for (mod_key, _rel_path, text) in &loaded_manifests {
         if let Some(pkg) = mod_key.rsplit('/').next() {
             pkg_to_mod.insert(pkg.to_string(), mod_key.clone());
         }
-        if let Some(text) =
-            read_repo_confined_string(&canon_root, toml_path, crate::cloister::MAX_INPUT_BYTES)
-        {
-            let mut in_pkg = false;
-            for line in text.lines() {
-                let t = strip_toml_inline_comment(line).trim();
-                if t.is_empty() {
-                    continue;
-                }
-                if t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[") {
-                    let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
-                    in_pkg = keys.len() == 1 && keys[0] == "package";
-                } else if t.starts_with("[[") {
-                    in_pkg = false;
-                } else if in_pkg {
-                    if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
-                        if lhs.trim() == "name" {
-                            if let Some(pkg_name) = parse_toml_string_token(rhs) {
-                                pkg_to_mod.insert(pkg_name, mod_key.clone());
-                            }
-                            break;
+        let mut in_pkg = false;
+        for line in text.lines() {
+            let t = strip_toml_inline_comment(line).trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[") {
+                let keys = parse_toml_dotted_keys_repo(&t[1..t.len() - 1]);
+                in_pkg = keys.len() == 1 && keys[0] == "package";
+            } else if t.starts_with("[[") {
+                in_pkg = false;
+            } else if in_pkg {
+                if let Some((lhs, rhs)) = split_toml_kv_repo(t) {
+                    if lhs.trim() == "name" {
+                        if let Some(pkg_name) = parse_toml_string_token(rhs) {
+                            pkg_to_mod.insert(pkg_name, mod_key.clone());
                         }
+                        break;
                     }
                 }
             }
@@ -624,13 +635,9 @@ pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
     }
 
     let mut edges = Vec::new();
-    for (from_mod, toml_path) in &manifests {
-        let Some(text) =
-            read_repo_confined_string(&canon_root, toml_path, crate::cloister::MAX_INPUT_BYTES)
-        else {
-            continue;
-        };
-        let toml_dir = toml_path.parent().unwrap_or(repo_path);
+    for (from_mod, rel_path, text) in &loaded_manifests {
+        let abs_toml = canon_root.join(rel_path);
+        let toml_dir = abs_toml.parent().unwrap_or(&canon_root);
         let mut section_path: Vec<String> = Vec::new();
         let mut stmt_buf = String::new();
         let mut brace_depth = 0i32;
@@ -707,5 +714,11 @@ pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
     }
     edges.sort();
     edges.dedup();
-    edges
+    refused.sort();
+    refused.dedup();
+    (edges, refused)
+}
+
+pub fn discover_cargo_deps(repo_path: &Path) -> Vec<(String, String)> {
+    discover_cargo_deps_with_refused(repo_path).0
 }

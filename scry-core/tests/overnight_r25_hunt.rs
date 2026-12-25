@@ -530,6 +530,7 @@ fn r25_fuzz_0004_taint_deduplicates_path_ids_before_cap_truncation() {
         file_symbols: std::collections::HashMap::new(),
         file_co_changes: Vec::new(),
         voronoi_cells: Vec::new(),
+        refused_files: Vec::new(),
     };
     let mut paths = Vec::new();
     for _ in 0..MAX_TAINT_RIBBONS {

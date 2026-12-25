@@ -88,6 +88,7 @@ fn atlas_with_extreme_centroid(mod_name: &str, centroid: [f64; 2]) -> RepoAtlas 
             centroid,
             area: 10.0,
         }],
+        refused_files: Vec::new(),
     }
 }
 

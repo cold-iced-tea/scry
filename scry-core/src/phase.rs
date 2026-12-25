@@ -6,7 +6,7 @@
 //! - **Limit-Cycle Curl Vortices** ($|\nabla \times \mathbf{V}| = |\partial_x V_z - \partial_z V_x|$),
 //! - **Separatrix Ridges** (terminal-outcome Shannon entropy $H_{\text{outcome}}(x, z)$).
 
-use crate::cloister::{read_bounded_regular_file, MAX_INPUT_BYTES};
+use crate::cloister::MAX_INPUT_BYTES;
 use crate::lean::parse_scry_trace_json;
 use crate::scene::{Link, LinkStyle, Node, NodeKind, Outpost, ProofStrand, Tether};
 use std::path::{Path, PathBuf};
@@ -509,7 +509,7 @@ pub fn load_ensemble_dir(dir: &Path) -> Result<Vec<ProofStrand>, String> {
                 p.display()
             ));
         }
-        let raw = read_bounded_regular_file(&p, MAX_INPUT_BYTES)?;
+        let raw = crate::safe_fs::read_regular_file_nofollow_bounded(&p, MAX_INPUT_BYTES)?;
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("trace");
         let strand = parse_scry_trace_json(name, &raw)
             .map_err(|e| format!("failed to parse `{}`: {e}", p.display()))?;

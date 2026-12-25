@@ -22,6 +22,7 @@ pub mod phase;
 pub mod poison_pill;
 pub mod raft;
 pub mod repo;
+pub(crate) mod safe_fs;
 pub mod scene;
 pub mod siege;
 pub mod space;

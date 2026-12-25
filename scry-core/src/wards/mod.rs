@@ -274,10 +274,12 @@ pub fn resolve_wards_path(repo_root: &Path, wards_arg: &Path) -> Result<Resolved
     })
 }
 
-/// Read and strictly parse a `.scry-wards.toml` policy file. Fails closed on I/O, TOML, or schema errors.
+/// Read and strictly parse a `.scry-wards.toml` policy file. Fails closed on special files,
+/// oversized inputs, I/O, TOML, or schema errors.
 pub fn load_ward_config(path: &Path) -> Result<WardConfig, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read wards file {}: {e}", path.display()))?;
+    let text =
+        crate::cloister::read_bounded_regular_file(path, crate::cloister::MAX_INPUT_BYTES)
+            .map_err(|e| format!("failed to read wards file {}: {e}", path.display()))?;
     parse_ward_config(&text).map_err(|e| format!("invalid wards file {}: {e}", path.display()))
 }
 
@@ -565,7 +567,14 @@ pub fn analyze_cargo_manifests(
 /// `working_tree`, else `HEAD`); empty when the root manifest is absent or has none.
 pub(crate) fn workspace_exclude_patterns(repo_root: &Path, working_tree: bool) -> Vec<String> {
     let text = if working_tree {
-        std::fs::read_to_string(repo_root.join("Cargo.toml")).ok()
+        repo_root.canonicalize().ok().and_then(|root_c| {
+            crate::safe_fs::read_confined_in_repo_string(
+                &root_c,
+                Path::new("Cargo.toml"),
+                crate::cloister::MAX_INPUT_BYTES,
+            )
+            .ok()
+        })
     } else {
         git_show_head(repo_root, "Cargo.toml").ok()
     };
@@ -704,8 +713,12 @@ fn collect_working_tree_manifests(repo_root: &Path) -> Result<Vec<(String, Strin
     let mut root_text_cache: Option<String> = None;
     let mut excludes: Vec<String> = Vec::new();
     if discovered.contains("Cargo.toml") {
-        let text = std::fs::read_to_string(root_c.join("Cargo.toml"))
-            .map_err(|e| format!("failed to read Cargo.toml: {e}"))?;
+        let text = crate::safe_fs::read_confined_in_repo_string(
+            &root_c,
+            Path::new("Cargo.toml"),
+            crate::cloister::MAX_INPUT_BYTES,
+        )
+        .map_err(|e| format!("failed to read Cargo.toml: {e}"))?;
         excludes = extract_workspace_excludes(&text);
         root_text_cache = Some(text);
     }
@@ -723,9 +736,12 @@ fn collect_working_tree_manifests(repo_root: &Path) -> Result<Vec<(String, Strin
                 continue;
             }
         }
-        let full = root_c.join(&rel);
-        let text =
-            std::fs::read_to_string(&full).map_err(|e| format!("failed to read {rel}: {e}"))?;
+        let text = crate::safe_fs::read_confined_in_repo_string(
+            &root_c,
+            Path::new(&rel),
+            crate::cloister::MAX_INPUT_BYTES,
+        )
+        .map_err(|e| format!("failed to read {rel}: {e}"))?;
         out.push((rel, text));
     }
     Ok(out)

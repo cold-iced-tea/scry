@@ -151,6 +151,7 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
         }
     }
 
+    let mut extra_refused: Vec<(String, String)> = Vec::new();
     let focused_json = focus.and_then(|q| {
         let m = last
             .modules
@@ -176,22 +177,30 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
             let Some(src_stem) = Path::new(p).file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if let Some(text) = canon_root.as_deref().and_then(|cr| {
-                crate::repo::read_repo_confined_string(
+            if let Some(cr) = canon_root.as_deref() {
+                match crate::safe_fs::read_confined_in_repo_string_checked(
                     cr,
-                    &root.join(p),
+                    Path::new(p),
                     crate::cloister::MAX_INPUT_BYTES,
-                )
-            }) {
-                for line in text.lines().take(260) {
-                    let t = line.trim();
-                    let target = t
-                        .strip_prefix("use crate::")
-                        .or_else(|| t.strip_prefix("mod "))
-                        .and_then(|r| r.split(|c: char| !c.is_alphanumeric() && c != '_').next())
-                        .unwrap_or("");
-                    if !target.is_empty() && target != src_stem && stems.contains(target) {
-                        intra.push(format!("{src_stem} -> {target}"));
+                ) {
+                    Ok(text) => {
+                        for line in text.lines().take(260) {
+                            let t = line.trim();
+                            let target = t
+                                .strip_prefix("use crate::")
+                                .or_else(|| t.strip_prefix("mod "))
+                                .and_then(|r| {
+                                    r.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+                                })
+                                .unwrap_or("");
+                            if !target.is_empty() && target != src_stem && stems.contains(target) {
+                                intra.push(format!("{src_stem} -> {target}"));
+                            }
+                        }
+                    }
+                    Err(crate::safe_fs::ConfinedReadError::NotFound(_)) => {}
+                    Err(crate::safe_fs::ConfinedReadError::Refused(reason)) => {
+                        extra_refused.push((p.clone(), reason));
                     }
                 }
             }
@@ -283,6 +292,16 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
     if let Some(f) = focused_json {
         out["focused"] = f;
     }
+    let mut refused = atlas.refused_files.clone();
+    refused.extend(extra_refused);
+    refused.sort();
+    refused.dedup();
+    if !refused.is_empty() {
+        out["refused_files"] = json!(refused
+            .into_iter()
+            .map(|(path, reason)| json!({ "path": path, "reason": reason }))
+            .collect::<Vec<_>>());
+    }
     out
 }
 
@@ -291,10 +310,20 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
 /// intra-file call/type hallways, god_rooms, untested_pub_doors, and the Fiedler min-cut
 /// `suggested_split_seam`.
 pub fn digest_repo_file_json(atlas: &RepoAtlas, rel_path: &str) -> Result<Value, String> {
-    let (canon_file, norm_rel) = resolve_confined_repo_file(Path::new(&atlas.path), rel_path)?;
-    let src =
-        crate::cloister::read_bounded_regular_file(&canon_file, crate::cloister::MAX_INPUT_BYTES)
-            .map_err(|e| format!("read `{norm_rel}`: {e}"))?;
+    let repo_root = Path::new(&atlas.path);
+    let (_canon_file, norm_rel) = resolve_confined_repo_file(repo_root, rel_path)?;
+    let canon_root = std::fs::canonicalize(repo_root).map_err(|e| {
+        format!(
+            "failed to canonicalize repo root `{}`: {e}",
+            repo_root.display()
+        )
+    })?;
+    let src = crate::safe_fs::read_confined_regular_string(
+        &canon_root,
+        Path::new(&norm_rel),
+        crate::cloister::MAX_INPUT_BYTES,
+    )
+    .map_err(|e| format!("read `{norm_rel}`: {e}"))?;
     let bp = crate::house::parse_rust_house(&norm_rel, &src);
 
     let rooms_json: Vec<Value> = bp

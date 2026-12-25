@@ -1,4 +1,3 @@
-use super::git_numstat::read_repo_confined_string;
 use super::layout_atlas::{layout_repo_fly, module_palette_hue, module_texton};
 use super::vitrification_overlays::{
     emit_vitrification_arches_and_rails, UnboxedFile, VitrificationOverlayCtx,
@@ -1014,11 +1013,12 @@ pub fn layout_repo_vitrification(
                     continue;
                 };
                 let Some(src_text) = canon_root.as_deref().and_then(|cr| {
-                    read_repo_confined_string(
+                    crate::safe_fs::read_confined_in_repo_string(
                         cr,
-                        &root.join(rel_path),
+                        Path::new(rel_path),
                         crate::cloister::MAX_INPUT_BYTES,
                     )
+                    .ok()
                 }) else {
                     continue;
                 };

@@ -644,9 +644,12 @@ pub(super) fn collect_scope_files_fs(
 
     let mut out = Vec::with_capacity(rel_files.len());
     for rel in rel_files {
-        let full = root_c.join(&rel);
-        let text =
-            std::fs::read_to_string(&full).map_err(|e| format!("failed to read {rel}: {e}"))?;
+        let text = crate::safe_fs::read_confined_in_repo_string(
+            &root_c,
+            Path::new(&rel),
+            crate::cloister::MAX_INPUT_BYTES,
+        )
+        .map_err(|e| format!("failed to read {rel}: {e}"))?;
         out.push((rel, text));
     }
     Ok(out)
