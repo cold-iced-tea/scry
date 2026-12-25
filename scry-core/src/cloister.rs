@@ -51,30 +51,12 @@ pub fn read_bounded_reader<R: std::io::Read>(
     String::from_utf8(buf).map_err(|e| format!("`{label}` is not valid UTF-8: {e}"))
 }
 
-/// Read a UTF-8 input file safely via pre-open `metadata().is_file()` (so unattached FIFOs /
-/// named pipes cannot block `File::open`), followed by `File::open` + post-open `metadata().is_file()`
-/// TOCTOU check + `Read::take(max_bytes + 1)`, failing closed on special files or oversized inputs.
+/// Read a UTF-8 input file safely via a single nonblocking, no-symlink open
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix), post-open `fstat` regular-file check,
+/// and `Read::take(max_bytes + 1)` on that same descriptor, failing closed on symlinks,
+/// special files, directories, or oversized inputs.
 pub fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let pre_meta = std::fs::metadata(path)
-        .map_err(|e| format!("failed to stat `{}`: {e}", path.display()))?;
-    if !pre_meta.is_file() {
-        return Err(format!(
-            "`{}` is not a regular file (refusing special file or directory)",
-            path.display()
-        ));
-    }
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("failed to open `{}`: {e}", path.display()))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("failed to stat `{}`: {e}", path.display()))?;
-    if !meta.is_file() {
-        return Err(format!(
-            "`{}` is not a regular file (refusing special file or directory)",
-            path.display()
-        ));
-    }
-    read_bounded_reader(file, &path.display().to_string(), max_bytes)
+    crate::safe_fs::read_regular_file_nofollow_bounded(path, max_bytes)
 }
 
 /// Stability tier for an Anathem Concent `cloister` boundary.
@@ -430,14 +412,37 @@ pub fn resolve_wards_path(
     })
 }
 
+/// Resolve and read a `.scry-wards.toml` file safely against `repo_root` without following
+/// symlinks at open time or blocking on special files. When the resolved wards file lies
+/// inside `repo_root`, opens it relative to `repo_root`'s directory descriptor via `openat`
+/// (`O_NOFOLLOW | O_NONBLOCK`).
+pub(crate) fn load_wards_raw(
+    repo_root: &Path,
+    wards_arg: &Path,
+) -> Result<(String, ResolvedWardsPath), String> {
+    let resolved = resolve_wards_path(repo_root, wards_arg)?;
+    let raw = if let Some(rel) = resolved.repo_relative.as_deref() {
+        let canon_root = std::fs::canonicalize(repo_root).map_err(|e| {
+            format!(
+                "failed to canonicalize repo root `{}`: {e}",
+                repo_root.display()
+            )
+        })?;
+        crate::safe_fs::read_confined_regular_string(&canon_root, Path::new(rel), MAX_INPUT_BYTES)
+            .map_err(|e| format!("failed to read wards file: {e}"))?
+    } else {
+        read_bounded_regular_file(&resolved.canonical_path, MAX_INPUT_BYTES)
+            .map_err(|e| format!("failed to read wards file: {e}"))?
+    };
+    Ok((raw, resolved))
+}
+
 /// Load and parse a `.scry-wards.toml` file safely against `repo_root`.
 pub fn load_wards_file(
     repo_root: &Path,
     wards_arg: &Path,
 ) -> Result<(WardsConfig, ResolvedWardsPath), String> {
-    let resolved = resolve_wards_path(repo_root, wards_arg)?;
-    let raw = read_bounded_regular_file(&resolved.canonical_path, MAX_INPUT_BYTES)
-        .map_err(|e| format!("failed to read wards file: {e}"))?;
+    let (raw, resolved) = load_wards_raw(repo_root, wards_arg)?;
     let cfg = parse_wards_toml(&raw)?;
     Ok((cfg, resolved))
 }

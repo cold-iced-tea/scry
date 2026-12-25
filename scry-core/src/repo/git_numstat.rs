@@ -404,36 +404,15 @@ pub fn parse_git_numstat(name: &str, path: &str, raw: &str) -> RepoAtlas {
     }
 }
 
-/// Read a regular file strictly confined inside `canon_root`, rejecting symlinks,
-/// FIFOs/sockets/devices, paths escaping `canon_root`, and files exceeding `max_bytes`.
+/// Read a regular file strictly confined inside `canon_root`, rejecting symlinks
+/// (intermediate or leaf), FIFOs/sockets/devices, paths escaping `canon_root`, and files
+/// exceeding `max_bytes` via directory-descriptor `openat` (`O_NOFOLLOW | O_NONBLOCK`).
 pub(crate) fn read_repo_confined_bytes(
     canon_root: &Path,
     path: &Path,
     max_bytes: u64,
 ) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let sym_meta = std::fs::symlink_metadata(path).ok()?;
-    if !sym_meta.file_type().is_file() {
-        return None;
-    }
-    let canon = path.canonicalize().ok()?;
-    if !canon.starts_with(canon_root) {
-        return None;
-    }
-    let file = std::fs::File::open(&canon).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    let cap = meta.len().min(max_bytes) as usize;
-    let mut buf = Vec::with_capacity(cap);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .ok()?;
-    if (buf.len() as u64) > max_bytes {
-        return None;
-    }
-    Some(buf)
+    crate::safe_fs::read_repo_confined_bytes_by_path(canon_root, path, max_bytes)
 }
 
 /// UTF-8 wrapper around [`read_repo_confined_bytes`].

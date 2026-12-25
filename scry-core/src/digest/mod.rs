@@ -291,10 +291,20 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
 /// intra-file call/type hallways, god_rooms, untested_pub_doors, and the Fiedler min-cut
 /// `suggested_split_seam`.
 pub fn digest_repo_file_json(atlas: &RepoAtlas, rel_path: &str) -> Result<Value, String> {
-    let (canon_file, norm_rel) = resolve_confined_repo_file(Path::new(&atlas.path), rel_path)?;
-    let src =
-        crate::cloister::read_bounded_regular_file(&canon_file, crate::cloister::MAX_INPUT_BYTES)
-            .map_err(|e| format!("read `{norm_rel}`: {e}"))?;
+    let repo_root = Path::new(&atlas.path);
+    let (_canon_file, norm_rel) = resolve_confined_repo_file(repo_root, rel_path)?;
+    let canon_root = std::fs::canonicalize(repo_root).map_err(|e| {
+        format!(
+            "failed to canonicalize repo root `{}`: {e}",
+            repo_root.display()
+        )
+    })?;
+    let src = crate::safe_fs::read_confined_regular_string(
+        &canon_root,
+        Path::new(&norm_rel),
+        crate::cloister::MAX_INPUT_BYTES,
+    )
+    .map_err(|e| format!("read `{norm_rel}`: {e}"))?;
     let bp = crate::house::parse_rust_house(&norm_rel, &src);
 
     let rooms_json: Vec<Value> = bp

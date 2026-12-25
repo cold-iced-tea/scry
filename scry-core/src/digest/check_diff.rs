@@ -76,6 +76,12 @@ fn collect_check_diff_test_support_leaks(
     repo_root: &Path,
     working_tree: bool,
 ) -> Result<Vec<String>, String> {
+    let canon_root = std::fs::canonicalize(repo_root).map_err(|e| {
+        format!(
+            "failed to canonicalize repo root `{}`: {e}",
+            repo_root.display()
+        )
+    })?;
     let mut leaks_out: Vec<String> = Vec::new();
     for (cargo, rel) in collect_repo_cargo_manifests(repo_root)? {
         let dir_name = cargo
@@ -83,9 +89,12 @@ fn collect_check_diff_test_support_leaks(
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let text =
-            crate::cloister::read_bounded_regular_file(&cargo, crate::cloister::MAX_INPUT_BYTES)
-                .map_err(|e| format!("failed to read `{rel}` for test-support scan: {e}"))?;
+        let text = crate::safe_fs::read_confined_regular_string(
+            &canon_root,
+            Path::new(&rel),
+            crate::cloister::MAX_INPUT_BYTES,
+        )
+        .map_err(|e| format!("failed to read `{rel}` for test-support scan: {e}"))?;
         let mut leaks = scan_cargo_toml_non_dev_test_support_leaks_checked(&rel, &text)?;
         if rel != "Cargo.toml" && is_canonical_test_support_dir(dir_name) {
             continue;
@@ -448,12 +457,7 @@ fn digest_check_diff_with_precomputed(
     let mut wards_rel_paths: Vec<String> = Vec::new();
     let loaded_wards = match wards_arg {
         Some(wp) => {
-            let resolved = crate::cloister::resolve_wards_path(repo_root, wp)?;
-            let raw = crate::cloister::read_bounded_regular_file(
-                &resolved.canonical_path,
-                crate::cloister::MAX_INPUT_BYTES,
-            )
-            .map_err(|e| format!("failed to read wards file: {e}"))?;
+            let (raw, resolved) = crate::cloister::load_wards_raw(repo_root, wp)?;
             let cfg = crate::cloister::parse_wards_toml(&raw)?;
             ward_config = Some(parse_ward_config(&raw).map_err(|e| {
                 format!(
