@@ -241,7 +241,25 @@ mod unix_watch {
     pub fn bind_private_unix_socket(
         sock_path: &str,
     ) -> Result<(UnixListener, SocketCleanupGuard), String> {
+        if sock_path.ends_with('/') || sock_path.ends_with(std::path::MAIN_SEPARATOR) {
+            return Err(format!(
+                "invalid unix socket path `{sock_path}` (path ends with a directory separator)"
+            ));
+        }
         let sock_pb = Path::new(sock_path);
+        let Some(file_name) = sock_pb.file_name() else {
+            return Err(format!(
+                "invalid unix socket path `{sock_path}` (must name a socket file, not a directory)"
+            ));
+        };
+        if matches!(
+            sock_pb.components().next_back(),
+            Some(std::path::Component::CurDir | std::path::Component::ParentDir)
+        ) {
+            return Err(format!(
+                "invalid unix socket path `{sock_path}` (must name a socket file, not a directory)"
+            ));
+        }
         let parent_dir = sock_pb
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -255,6 +273,10 @@ mod unix_watch {
                 ));
             }
         }
+
+        let cleanup_path = std::fs::canonicalize(parent_dir)
+            .map(|p| p.join(file_name))
+            .unwrap_or_else(|_| sock_pb.to_path_buf());
 
         let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stage_name = format!(".s{:x}-{:x}", std::process::id(), seq);
@@ -275,6 +297,23 @@ mod unix_watch {
             |e| format!("cannot set 0700 permissions on staging dir for {sock_path}: {e}"),
         )?;
 
+        #[cfg(target_os = "linux")]
+        let listener = {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::io::AsRawFd;
+            if staged_sock.as_os_str().as_bytes().len() >= 100 {
+                let stage_fd = std::fs::File::open(&stage_dir).map_err(|e| {
+                    format!("cannot open staging dir for unix socket {sock_path}: {e}")
+                })?;
+                let fd_sock = format!("/proc/self/fd/{}/s", stage_fd.as_raw_fd());
+                UnixListener::bind(&fd_sock)
+                    .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?
+            } else {
+                UnixListener::bind(&staged_sock)
+                    .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let listener = UnixListener::bind(&staged_sock)
             .map_err(|e| format!("cannot bind unix socket {sock_path}: {e}"))?;
         std::fs::set_permissions(&staged_sock, std::fs::Permissions::from_mode(0o600))
@@ -297,7 +336,7 @@ mod unix_watch {
         Ok((
             listener,
             SocketCleanupGuard {
-                path: sock_pb.to_path_buf(),
+                path: cleanup_path,
                 dev: staged_meta.dev(),
                 ino: staged_meta.ino(),
             },

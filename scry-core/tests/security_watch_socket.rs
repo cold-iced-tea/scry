@@ -190,3 +190,126 @@ fn watch_sock_replaces_own_stale_socket_caps_lines_and_bounds_slow_drip_peer() {
     let final_digest = lines.last().expect("final digest");
     assert_eq!(final_digest["steps"].as_u64(), Some(1));
 }
+
+#[test]
+fn watch_sock_handles_relative_trailing_slash_and_symlinked_parent_paths() {
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let dir = TempDirGuard::new("path-forms");
+
+    let real_parent = dir.0.join("real");
+    let sub = real_parent.join("sub");
+    let sibling = real_parent.join("sibling");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::set_permissions(&real_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let sym_parent = dir.0.join("sym");
+    std::os::unix::fs::symlink(&sub, &sym_parent).unwrap();
+
+    // 1. Trailing slash, `.`, and `..` must be rejected cleanly with exit 2 without leaving staging dirs.
+    for bad in [
+        format!("{}/", sub.display()),
+        format!("{}/watch.sock/", sub.display()),
+        "./sub/".to_string(),
+        ".".to_string(),
+        "..".to_string(),
+        "./sub/.".to_string(),
+    ] {
+        let out = Command::new(bin)
+            .args(["watch", "--sock", &bad])
+            .current_dir(&real_parent)
+            .output()
+            .expect("run scry-cli watch with invalid dir socket path");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for invalid socket path `{bad}`; stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Helper that verifies binding, serving a client, 0600 mode, and SIGTERM cleanup for a path form
+    //    (both fresh bind and replacing our own stale 0600 socket).
+    let check_sock_form = |label: &str, cwd: &std::path::Path, sock_arg: &str, real_sock: &std::path::Path| {
+        for pass in ["fresh", "replace_own_stale"] {
+            if pass == "replace_own_stale" {
+                let _stale = UnixListener::bind(real_sock).expect("create stale socket");
+                std::fs::set_permissions(real_sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+
+            let child = Command::new(bin)
+                .args(["watch", "--sock", sock_arg])
+                .current_dir(cwd)
+                .env("SCRY_WATCH_CLIENT_TIMEOUT_MS", "200")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn watch ({label}/{pass}): {e}"));
+
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut client = loop {
+                match UnixStream::connect(real_sock) {
+                    Ok(s) => break s,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => panic!("watch ({label}/{pass}) did not listen at {}: {e}", real_sock.display()),
+                }
+            };
+
+            let mode = std::fs::symlink_metadata(real_sock)
+                .expect("stat sock")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "socket mode must be 0600 for {label}/{pass}");
+
+            client
+                .write_all(b"{\"event\":\"node\",\"id\":\"n0\",\"kind\":\"Root\",\"title\":\"ok\"}\n")
+                .unwrap();
+            client.flush().unwrap();
+            drop(client);
+            std::thread::sleep(Duration::from_millis(80));
+
+            let pid = child.id().to_string();
+            assert!(Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success());
+            let out = child.wait_with_output().expect("wait child");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "watch ({label}/{pass}) failed on SIGTERM; stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                !real_sock.exists(),
+                "socket must be unlinked on SIGTERM for {label}/{pass}"
+            );
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let final_digest: Value =
+                serde_json::from_str(stdout.lines().last().expect("digest line"))
+                    .expect("valid digest json");
+            assert_eq!(
+                final_digest["steps"].as_u64(),
+                Some(1),
+                "watch ({label}/{pass}) must ingest event: {final_digest}"
+            );
+        }
+    };
+
+    let real_sock = sub.join("w.sock");
+    let abs_sock = real_sock.to_string_lossy().into_owned();
+    let sym_sock = sym_parent.join("w.sock").to_string_lossy().into_owned();
+
+    check_sock_form("abs", &real_parent, &abs_sock, &real_sock);
+    check_sock_form("bare_rel", &sub, "w.sock", &real_sock);
+    check_sock_form("dot_slash", &sub, "./w.sock", &real_sock);
+    check_sock_form("rel_subdir", &real_parent, "./sub/w.sock", &real_sock);
+    check_sock_form("rel_parent", &sibling, "../sub/w.sock", &real_sock);
+    check_sock_form("symlinked_parent", &dir.0, &sym_sock, &real_sock);
+}
