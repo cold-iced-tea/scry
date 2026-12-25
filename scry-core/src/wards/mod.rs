@@ -274,8 +274,8 @@ pub fn resolve_wards_path(repo_root: &Path, wards_arg: &Path) -> Result<Resolved
     })
 }
 
-/// Read and strictly parse a `.scry-wards.toml` policy file. Fails closed on symlinks,
-/// special files, oversized inputs, I/O, TOML, or schema errors.
+/// Read and strictly parse a `.scry-wards.toml` policy file. Fails closed on special files,
+/// oversized inputs, I/O, TOML, or schema errors.
 pub fn load_ward_config(path: &Path) -> Result<WardConfig, String> {
     let text =
         crate::cloister::read_bounded_regular_file(path, crate::cloister::MAX_INPUT_BYTES)
@@ -568,7 +568,7 @@ pub fn analyze_cargo_manifests(
 pub(crate) fn workspace_exclude_patterns(repo_root: &Path, working_tree: bool) -> Vec<String> {
     let text = if working_tree {
         repo_root.canonicalize().ok().and_then(|root_c| {
-            crate::safe_fs::read_confined_regular_string(
+            crate::safe_fs::read_confined_in_repo_string(
                 &root_c,
                 Path::new("Cargo.toml"),
                 crate::cloister::MAX_INPUT_BYTES,
@@ -713,7 +713,7 @@ fn collect_working_tree_manifests(repo_root: &Path) -> Result<Vec<(String, Strin
     let mut root_text_cache: Option<String> = None;
     let mut excludes: Vec<String> = Vec::new();
     if discovered.contains("Cargo.toml") {
-        let text = crate::safe_fs::read_confined_regular_string(
+        let text = crate::safe_fs::read_confined_in_repo_string(
             &root_c,
             Path::new("Cargo.toml"),
             crate::cloister::MAX_INPUT_BYTES,
@@ -736,7 +736,7 @@ fn collect_working_tree_manifests(repo_root: &Path) -> Result<Vec<(String, Strin
                 continue;
             }
         }
-        let text = crate::safe_fs::read_confined_regular_string(
+        let text = crate::safe_fs::read_confined_in_repo_string(
             &root_c,
             Path::new(&rel),
             crate::cloister::MAX_INPUT_BYTES,

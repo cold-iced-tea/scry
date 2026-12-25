@@ -1013,7 +1013,7 @@ pub fn layout_repo_vitrification(
                     continue;
                 };
                 let Some(src_text) = canon_root.as_deref().and_then(|cr| {
-                    crate::safe_fs::read_confined_regular_string(
+                    crate::safe_fs::read_confined_in_repo_string(
                         cr,
                         Path::new(rel_path),
                         crate::cloister::MAX_INPUT_BYTES,

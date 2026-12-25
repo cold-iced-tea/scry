@@ -51,12 +51,13 @@ pub fn read_bounded_reader<R: std::io::Read>(
     String::from_utf8(buf).map_err(|e| format!("`{label}` is not valid UTF-8: {e}"))
 }
 
-/// Read a UTF-8 input file safely via a single nonblocking, no-symlink open
-/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix), post-open `fstat` regular-file check,
-/// and `Read::take(max_bytes + 1)` on that same descriptor, failing closed on symlinks,
-/// special files, directories, or oversized inputs.
+/// Read a user-named UTF-8 input file safely via a single nonblocking open
+/// (`O_NONBLOCK | O_CLOEXEC` on Unix, following symlinks such as `latest.json` or `/dev/stdin`
+/// without blocking on FIFOs/devices), post-open `fstat` regular-file check, and
+/// `Read::take(max_bytes + 1)` on that same descriptor, failing closed on special files,
+/// directories, or oversized inputs.
 pub fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String, String> {
-    crate::safe_fs::read_regular_file_nofollow_bounded(path, max_bytes)
+    crate::safe_fs::read_regular_file_nonblock_bounded(path, max_bytes)
 }
 
 /// Stability tier for an Anathem Concent `cloister` boundary.
@@ -431,8 +432,11 @@ pub(crate) fn load_wards_raw(
         crate::safe_fs::read_confined_regular_string(&canon_root, Path::new(rel), MAX_INPUT_BYTES)
             .map_err(|e| format!("failed to read wards file: {e}"))?
     } else {
-        read_bounded_regular_file(&resolved.canonical_path, MAX_INPUT_BYTES)
-            .map_err(|e| format!("failed to read wards file: {e}"))?
+        crate::safe_fs::read_regular_file_nofollow_bounded(
+            &resolved.canonical_path,
+            MAX_INPUT_BYTES,
+        )
+        .map_err(|e| format!("failed to read wards file: {e}"))?
     };
     Ok((raw, resolved))
 }

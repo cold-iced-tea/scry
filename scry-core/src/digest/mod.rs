@@ -178,7 +178,7 @@ pub fn digest_repo_focused_json(atlas: &RepoAtlas, focus: Option<&str>) -> Value
                 continue;
             };
             if let Some(cr) = canon_root.as_deref() {
-                match crate::safe_fs::read_confined_regular_string_checked(
+                match crate::safe_fs::read_confined_in_repo_string_checked(
                     cr,
                     Path::new(p),
                     crate::cloister::MAX_INPUT_BYTES,

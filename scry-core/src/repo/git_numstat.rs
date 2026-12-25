@@ -416,7 +416,7 @@ pub(super) fn scan_file_symbols(
             if !rel.ends_with(".rs") {
                 continue;
             }
-            let text = match crate::safe_fs::read_confined_regular_string_checked(
+            let text = match crate::safe_fs::read_confined_in_repo_string_checked(
                 canon_root,
                 Path::new(rel),
                 crate::cloister::MAX_INPUT_BYTES,
@@ -569,7 +569,7 @@ pub fn index_git_repo(repo_path: &Path, max_commits: usize) -> Result<RepoAtlas,
                         .map(|paths| {
                             let mut kept = Vec::new();
                             for p in paths {
-                                let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
+                                let bytes = match crate::safe_fs::read_confined_in_repo_bytes_checked(
                                     &canon_root,
                                     Path::new(p.as_str()),
                                     crate::cloister::MAX_INPUT_BYTES,

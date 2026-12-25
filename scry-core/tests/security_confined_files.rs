@@ -46,33 +46,61 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
-fn read_bounded_regular_file_refuses_symlinks_without_following() {
-    let dir = TempDirGuard::new("nofollow");
+fn read_bounded_regular_file_follows_user_symlink_and_refuses_fifo_and_oversized() {
+    let dir = TempDirGuard::new("user-symlink");
     let real = dir.0.join("real.txt");
-    std::fs::write(&real, "secret-content").unwrap();
+    std::fs::write(&real, "user-content").unwrap();
     let link = dir.0.join("link.txt");
     symlink(&real, &link).unwrap();
 
-    let err = read_bounded_regular_file(&link, MAX_INPUT_BYTES)
-        .expect_err("read_bounded_regular_file must refuse symlinks without following");
-    assert!(
-        !err.is_empty(),
-        "expected non-empty error for symlink rejection"
+    // User-named symlink to a regular file must succeed.
+    assert_eq!(
+        read_bounded_regular_file(&link, MAX_INPUT_BYTES).unwrap(),
+        "user-content"
     );
+
+    // Symlink to an unattached FIFO must be refused immediately without blocking.
+    let fifo = dir.0.join("pipe.fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo")
+        .success());
+    let fifo_link = dir.0.join("fifo_link.txt");
+    symlink(&fifo, &fifo_link).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let fl = fifo_link.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_bounded_regular_file(&fl, MAX_INPUT_BYTES));
+    });
+    let res = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("read_bounded_regular_file blocked on symlinked FIFO");
+    assert!(res.is_err(), "symlinked FIFO must be refused");
+
+    // Oversized file through a symlink must still be rejected by size cap.
+    let big = dir.0.join("big.txt");
+    let big_bytes = vec![b'a'; (MAX_INPUT_BYTES as usize) + 64];
+    std::fs::write(&big, &big_bytes).unwrap();
+    let big_link = dir.0.join("big_link.txt");
+    symlink(&big, &big_link).unwrap();
+    let err = read_bounded_regular_file(&big_link, MAX_INPUT_BYTES)
+        .expect_err("oversized file via symlink must be rejected");
+    assert!(err.contains("exceeds maximum allowed size"), "got: {err}");
 }
 
 #[test]
-fn load_ward_config_refuses_symlink_fifo_and_oversized_file() {
+fn load_ward_config_allows_user_symlink_and_refuses_fifo_and_oversized_file() {
     let dir = TempDirGuard::new("ward-cfg");
 
-    // 1. Symlink must be refused without following.
+    // 1. User-named symlink to a valid regular wards file must succeed.
     let real = dir.0.join("real-wards.toml");
     std::fs::write(&real, "version = 1\n").unwrap();
     let link = dir.0.join("link-wards.toml");
     symlink(&real, &link).unwrap();
     assert!(
-        load_ward_config(&link).is_err(),
-        "load_ward_config must refuse symlink"
+        load_ward_config(&link).is_ok(),
+        "load_ward_config must allow user-named symlink to regular file"
     );
 
     // 2. Oversized file (> MAX_INPUT_BYTES) must be refused by size cap.
@@ -105,10 +133,12 @@ fn load_ward_config_refuses_symlink_fifo_and_oversized_file() {
 }
 
 #[test]
-fn wards_working_tree_scope_scan_caps_file_size_and_refuses_fifo() {
+fn wards_working_tree_scope_scan_caps_file_size_and_refuses_escaping_symlink() {
     let dir = TempDirGuard::new("scope-scan");
     let repo = dir.0.join("repo");
+    let outside = dir.0.join("outside");
     std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
     git(&repo, &["init"]);
     git(&repo, &["config", "user.email", "test@example.com"]);
     git(&repo, &["config", "user.name", "Test"]);
@@ -128,7 +158,7 @@ fn wards_working_tree_scope_scan_caps_file_size_and_refuses_fifo() {
     git(&repo, &["commit", "-m", "init"]);
     git(&repo, &["branch", "base"]);
 
-    // Oversized file in working tree inside scope must fail closed with size cap.
+    // 1. Oversized file in working tree inside scope must fail closed with size cap.
     let mut big_src = b"// ".to_vec();
     big_src.resize((MAX_INPUT_BYTES as usize) + 64, b'x');
     std::fs::write(repo.join("src/huge.rs"), &big_src).unwrap();
@@ -149,9 +179,11 @@ fn wards_working_tree_scope_scan_caps_file_size_and_refuses_fifo() {
     );
     let _ = std::fs::remove_file(repo.join("src/huge.rs"));
 
-    // Symlinked file in working tree inside scope must not be followed by the loader.
-    let sym_src = repo.join("src/alias.rs");
-    symlink(repo.join("src/lib.rs"), &sym_src).unwrap();
+    // 2. Escaping symlink inside scope must fail closed.
+    let outside_rs = outside.join("secret.rs");
+    std::fs::write(&outside_rs, "pub fn leaked() {}\n").unwrap();
+    let esc_src = repo.join("src/escape.rs");
+    symlink(&outside_rs, &esc_src).unwrap();
     let res_sym = digest_check_diff_with_options_json(
         &atlas,
         "base",
@@ -163,7 +195,7 @@ fn wards_working_tree_scope_scan_caps_file_size_and_refuses_fifo() {
     );
     assert!(
         res_sym.is_err(),
-        "working-tree forbidden_pattern scan must refuse symlinked source file without following"
+        "working-tree forbidden_pattern scan must refuse escaping symlink"
     );
 }
 
@@ -498,4 +530,183 @@ fn refused_repository_file_is_reported_not_silently_empty() {
             "scry-cli stderr must warn user about refused file `{exp}`; stderr={stderr}"
         );
     }
+}
+
+#[test]
+fn cli_input_file_via_symlink_and_dev_stdin_succeed() {
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let dir = TempDirGuard::new("cli-symlink");
+    let trace_dir = dir.0.join("traces");
+    let link_dir = dir.0.join("links");
+    std::fs::create_dir_all(&trace_dir).unwrap();
+    std::fs::create_dir_all(&link_dir).unwrap();
+
+    let trace_json = r#"{
+  "format": "scry-trace/1",
+  "theorem": "symlink_demo",
+  "status": "proved",
+  "nodes": [
+    { "id": 0, "step": 1, "kind": "Root", "title": "start" },
+    { "id": 1, "step": 2, "kind": "Qed", "title": "done" }
+  ],
+  "links": [{ "from": 0, "to": 1, "style": "Supports" }]
+}"#;
+    let real_trace = trace_dir.join("trace.json");
+    std::fs::write(&real_trace, trace_json).unwrap();
+    let latest = link_dir.join("latest.json");
+    symlink(&real_trace, &latest).unwrap();
+
+    // 1. User-named CLI symlink (even pointing to another directory) must succeed.
+    let out = Command::new(bin)
+        .args(["dom", "trace", latest.to_str().unwrap()])
+        .output()
+        .expect("run scry-cli dom trace latest.json");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "scry-cli dom trace on symlinked input file must exit 0; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. `/dev/stdin < trace.json` (which resolves through /dev/stdin -> /proc/self/fd/0 -> trace.json)
+    //    must also succeed.
+    let stdin_file = std::fs::File::open(&real_trace).expect("open trace.json for stdin");
+    let out_stdin = Command::new(bin)
+        .args(["dom", "trace", "/dev/stdin"])
+        .stdin(stdin_file)
+        .output()
+        .expect("run scry-cli dom trace /dev/stdin");
+    assert_eq!(
+        out_stdin.status.code(),
+        Some(0),
+        "scry-cli dom trace /dev/stdin < trace.json must exit 0; stderr={}",
+        String::from_utf8_lossy(&out_stdin.stderr)
+    );
+}
+
+#[test]
+fn in_repo_symlinks_allowed_while_escaping_symlinks_refused() {
+    let bin = env!("CARGO_BIN_EXE_scry-cli");
+    let dir = TempDirGuard::new("in-repo-symlink");
+    let repo = dir.0.join("repo");
+    let outside = dir.0.join("outside");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join("common")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    git(&repo, &["init"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"sym-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(repo.join("common/shared.rs"), "pub fn shared() {}\n").unwrap();
+    std::fs::write(repo.join("AGENTS.md"), "# agents\n").unwrap();
+    symlink("AGENTS.md", repo.join("CLAUDE.md")).unwrap();
+    std::fs::write(
+        repo.join(".scry-wards.toml"),
+        "version = 1\n[[forbidden_pattern]]\nscope = \"src\"\ncontains = \"FORBIDDEN_TOKEN\"\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(&repo, &["branch", "base"]);
+
+    // 1. Source file symlinked to another file inside the same repository must succeed.
+    symlink("../common/shared.rs", repo.join("src/shared.rs")).unwrap();
+    let out = Command::new(bin)
+        .args([
+            "dom",
+            "check-diff",
+            ".",
+            "--base",
+            "base",
+            "--working-tree",
+            "--wards",
+            ".scry-wards.toml",
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("run scry-cli dom check-diff with in-repo symlink");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "dom check-diff must allow in-repo source symlink; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Ordinary tracked in-repo symlink (CLAUDE.md -> AGENTS.md) must not trigger refused_files.
+    let dom_out = Command::new(bin)
+        .args(["dom", "repo", "."])
+        .current_dir(&repo)
+        .output()
+        .expect("run scry-cli dom repo");
+    assert_eq!(dom_out.status.code(), Some(0));
+    assert!(
+        dom_out.stderr.is_empty(),
+        "in-repo tracked symlink must not produce stderr warnings: {}",
+        String::from_utf8_lossy(&dom_out.stderr)
+    );
+    let dom_json: serde_json::Value = serde_json::from_slice(&dom_out.stdout).expect("valid json");
+    assert!(
+        dom_json.get("refused_files").is_none(),
+        "in-repo tracked symlink must not appear in refused_files: {dom_json}"
+    );
+
+    // 3. Forbidden pattern in the in-repo symlink target must still be detected (exit 1).
+    std::fs::write(
+        repo.join("common/shared.rs"),
+        "pub fn shared() { let _ = \"FORBIDDEN_TOKEN\"; }\n",
+    )
+    .unwrap();
+    let out_viol = Command::new(bin)
+        .args([
+            "dom",
+            "check-diff",
+            ".",
+            "--base",
+            "base",
+            "--working-tree",
+            "--wards",
+            ".scry-wards.toml",
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("run scry-cli dom check-diff with forbidden pattern via in-repo symlink");
+    assert_eq!(
+        out_viol.status.code(),
+        Some(1),
+        "forbidden_pattern must still catch violations inside in-repo symlink target; stderr={}",
+        String::from_utf8_lossy(&out_viol.stderr)
+    );
+    std::fs::write(repo.join("common/shared.rs"), "pub fn shared() {}\n").unwrap();
+
+    // 4. Symlink escaping the repository root must be refused (exit 2).
+    let outside_secret = outside.join("secret.rs");
+    std::fs::write(&outside_secret, "pub fn leaked() {}\n").unwrap();
+    symlink(&outside_secret, repo.join("src/escape.rs")).unwrap();
+    let out_esc = Command::new(bin)
+        .args([
+            "dom",
+            "check-diff",
+            ".",
+            "--base",
+            "base",
+            "--working-tree",
+            "--wards",
+            ".scry-wards.toml",
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("run scry-cli dom check-diff with escaping symlink");
+    assert_eq!(
+        out_esc.status.code(),
+        Some(2),
+        "escaping symlink must fail closed with exit 2; stderr={}",
+        String::from_utf8_lossy(&out_esc.stderr)
+    );
 }

@@ -454,7 +454,7 @@ pub(crate) fn discover_cargo_deps_with_refused(repo_path: &Path) -> CargoDepsDis
     };
 
     let mut workspace_members: Vec<String> = Vec::new();
-    match crate::safe_fs::read_confined_regular_string_checked(
+    match crate::safe_fs::read_confined_in_repo_string_checked(
         &canon_root,
         Path::new("Cargo.toml"),
         crate::cloister::MAX_INPUT_BYTES,
@@ -591,7 +591,7 @@ pub(crate) fn discover_cargo_deps_with_refused(repo_path: &Path) -> CargoDepsDis
     // Read each discovered manifest once via descriptor-confined openat (`O_NOFOLLOW | O_NONBLOCK`).
     let mut loaded_manifests: Vec<(String, PathBuf, String)> = Vec::new();
     for (mod_key, rel_path) in manifests {
-        match crate::safe_fs::read_confined_regular_string_checked(
+        match crate::safe_fs::read_confined_in_repo_string_checked(
             &canon_root,
             &rel_path,
             crate::cloister::MAX_INPUT_BYTES,

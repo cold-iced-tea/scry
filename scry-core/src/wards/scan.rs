@@ -644,7 +644,7 @@ pub(super) fn collect_scope_files_fs(
 
     let mut out = Vec::with_capacity(rel_files.len());
     for rel in rel_files {
-        let text = crate::safe_fs::read_confined_regular_string(
+        let text = crate::safe_fs::read_confined_in_repo_string(
             &root_c,
             Path::new(&rel),
             crate::cloister::MAX_INPUT_BYTES,

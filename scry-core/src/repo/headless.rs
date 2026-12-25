@@ -730,7 +730,7 @@ pub fn index_git_repo_headless(
                                         let mut local: HeadLocMap = HashMap::new();
                                         let mut local_refused: Vec<(String, String)> = Vec::new();
                                         for &p in chunk {
-                                            let bytes = match crate::safe_fs::read_confined_regular_bytes_checked(
+                                            let bytes = match crate::safe_fs::read_confined_in_repo_bytes_checked(
                                                 canon_root_ref,
                                                 Path::new(p),
                                                 crate::cloister::MAX_INPUT_BYTES,
